@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#070812" />
+<title>Neon Nightfall Pinball</title>
+<style>
+  html, body { margin:0; padding:0; width:100%; height:100%; background:#070812; overflow:hidden;
+    touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none;
+    -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent; position:fixed; inset:0; }
+  #stage { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
+  canvas { display:block; touch-action:none; }
+  #overlay { position:absolute; display:flex; align-items:center; justify-content:center; text-align:center;
+    background:rgba(7,8,18,.72); color:#cfe; font-family:"Courier New",monospace; }
+  #overlay.hidden { display:none; }
+  #ov-title { font-size:2.2em; font-weight:bold; letter-spacing:.08em; color:#19f0ff;
+    text-shadow:0 0 .3em #19f0ff,0 0 .9em #ff2bd6; margin-bottom:.6em; }
+  #ov-sub { font-size:.85em; line-height:1.6; margin-bottom:1.4em; color:#ff9bec; text-shadow:0 0 .5em #ff2bd6; }
+  #ov-btn { font:bold 1.2em "Courier New",monospace; letter-spacing:.15em; padding:.6em 1.6em; color:#fff;
+    background:transparent; border:2px solid #ff2bd6; border-radius:.4em; cursor:pointer;
+    box-shadow:0 0 .8em #ff2bd6, inset 0 0 .8em #ff2bd6; text-shadow:0 0 .4em #fff; touch-action:manipulation; }
+  #ov-btn:active { background:rgba(255,43,214,.3); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game"></canvas>
+  <div id="overlay"><div>
+    <div id="ov-title">NEON NIGHTFALL</div>
+    <div id="ov-sub"></div>
+    <button id="ov-btn">LAUNCH</button>
+  </div></div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
