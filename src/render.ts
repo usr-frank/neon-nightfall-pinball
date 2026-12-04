@@ -1,37 +1,37 @@
-import { FLIPPER, H, HAZARD, JACKPOT, NUDGE, PLUNGER, W, WALLS, WARP, ZONES, type Palette } from './constants';
+import { FLIPPER, GATE, H, HAZARD, JACKPOT, NUDGE, PLUNGER, W, WALLS, WARP, ZONES, type Palette } from './constants';
+import { dmdColumns } from './dmdfont';
 import type { AlertKind, Table, TableInput } from './table';
 
 const LINK_BLUE = '#5b8cff';
-const DMD_COLS = 64;
+const DMD_COLS = 80;
 const DMD_ROWS = 9;
+const DMD_PITCH = 0.56;
 
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
-  private stat = document.createElement('canvas');
+  private statics = new Map<number, HTMLCanvasElement>(); // cached static layer per zone
   private crt = document.createElement('canvas');
-  private dmd = document.createElement('canvas');
-  private dmdCtx: CanvasRenderingContext2D;
+  private dmdCache = { text: '', cols: [] as number[] };
   private px = 1; // device px per world unit
+  private blurCap = 40; // max per-frame shadowBlur in device px (big blurs are the main mobile cost)
   private drops: Drop[] = [];
   private streaks: Streak[] = [];
   private stars: { x: number; y: number; p: number }[] = [];
   private time = 0;
-  private staticZone = -1;
   private glow = { l: 0, r: 0, p: 0 };
+  private frozen = false; // paused: dt == 0
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
-    this.dmd.width = DMD_COLS;
-    this.dmd.height = DMD_ROWS;
-    this.dmdCtx = this.dmd.getContext('2d', { willReadFrequently: true })!;
     for (let i = 0; i < 70; i++) this.drops.push(this.newDrop(true));
     for (let i = 0; i < 70; i++) this.streaks.push({ a: Math.random() * Math.PI * 2, s: 0.5 + Math.random() * 1.2, o: Math.random(), l: 6 + Math.random() * 22 });
     for (let i = 0; i < 40; i++) this.stars.push({ x: Math.random() * W, y: Math.random() * H, p: Math.random() * 6 });
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.visualViewport?.addEventListener('resize', () => this.resize());
     window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 100));
   }
 
@@ -43,16 +43,20 @@ export class Renderer {
   }
 
   resize(): void {
-    const vw = window.visualViewport?.width ?? window.innerWidth;
-    const vh = window.visualViewport?.height ?? window.innerHeight;
+    // #stage is inset by the safe-area (notch / home indicator), so measure it rather than the window
+    const stage = this.canvas.parentElement;
+    const vw = stage?.clientWidth || window.innerWidth;
+    const vh = stage?.clientHeight || window.innerHeight;
     const s = Math.min(vw / W, vh / H);
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    // 2x is visually indistinguishable from 3x for glowing lines but ~2.25x cheaper to fill
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.px = s * dpr;
+    this.blurCap = 18 * dpr;
     this.canvas.style.width = `${W * s}px`;
     this.canvas.style.height = `${H * s}px`;
     this.canvas.width = Math.round(W * this.px);
     this.canvas.height = Math.round(H * this.px);
-    this.staticZone = -1;
+    this.statics.clear();
     this.buildCrt();
     const ov = document.getElementById('overlay');
     if (ov) {
@@ -63,6 +67,12 @@ export class Renderer {
   }
 
   // ---------- helpers ----------
+  /** shadowBlur for `units` world units, capped on the live canvas (the cached static layers can afford more). */
+  private blur(c: CanvasRenderingContext2D, units: number): number {
+    const b = units * this.px;
+    return c === this.ctx ? Math.min(b, this.blurCap) : b;
+  }
+
   /** Layered neon stroke: wide soft glow + colored line + white-hot core. */
   private neon(c: CanvasRenderingContext2D, color: string, width: number, glow = 6): void {
     c.save();
@@ -70,12 +80,12 @@ export class Renderer {
     c.lineJoin = 'round';
     c.strokeStyle = color;
     c.shadowColor = color;
-    c.shadowBlur = glow * 2 * this.px;
+    c.shadowBlur = this.blur(c, glow * 2);
     c.globalAlpha = 0.45;
     c.lineWidth = width * 2.2;
     c.stroke();
     c.globalAlpha = 1;
-    c.shadowBlur = glow * this.px;
+    c.shadowBlur = this.blur(c, glow);
     c.lineWidth = width;
     c.stroke();
     c.shadowBlur = 0;
@@ -96,7 +106,7 @@ export class Renderer {
     c.textBaseline = 'middle';
     if (glow) {
       c.shadowColor = color;
-      c.shadowBlur = 6 * this.px;
+      c.shadowBlur = this.blur(c, 6);
     }
     c.fillStyle = color;
     c.fillText(s, x, y);
@@ -141,10 +151,20 @@ export class Renderer {
     c.fillRect(0, 0, w, h);
   }
 
-  private buildStatic(pal: Palette, zone: number): void {
-    const c = this.stat.getContext('2d')!;
-    this.stat.width = this.canvas.width;
-    this.stat.height = this.canvas.height;
+  private staticFor(zone: number): HTMLCanvasElement {
+    let cv = this.statics.get(zone);
+    if (!cv) {
+      cv = document.createElement('canvas');
+      this.buildStatic(cv, ZONES[zone].palette, zone);
+      this.statics.set(zone, cv);
+    }
+    return cv;
+  }
+
+  private buildStatic(cv: HTMLCanvasElement, pal: Palette, zone: number): void {
+    const c = cv.getContext('2d')!;
+    cv.width = this.canvas.width;
+    cv.height = this.canvas.height;
     c.setTransform(this.px, 0, 0, this.px, 0, 0);
     c.clearRect(0, 0, W, H);
 
@@ -166,13 +186,22 @@ export class Renderer {
     this.neon(c, pal.violet, 0.5, 4);
     c.globalAlpha = 1;
 
-    const rail = (pts: [number, number][], color: string) => {
-      c.beginPath();
-      pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
-      this.neon(c, color, 0.7, 4);
+    // Painted chevron inserts (playfield art, not walls): left orbit -> portal, right side lane
+    const chevrons = (x: number, y0: number, n: number, color: string) => {
+      c.save();
+      c.globalAlpha = 0.55;
+      for (let i = 0; i < n; i++) {
+        const y = y0 - i * 5;
+        c.beginPath();
+        c.moveTo(x - 1.6, y + 1.2);
+        c.lineTo(x, y);
+        c.lineTo(x + 1.6, y + 1.2);
+        this.neon(c, color, 0.45, 3);
+      }
+      c.restore();
     };
-    rail([[4, 90], [4, 60], [12, 42]], pal.secondary);
-    rail([[76, 90], [76, 70]], pal.secondary);
+    chevrons(4, 92, 6, pal.secondary);
+    chevrons(76, 92, 4, pal.secondary);
 
     c.beginPath();
     c.moveTo(34, 156); c.lineTo(46, 156);
@@ -191,17 +220,19 @@ export class Renderer {
     c.font = 'bold 2px "Courier New", monospace';
     c.fillStyle = pal.accent;
     c.fillText('56K', 85, 142);
+    // ball-save insert (lit dynamically; ball save only exists on the main table)
+    if (zone !== 0) return;
+    c.font = 'bold 1.8px "Courier New", monospace';
+    c.fillStyle = 'rgba(255,255,255,0.18)';
+    c.fillText('SAVE', 40, 153.5);
   }
 
   // ---------- frame ----------
   draw(t: Table, dt: number, input: TableInput, hint: string): void {
     const c = this.ctx;
     const pal = ZONES[t.zone].palette;
-    if (this.staticZone !== t.zone) {
-      this.buildStatic(pal, t.zone);
-      this.staticZone = t.zone;
-    }
     this.time += dt;
+    this.frozen = dt === 0;
 
     // touch zone glow easing
     const ease = 1 - Math.exp(-dt * 18);
@@ -220,7 +251,8 @@ export class Renderer {
     c.setTransform(this.px, 0, 0, this.px, sx * this.px, sy * this.px);
 
     this.drawBackdrop(t, dt, pal);
-    c.drawImage(this.stat, 0, 0, W, H);
+    c.drawImage(this.staticFor(t.zone), 0, 0, W, H);
+    this.drawGate(t, pal);
 
     this.drawSlings(t, pal);
     this.drawBumpers(t);
@@ -231,11 +263,12 @@ export class Renderer {
     }
     this.drawPlunger(t, pal);
     this.drawFlippers(t, pal);
-    this.drawBall(t, pal);
-    this.drawPopups(t, pal);
+    this.drawSave(t);
     this.drawDmd(t, pal);
     this.drawHud(t, pal);
-    if (hint) this.text(hint, 40, 108, 3, '#ffe95c');
+    this.drawBall(t, pal); // after the HUD so the ball is never hidden behind it
+    this.drawPopups(t, pal);
+    if (hint) hint.split('\n').forEach((line, i) => this.text(line, 40, 89 + i * 4, 2.6, '#ffe95c'));
     this.drawTouchGlow(pal);
     if (t.phase === 'warp') this.drawWarp(t, pal);
 
@@ -332,7 +365,7 @@ export class Renderer {
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 3 + b.x);
       c.save();
       c.shadowColor = b.color;
-      c.shadowBlur = (6 + f * 18) * this.px;
+      c.shadowBlur = this.blur(c, 6 + f * 18);
       c.fillStyle = b.color;
       c.globalAlpha = 0.12 + f * 0.6 + pulse * 0.05;
       c.beginPath();
@@ -382,18 +415,46 @@ export class Renderer {
     c.arc(0, 0, r * 0.4, 0, Math.PI * 2);
     c.fill();
     c.restore();
-    // underlined hyperlink label
+    // underlined hyperlink label, to the right of the portal
     const label = lit ? 'ENTER LINK' : 'LINK DEAD';
     const lc = lit ? LINK_BLUE : '#4a5275';
-    this.text(label, x - 3.5, y + r + 3.4, 1.8, lc, 'center', lit);
-    this.ctx.fillStyle = lc;
-    this.ctx.fillRect(x - 3.5 - label.length * 0.55, y + r + 4.5, label.length * 1.1, 0.22);
-    // charge LEDs
-    for (let i = 0; i < WARP.chargeHits; i++) {
-      const on = lit || i < t.warpCharge;
-      c.fillStyle = on ? pal.accent : 'rgba(255,255,255,0.15)';
-      c.fillRect(x - 3.2 + i * 2.6, y - r - 2.6, 1.6, 1);
+    const lx = x + r + 1.2;
+    this.text(label, lx, y + 0.2, 1.8, lc, 'left', lit);
+    c.fillStyle = lc;
+    c.fillRect(lx, y + 1.4, label.length * 1.08, 0.22);
+    // charge LEDs: 3 segments, each worth warpNeed/3 bumper hits
+    const segs = 3;
+    const on = lit ? segs : Math.floor((t.warpCharge / t.warpNeed) * segs);
+    for (let i = 0; i < segs; i++) {
+      c.fillStyle = i < on ? pal.accent : 'rgba(255,255,255,0.15)';
+      c.fillRect(lx + i * 2.6, y - 2.8, 1.6, 1);
     }
+  }
+
+  private drawGate(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    c.beginPath();
+    c.moveTo(GATE.a.x, GATE.a.y);
+    c.lineTo(GATE.b.x, GATE.b.y);
+    if (t.gateClosed) this.neon(c, pal.wall, 0.7, 4);
+    else {
+      c.save();
+      c.setLineDash([1, 1.2]);
+      c.globalAlpha = 0.35;
+      c.strokeStyle = pal.wall;
+      c.lineWidth = 0.35;
+      c.stroke();
+      c.restore();
+    }
+  }
+
+  private drawSave(t: Table): void {
+    const left = t.ballSaveUntil - t.clock;
+    if (left <= 0 || t.zone !== 0) return;
+    // blinks faster as the save is about to expire
+    const rate = left < 2 ? 10 : 4;
+    if (Math.floor(this.time * rate) % 2) return;
+    this.text('SAVE', 40, 153.5, 1.8, '#ffe95c');
   }
 
   private drawJackpot(t: Table, pal: Palette): void {
@@ -433,9 +494,10 @@ export class Renderer {
       c.rotate(ang);
       const r = FLIPPER.radius;
       c.beginPath();
+      const tip = FLIPPER.length - r * 0.6; // tip cap centre: the tapered tip ends exactly at FLIPPER.length
       c.moveTo(0, -r);
-      c.lineTo(FLIPPER.length, -r * 0.6);
-      c.arc(FLIPPER.length, 0, r * 0.6, -Math.PI / 2, Math.PI / 2);
+      c.lineTo(tip, -r * 0.6);
+      c.arc(tip, 0, r * 0.6, -Math.PI / 2, Math.PI / 2);
       c.lineTo(0, r);
       c.arc(0, 0, r, Math.PI / 2, -Math.PI / 2);
       c.closePath();
@@ -492,25 +554,31 @@ export class Renderer {
 
     const p = t.ballPos;
     if (p.y > 158 && p.x < 80) return;
+    let br = 2.2;
+    if (t.phase === 'warp') {
+      if (t.warpTarget !== 1 || t.warpSwapped) return; // hidden behind the tunnel / still draining
+      br *= Math.max(0, 1 - t.warpProgress * 2.5); // sucked into the portal
+      if (br < 0.05) return;
+    }
     c.save();
     c.shadowColor = pal.primary;
-    c.shadowBlur = 9 * this.px;
-    const g = c.createRadialGradient(p.x - 0.8, p.y - 0.9, 0.1, p.x, p.y, 2.3);
+    c.shadowBlur = this.blur(c, 9);
+    const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.4, 0.1, p.x, p.y, br * 1.05);
     g.addColorStop(0, '#ffffff');
     g.addColorStop(0.3, '#dfe7f5');
     g.addColorStop(0.65, '#7b88a8');
     g.addColorStop(1, '#1d2236');
     c.fillStyle = g;
     c.beginPath();
-    c.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+    c.arc(p.x, p.y, br, 0, Math.PI * 2);
     c.fill();
     c.shadowBlur = 0;
-    // chrome horizon reflection + rim light
+    // chrome horizon reflection
     c.beginPath();
-    c.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+    c.arc(p.x, p.y, br, 0, Math.PI * 2);
     c.clip();
     c.fillStyle = 'rgba(25,240,255,0.35)';
-    c.fillRect(p.x - 2.4, p.y + 0.5, 4.8, 0.5);
+    c.fillRect(p.x - br, p.y + br * 0.23, br * 2, br * 0.23);
     c.restore();
   }
 
@@ -534,10 +602,11 @@ export class Renderer {
     if (t.phase === 'menu') return { text: 'NET-LINK 56K  INSERT COIN', kind: 'idle', flash: false };
     if (t.phase === 'serve') return { text: 'PULL PLUNGER', kind: 'idle', flash: true };
     if (t.tilted) return { text: 'SYSTEM TILT', kind: 'warn', flash: true };
-    if (t.zone === 0 && t.warpLit) return { text: 'ENTER LINK >>', kind: 'warp', flash: false };
-    if (t.overclock) return { text: 'OVERCLOCK x2', kind: 'good', flash: false };
-    if (t.zone === 1) return { text: `GEOCITIES VOID x${t.zoneMult}  BANK ${t.bank}`, kind: 'idle', flash: false };
-    return { text: 'NET-LINK 56K CONNECTED *  ', kind: 'idle', flash: false };
+    if (t.zone === 0 && t.warpLit) return { text: '<< SHOOT LEFT ORBIT', kind: 'warp', flash: false };
+    if (t.overclock) return { text: 'OVERCLOCK X2', kind: 'good', flash: false };
+    if (t.zone === 1) return { text: `GEOCITIES VOID X${t.zoneMult}  BANK ${t.bank}`, kind: 'idle', flash: false };
+    if (t.zone === 0) return { text: `LINK ${t.warpCharge}/${t.warpNeed}  *  NET-LINK 56K`, kind: 'idle', flash: false };
+    return { text: 'NET-LINK 56K', kind: 'idle', flash: false };
   }
 
   private drawDmd(t: Table, pal: Palette): void {
@@ -549,39 +618,28 @@ export class Renderer {
       idle: pal.secondary, info: pal.primary, good: pal.primary, jackpot: pal.accent, warn: '#ff3b5c', warp: pal.accent,
     };
     const col = color[kind];
-    const d = this.dmdCtx;
-    d.clearRect(0, 0, DMD_COLS, DMD_ROWS);
-    const visible = !flash || Math.floor(this.time * 7) % 2 === 0;
-    if (visible) {
-      d.font = 'bold 8px monospace';
-      d.textBaseline = 'middle';
-      d.fillStyle = '#fff';
-      const wpx = d.measureText(text).width;
-      let x: number;
-      if (wpx <= DMD_COLS - 2) {
-        d.textAlign = 'center';
-        x = DMD_COLS / 2;
-      } else {
-        d.textAlign = 'left';
-        x = DMD_COLS - ((this.time * 26) % (wpx + DMD_COLS));
-      }
-      d.fillText(text, x, DMD_ROWS / 2 + 0.5);
-    }
-    const data = d.getImageData(0, 0, DMD_COLS, DMD_ROWS).data;
-    const pitch = 0.7, x0 = 22.6, y0 = 10.9, sz = 0.52;
+    if (this.dmdCache.text !== text) this.dmdCache = { text, cols: dmdColumns(text) };
+    const cols = this.dmdCache.cols;
+    const visible = !flash || this.frozen || Math.floor(this.time * 7) % 2 === 0;
+    // static if it fits, otherwise a marquee scrolling right-to-left
+    const off = cols.length <= DMD_COLS
+      ? Math.floor((DMD_COLS - cols.length) / 2)
+      : DMD_COLS - (Math.floor(this.time * 30) % (cols.length + DMD_COLS));
+    const x0 = hx + (hw - DMD_COLS * DMD_PITCH) / 2, y0 = hy + (hh - DMD_ROWS * DMD_PITCH) / 2, sz = DMD_PITCH * 0.78;
     c.fillStyle = 'rgba(255,255,255,0.06)';
     c.beginPath();
-    for (let j = 0; j < DMD_ROWS; j++) for (let i = 0; i < DMD_COLS; i++) c.rect(x0 + i * pitch, y0 + j * pitch, sz, sz);
+    for (let j = 0; j < DMD_ROWS; j++) for (let i = 0; i < DMD_COLS; i++) c.rect(x0 + i * DMD_PITCH, y0 + j * DMD_PITCH, sz, sz);
     c.fill();
+    if (!visible) return;
     c.save();
     c.fillStyle = col;
     c.shadowColor = col;
-    c.shadowBlur = 4 * this.px;
+    c.shadowBlur = this.blur(c, 3);
     c.beginPath();
-    for (let j = 0; j < DMD_ROWS; j++) {
-      for (let i = 0; i < DMD_COLS; i++) {
-        if (data[(j * DMD_COLS + i) * 4 + 3] > 110) c.rect(x0 + i * pitch, y0 + j * pitch, sz, sz);
-      }
+    for (let i = 0; i < DMD_COLS; i++) {
+      const m = cols[i - off];
+      if (!m) continue;
+      for (let j = 0; j < 7; j++) if (m & (1 << j)) c.rect(x0 + i * DMD_PITCH, y0 + (j + 1) * DMD_PITCH, sz, sz);
     }
     c.fill();
     c.restore();
@@ -599,8 +657,13 @@ export class Renderer {
     c.fillStyle = g;
     c.fillRect(x + 0.5, y + 0.5, w - 1, 2.6);
     this.text('NET-LINK.EXE', x + 1.2, y + 1.85, 1.7, '#fff', 'left', false);
+    // title-bar buttons double as the pause button (see PAUSE_HOTSPOT in main.ts)
     this.bevel(x + w - 2.2, y + 0.75, 1.5, 1.5, '#c0c0c0', true);
     this.bevel(x + w - 4, y + 0.75, 1.5, 1.5, '#c0c0c0', true);
+    c.fillStyle = '#000';
+    c.fillRect(x + w - 1.85, y + 1.05, 0.3, 0.9);
+    c.fillRect(x + w - 1.35, y + 1.05, 0.3, 0.9);
+    c.fillRect(x + w - 3.65, y + 1.75, 0.8, 0.22);
     // body (sunken black LCD)
     this.bevel(x + 0.9, y + 3.5, w - 1.8, h - 4.4, '#050805', false);
     this.text(String(t.score).padStart(8, '0'), x + w / 2, y + 6.1, 4.2, pal.primary);

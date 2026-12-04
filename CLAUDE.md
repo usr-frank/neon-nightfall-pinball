@@ -4,7 +4,7 @@ Keep `README.md` up to date when behaviour, controls or setup change, and tell t
 
 ## Stack
 Vite 5 + TypeScript (strict) + Canvas 2D + `@dimforge/rapier2d-compat` (WASM embedded, `await RAPIER.init()`).
-`npm run build` = `tsc --noEmit && vite build`. Deploy: `.github/workflows/deploy.yml` (push to `main` → GitHub Pages). `vite.config.ts` has `base: './'`.
+`npm run build` = `tsc --noEmit && vite build`. `npm test` = headless Table tests (esbuild + Node, ~5s). Deploy: `.github/workflows/deploy.yml` (push to `main` → GitHub Pages). `vite.config.ts` has `base: './'`.
 Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (gated by `import.meta.env.DEV`).
 
 ## File layout
@@ -14,7 +14,9 @@ Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (g
 - `src/input.ts` — pointer-event multi-touch + keyboard → `{left,right,plunger}` and `onNudge(dir)`.
 - `src/audio.ts` — `AudioSynth`, oscillator-only SFX (sub-bass thuds, combo pitch escalation, modem-handshake warp), unlocked on first gesture.
 - `src/render.ts` — Canvas renderer: cached static neon layer per zone, rain/matrix, perspective grid floor, DMD, Win95 HUD, portal/jackpot/firewall, chrome ball + trail, touch glow, warp tunnel + dial-up dialog, CRT scanline/vignette overlay.
-- `src/main.ts` — bootstrap, overlay wiring, rAF loop.
+- `src/dmdfont.ts` — 5x7 bitmap font for the dot-matrix display.
+- `src/main.ts` — bootstrap, overlay (menu / game over / pause, Sound + Vibration toggles), haptics, rAF loop.
+- `tests/table.test.ts` + `tests/run.mjs` — headless rule tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
 
 ## Coordinates
 World is 90 x 160 units (9:16), **+y is down** (same as canvas; gravity is +y). Play area x∈[0,80]; plunger lane x∈[80,90]. Canvas is scaled by `min(vw/90, vh/160) * devicePixelRatio`. Mirrored right-hand parts use `x' = 80 - x`.
@@ -22,47 +24,65 @@ World is 90 x 160 units (9:16), **+y is down** (same as canvas; gravity is +y). 
 ## Core physics constants (`constants.ts`)
 - Gravity 85 u/s²; fixed step 1/120 s (accumulator in `Table.update`); speed cap 230 u/s.
 - Ball: radius 2.2, restitution 0.3, friction 0.1, damping 0.04, **CCD enabled**.
-- Flippers: kinematic, `roundCuboid`; length 18, rest 32° down, raised 22° up, 24 rad/s up / 14 rad/s down. Right flipper angle = π − left.
-- Bumpers: static balls r=5.5, collision event → radial kick (min 80 u/s), +100 × multiplier. Slings: kick 70 u/s along face normal, +10.
+- Flippers: kinematic, `roundCuboid` whose base cap is **centred on the pivot** (so it never moves and the inlane guides can end right above it with no resting pocket); length 18, rest 32° down, raised 22° up, 24 rad/s up / 14 rad/s down. Right flipper angle = π − left.
+- Bumpers: static balls r=5.5, collision event → radial kick (min 80 u/s), +100 × multiplier. Slings: kick 70 u/s along face normal, +10 — **only** when the ball is in front of the rubber face (`SLING.faceMin`, 5–95% along it) with an 0.08s cooldown; contacts on the back/top edges just bounce (this used to cause an endless outlane ping-pong).
 - Plunger: hold to charge (0.9 s), release → 175–225 u/s. Drain: y > 158 and x < 80.
+- Lane gate (`GATE`): a segment from the divider top (80,62) to the outer wall (90,52), disabled while serving and enabled once the ball rises above y=47, so a ball can't fall back into the lane; a weak launch that never gets that high just returns to the plunger.
+- Geometry rule: every gap the ball must pass needs > 4.4u (ball diameter) with margin. The inlane guides start at y=122 so the outlane gap at the sling's bottom corner is ~5.4u (at y=120 it was 4.35u and trapped balls). The dead-spot sweep test enforces this.
+- Ball save (`GAME.ballSave` 6s after a plunger launch, once per ball, zone 1, not when tilted) and ball search (`GAME.ballSearchAfter` 3.5s motionless and not cradled → free kick; `Table.ballSearches` counts them, tests require ~0).
 
 ## Net-Warp state machine
 `Phase = menu | serve | play | drained | warp | over`.
 
 ```
 ZONE 0 NEON STREET GRID (3 bumpers, 1x)
-  bumper hit -> warpCharge++ ; at WARP.chargeHits (3) -> warpLit  ("WARP READY", portal turns acid green)
-  ball within WARP.hole.r while warpLit -> warpUsed=true, hit-stop 20ms, shake, sfx 'warp', beginWarp(1)
-phase 'warp' (WARP.duration 1.8s, physics frozen, tunnel + dial-up dialog)
-  at progress >= 0.5: setZone(1) (rebuild bumpers, enable firewall), ball re-spawns at WARP.entry
+  bumper hit or orbit pass by the unlit portal (ball moving down within 0.7*vortexR, 1s cooldown, +50)
+    -> warpCharge++ ; at warpNeed (= 3 + 3*warpsThisBall) -> warpLit ("WARP READY")
+  warpCharge/warpLit persist across balls (reset only by start()).
+  portal at the LEFT ORBIT exit (8,52). After WARP.litGrace (1.2s) the lit portal pulls the ball in
+  (vortex within 11u, up to 420 u/s^2) and captures it within r=4.2:
+    -> warpsThisBall++, ball snapped into the portal, shake, sfx 'warp', beginWarp(1)
+phase 'warp' (WARP.duration 1.8s, physics frozen; ball shrinks into the portal, tunnel + dial-up dialog)
+  at progress >= 0.5: setZone(1) (rebuild bumpers, enable firewall), ball re-spawns at WARP.entry (40,36)
   at end: phase 'play'
 ZONE 1 MAINFRAME CORE / GEOCITIES VOID (4 bumpers, zoneMult 2x -> 3x after jackpot)
   bumper hit -> jackpotHits++ ; at JACKPOT.hitsToLight (4) -> jackpotLit ("CACHE OPEN")
-  ball within JACKPOT.r while lit -> +2500 x mult, then zoneMult = 3, hit-stop 20ms
+  ball within JACKPOT.r while lit -> +2500 x CURRENT mult, then zoneMult = 3, hit-stop 20ms
   hazard: kinematic FIREWALL bar sweeping x = 40 ± 26 at y=84
   points scored here also accumulate in `bank`
-  drain -> NOT a lost ball: score += returnBonus(1000) + bank*0.5, beginWarp(0) (1.3s), then
-           zone 0 `serve` with ballsLeft unchanged. warpUsed stays true: one warp per ball.
-Normal drain (zone 0): ballsLeft--, 'drained' → respawn (resetBallState) or 'over'.
+  drain (not tilted) -> NOT a lost ball: score += returnBonus(1000) + bank*0.5, beginWarp(0) (1.3s),
+           then zone 0 `serve` with ballsLeft unchanged.
+  drain while TILTED -> normal ball loss, bank forfeited.
+Normal drain (zone 0): ball save if within 6s of launch (once per ball), else ballsLeft--, 'drained'
+  → respawn (resetBallState: zone 0, mult/combo/tilt/save reset) or 'over'.
 ```
 `totalMult = streak multiplier (×1..8, +1 per 5 bumper hits) × zoneMult × (overclock ? 2 : 1)`.
+`Table.update` stops simulating the rest of a frame as soon as a warp or hit-stop starts.
 
 ## Game-feel tuning (`COMBO`, `NUDGE`, `FEEL`, `WARP`, `JACKPOT`)
-- **Hit-stop**: `WARP.hitStop` / `JACKPOT.hitStop` = 0.02 s; `Table.update` skips physics while `hitStop > 0`. Only jackpot/warp use it (bumpers don't, to keep flow).
+- **Hit-stop**: `JACKPOT.hitStop` = 0.02 s; `Table.update` skips physics while `hitStop > 0`. Warp entry freezes physics for the whole transition instead. Bumpers don't use it, to keep flow.
 - **Camera micro-shake**: `Table.shake(dx,dy,amp)` sets direction + amplitude (cap `FEEL.shakeMax` 2.2u, decay `FEEL.shakeDecay` 14/s); renderer applies `dir * amp * cos(t*75)`.
 - **Ball trail**: last 18 positions with speed; additive strokes, colour cyan→magenta→white and width scale with speed.
-- **Forgiving flippers** (`Table.assist`): while a flipper is rising, a ball just above it (reach `assistMargin` 0.9u, `assistMarginCoyote` 2.6u within `coyote` 0.09s of the press) is accelerated toward tip speed (`assistGain` 0.7, `assistFrac` 0.3). **Cradling**: held flipper + slow ball (<45 u/s) on its surface → linear damping 3.
+- **Forgiving flippers** (`Table.assist`): while a flipper is rising, a ball just above it (reach `assistMargin` 0.9u, `assistMarginCoyote` 2.6u within `coyote` 0.09s of the press) is accelerated toward tip speed (`assistGain` 0.7, `assistFrac` 0.3). **Cradling**: held (not rising) flipper + slow ball (<45 u/s) on its surface → linear damping 3.
 - **Combo / overclock**: hits within `COMBO.window` 1.6s chain; at 8 → "DIAL-UP OVERCLOCK" for 8s (2× score, 1.25× kicks). Audio pitch rises ~1 semitone per combo hit.
-- **Nudge**: swipe up (≥60px, <350ms), tap top 10% of the table (left/centre/right third → push direction), keys ↑/W/N (Shift-L/R sideways). Ball gets Δv (±12, −18); cooldown 0.25s; `tilt += 0.4`, decays 0.15/s; warning at 0.7, TILT at 1.0 (flippers dead until the ball drains).
+- **Nudge**: swipe up (≥ max(60px, 12% of table height), <350ms, mostly vertical), tap top 10% of the table (left/centre/right third → push direction), keys ↑/W/N (Shift-L/R sideways). Ball gets Δv (±12, −18); cooldown 0.25s; `tilt += 0.4`, decays 0.15/s; warning at 0.7, TILT at 1.0 (flippers dead until the ball drains).
 - **Touch feedback**: edge glow on pressed flipper zones and the lane; flippers flash white while held.
 
+## App shell (main.ts)
+- Overlay modes: menu / over / paused. Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
+- Pause: P / Esc, the HUD window's title-bar buttons (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
+- Settings: Sound and Vibration checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
+- `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
+
 ## Visual / audio notes
+- Performance: DPR capped at 2; static layers are cached per zone (`Renderer.statics`); live-canvas `shadowBlur` is capped at 18 css px (`Renderer.blur`) — uncapped blurs of 100+ device px were the main frame cost.
+- Draw order puts the ball after the DMD/HUD so it is never hidden in the upper arch.
 - Palettes live in `ZONES[].palette` (zone 0 cyan/magenta/acid-green on #070812; zone 1 acid-green/amber on near-black green). Static layer is rebuilt on zone change/resize.
-- DMD: 64×9 dot offscreen canvas, text rasterised then thresholded into dots; alerts via `Table.showAlert(text, kind, dur, prio)` (higher prio not overridden).
+- DMD: 80×9 dots drawn from the 5×7 bitmap font in `dmdfont.ts` (static if it fits, else marquee); flashing alerts stay visible while paused; alerts via `Table.showAlert(text, kind, dur, prio)` (higher prio not overridden).
 - Modem handshake (`audio.ts` `'warp'`): DTMF dial → 1300/2100 Hz answer tones → random-frequency screech → 8-note arpeggio, ≈1.8s to match `WARP.duration`.
 - CRT overlay (scanlines + vignette) is pre-rendered in `buildCrt` and drawn in screen space (not shaken).
 
 ## Gotchas
 - Collision events only fire for colliders with `ActiveEvents.COLLISION_EVENTS` (ball, bumpers, slings). Bumpers are rebuilt per zone: remove from `kickers` before `removeCollider`.
-- Audio must be created inside a user gesture (iOS Safari); `AudioSynth.unlock()` is called from input handlers.
+- Audio goes through a DynamicsCompressor (many overlapping oscillators would clip). Must be created inside a user gesture (iOS Safari); `AudioSynth.unlock()` is called from input handlers.
 - Rapier compat bundles the WASM as base64, hence the ~1.5 MB chunk warning (expected).

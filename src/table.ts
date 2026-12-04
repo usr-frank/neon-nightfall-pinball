@@ -1,6 +1,6 @@
 import type RAPIERType from '@dimforge/rapier2d-compat';
 import {
-  BUMPER, COMBO, FEEL, FLIPPER, GAME, HAZARD, JACKPOT, MIRROR_X, NUDGE, PHYS, PLUNGER, SLING, WALLS, WARP, ZONES,
+  BUMPER, COMBO, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, MIRROR_X, NUDGE, PHYS, PLUNGER, SLING, WALLS, WARP, ZONES,
 } from './constants';
 import type { Sfx } from './audio';
 
@@ -9,7 +9,12 @@ export type Phase = 'menu' | 'serve' | 'play' | 'drained' | 'warp' | 'over';
 export type AlertKind = 'info' | 'good' | 'jackpot' | 'warn' | 'warp';
 
 export interface BumperState { x: number; y: number; r: number; color: string; flash: number }
-export interface SlingState { pts: { x: number; y: number }[]; nx: number; ny: number; flash: number }
+export interface SlingState {
+  pts: { x: number; y: number }[];
+  a: { x: number; y: number }; // rubber face start
+  b: { x: number; y: number }; // rubber face end
+  nx: number; ny: number; flash: number; cd: number;
+}
 export interface Popup { x: number; y: number; text: string; color: string; t: number }
 export interface TrailPoint { x: number; y: number; speed: number }
 export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number }
@@ -36,7 +41,7 @@ export class Table {
   zone = 0;
   warpCharge = 0;
   warpLit = false;
-  warpUsed = false; // one warp per ball (return from zone 2 does not re-arm it)
+  warpsThisBall = 0; // each further warp on the same ball needs more bumper hits
   warpTimer = 0;
   warpDur = 0;
   warpTarget = 0;
@@ -61,6 +66,10 @@ export class Table {
   clock = 0;
   leftHeld = false;
   rightHeld = false;
+  gateClosed = false;
+  ballSearches = 0; // diagnostics: should stay ~0 in normal play (tests assert this)
+  ballSaveUntil = 0;
+  saveUsed = false;
 
   private world: RAPIERType.World;
   private events: RAPIERType.EventQueue;
@@ -85,6 +94,10 @@ export class Table {
   private nudgeCd = 0;
   private warned = false;
   private cradling = false;
+  private gateCollider!: RAPIERType.Collider;
+  private stillTime = 0;
+  private orbitCd = 0;
+  private warpLitAt = 0;
 
   constructor(private R: Rapier, private sfx: (s: Sfx, n?: number) => void) {
     this.world = new R.World({ x: 0, y: PHYS.gravity });
@@ -104,13 +117,17 @@ export class Table {
     );
     // Zone 2 "firewall" hazard: kinematic bar, disabled in zone 1
     this.hazardBody = this.world.createRigidBody(
-      R.RigidBodyDesc.kinematicPositionBased().setTranslation(HAZARD_START, HAZARD.y),
+      R.RigidBodyDesc.kinematicPositionBased().setTranslation(40, HAZARD.y),
     );
     this.hazardCollider = this.world.createCollider(
       R.ColliderDesc.roundCuboid(HAZARD.halfW - 0.8, HAZARD.halfH - 0.8, 0.8).setRestitution(0.9),
       this.hazardBody,
     );
     this.hazardCollider.setEnabled(false);
+    this.gateCollider = this.world.createCollider(
+      R.ColliderDesc.segment(GATE.a, GATE.b).setRestitution(0.2).setFriction(0.05),
+      this.fixed,
+    );
     this.spawnBall();
   }
 
@@ -141,7 +158,7 @@ export class Table {
         this.fixed,
       );
       this.kickers.set(c.handle, { kind: 'sling', i });
-      this.slings.push({ pts, nx, ny, flash: 0 });
+      this.slings.push({ pts, a, b, nx, ny, flash: 0, cd: 0 });
     });
   }
 
@@ -173,10 +190,13 @@ export class Table {
     const body = this.world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(pivot.x, pivot.y).setRotation(angle),
     );
+    // Capsule-like collider whose base cap is centred ON the pivot (so it doesn't move as the flipper swings)
+    // and whose tip reaches FLIPPER.length.
     const r = FLIPPER.radius;
+    const hx = (FLIPPER.length - r) / 2;
     this.world.createCollider(
-      R.ColliderDesc.roundCuboid(FLIPPER.length / 2 - r, 0.1, r)
-        .setTranslation(FLIPPER.length / 2, 0)
+      R.ColliderDesc.roundCuboid(hx, 0.1, r)
+        .setTranslation(hx, 0)
         .setRestitution(FLIPPER.restitution)
         .setFriction(0.3),
       body,
@@ -203,6 +223,14 @@ export class Table {
       this.ball,
     );
     this.trail = [];
+    this.cradling = false;
+    this.stillTime = 0;
+    this.setGate(false);
+  }
+
+  private setGate(closed: boolean): void {
+    this.gateClosed = closed;
+    this.gateCollider?.setEnabled(closed);
   }
 
   // ---------- public API ----------
@@ -218,6 +246,10 @@ export class Table {
   get totalMult(): number {
     return this.multiplier * this.zoneMult * (this.overclock ? COMBO.overclockMult : 1);
   }
+  /** Bumper hits needed to light the portal for the next warp of this ball. */
+  get warpNeed(): number {
+    return WARP.chargeHits + WARP.chargeStep * this.warpsThisBall;
+  }
   get warpProgress(): number {
     return this.warpDur > 0 ? 1 - this.warpTimer / this.warpDur : 0;
   }
@@ -227,6 +259,8 @@ export class Table {
     this.ballsLeft = GAME.balls;
     this.popups = [];
     this.alert = null;
+    this.warpCharge = 0; // link progress carries over between balls, but not between games
+    this.warpLit = false;
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
@@ -238,15 +272,15 @@ export class Table {
     this.setZone(0);
     this.multiplier = 1;
     this.bumperHits = 0;
-    this.warpCharge = 0;
-    this.warpLit = false;
-    this.warpUsed = false;
+    this.warpsThisBall = 0;
     this.bank = 0;
     this.combo = 0;
     this.overclockUntil = 0;
     this.tilt = 0;
     this.tilted = false;
     this.warned = false;
+    this.saveUsed = false;
+    this.ballSaveUntil = 0;
   }
 
   private setZone(z: number): void {
@@ -284,6 +318,7 @@ export class Table {
     if (!this.ballInLane()) return;
     const v = PLUNGER.minPower + (PLUNGER.maxPower - PLUNGER.minPower) * power01;
     this.ball.setLinvel({ x: 0, y: -v }, true);
+    if (!this.saveUsed && this.zone === 0) this.ballSaveUntil = this.clock + GAME.ballSave;
     this.setPhase('play');
     this.sfx('plunger');
   }
@@ -324,6 +359,11 @@ export class Table {
       while (this.acc >= PHYS.dt) {
         this.acc -= PHYS.dt;
         this.step(PHYS.dt, input);
+        // a warp or hit-stop started mid-frame: don't keep simulating the rest of this frame
+        if ((this.phase as Phase) === 'warp' || this.hitStop > 0) {
+          this.acc = 0;
+          break;
+        }
       }
     }
     const bp = this.ball.translation();
@@ -469,12 +509,44 @@ export class Table {
     if (sp > PHYS.maxSpeed) this.ball.setLinvel({ x: (v.x / sp) * PHYS.maxSpeed, y: (v.y / sp) * PHYS.maxSpeed }, true);
 
     const p = this.ball.translation();
+    for (const sl of this.slings) sl.cd = Math.max(0, sl.cd - dt);
+    // Close the one-way gate once the ball is clear of the lane
+    if (!this.gateClosed && this.phase === 'play' && p.y < GATE.closeAboveY) this.setGate(true);
+    // Ball search: a motionless ball that isn't being cradled gets a free kick
+    if (this.phase === 'play' && sp < 2 && !this.cradling && !this.ballInLane()) {
+      this.stillTime += dt;
+      if (this.stillTime > GAME.ballSearchAfter) {
+        this.stillTime = 0;
+        this.ballSearches++;
+        this.ball.setLinvel({ x: (Math.random() - 0.5) * 40, y: -60 }, true);
+        this.showAlert('BALL SEARCH', 'info', 1.4, 1);
+        this.sfx('nudge');
+      }
+    } else this.stillTime = 0;
     if (this.phase === 'play') {
-      // Warp hole (zone 1 only, when lit)
-      if (this.zone === 0 && this.warpLit && Math.hypot(p.x - WARP.hole.x, p.y - WARP.hole.y) < WARP.hole.r) {
+      // Lit portal: vortex pull, then capture
+      const hd = Math.hypot(p.x - WARP.hole.x, p.y - WARP.hole.y);
+      const armed = this.zone === 0 && this.warpLit && this.clock - this.warpLitAt > WARP.litGrace;
+      if (armed && hd < WARP.vortexR && hd > 0.01) {
+        const k = WARP.vortexAccel * (1 - hd / WARP.vortexR) * dt;
+        const vv = this.ball.linvel();
+        this.ball.setLinvel({ x: vv.x + ((WARP.hole.x - p.x) / hd) * k, y: vv.y + ((WARP.hole.y - p.y) / hd) * k }, true);
+      }
+      // Orbit pass by the unlit portal (ball travelling down the left orbit) charges the link
+      if (this.zone === 0 && !this.warpLit && hd < WARP.vortexR * 0.7 && this.clock > this.orbitCd) {
+        const vv = this.ball.linvel();
+        if (vv.y > 40) {
+          this.orbitCd = this.clock + 1;
+          this.addScore(WARP.orbitScore, WARP.hole.x + 6, WARP.hole.y - 5, '#5b8cff');
+          this.showAlert('LINK +1', 'info', 0.9, 1);
+          this.chargeLink();
+        }
+      }
+      if (armed && hd < WARP.hole.r) {
         this.warpLit = false;
-        this.warpUsed = true;
-        this.hitStop = WARP.hitStop;
+        this.warpsThisBall++;
+        this.warpCharge = 0;
+        this.ball.setTranslation({ x: WARP.hole.x, y: WARP.hole.y }, true); // sucked into the portal
         this.shake(0, -1, 2);
         this.showAlert('WARP!', 'warp', 1.2, 3);
         this.sfx('warp');
@@ -535,7 +607,7 @@ export class Table {
         }
       }
     }
-    return held && dist < contact + 0.7 && Math.hypot(v.x, v.y) < FEEL.cradleSpeed;
+    return held && !rising && dist < contact + 0.7 && Math.hypot(v.x, v.y) < FEEL.cradleSpeed;
   }
 
   private registerHit(): number {
@@ -553,9 +625,9 @@ export class Table {
   private kick(kind: 'bumper' | 'sling', i: number): void {
     const p = this.ball.translation();
     const v = this.ball.linvel();
-    const combo = this.registerHit();
     const boost = this.overclock ? COMBO.overclockKick : 1;
     if (kind === 'bumper') {
+      const combo = this.registerHit();
       const b = this.bumpers[i];
       let dx = p.x - b.x, dy = p.y - b.y;
       const d = Math.hypot(dx, dy) || 1;
@@ -571,6 +643,14 @@ export class Table {
       this.chargeObjectives();
     } else {
       const s = this.slings[i];
+      // only the rubber face fires: ignore contacts on the back/top/bottom edges and re-triggers
+      const rx = p.x - s.a.x, ry = p.y - s.a.y;
+      const ex = s.b.x - s.a.x, ey = s.b.y - s.a.y;
+      const along = (rx * ex + ry * ey) / (ex * ex + ey * ey);
+      const front = rx * s.nx + ry * s.ny;
+      if (s.cd > 0 || front < SLING.faceMin || along < 0.05 || along > 0.95) return;
+      s.cd = SLING.cooldown;
+      const combo = this.registerHit();
       const vn = v.x * s.nx + v.y * s.ny;
       let vx = v.x, vy = v.y;
       if (vn < 0) { vx -= vn * s.nx; vy -= vn * s.ny; }
@@ -585,13 +665,8 @@ export class Table {
 
   /** Bumper hits charge the warp (zone 1) or the jackpot cache (zone 2). */
   private chargeObjectives(): void {
-    if (this.zone === 0 && !this.warpUsed && !this.warpLit) {
-      this.warpCharge++;
-      if (this.warpCharge >= WARP.chargeHits) {
-        this.warpLit = true;
-        this.showAlert('WARP READY', 'warp', 2.4, 2);
-        this.sfx('ready');
-      }
+    if (this.zone === 0) {
+      this.chargeLink();
     } else if (this.zone === 1 && !this.jackpotLit) {
       this.jackpotHits++;
       if (this.jackpotHits >= JACKPOT.hitsToLight) {
@@ -599,6 +674,17 @@ export class Table {
         this.showAlert('CACHE OPEN', 'good', 1.8, 2);
         this.sfx('ready');
       }
+    }
+  }
+
+  private chargeLink(): void {
+    if (this.warpLit) return;
+    this.warpCharge++;
+    if (this.warpCharge >= this.warpNeed) {
+      this.warpLit = true;
+      this.warpLitAt = this.clock;
+      this.showAlert('WARP READY', 'warp', 2.4, 2);
+      this.sfx('ready');
     }
   }
 
@@ -613,12 +699,21 @@ export class Table {
     this.sfx('drain');
     this.shake(0, 1, 1.2);
     this.ball.setLinvel({ x: 0, y: 0 }, true);
-    if (this.zone === 1) {
+    // Ball save: an early drain gives the ball straight back (once per ball, not when tilted)
+    if (this.zone === 0 && !this.tilted && this.clock < this.ballSaveUntil) {
+      this.saveUsed = true;
+      this.ballSaveUntil = 0;
+      this.showAlert('BALL SAVED', 'good', 2, 3);
+      this.spawnBall();
+      this.setPhase('serve');
+      return;
+    }
+    // Tilt forfeits everything, including the warp-zone bank: the ball is simply lost
+    if (this.zone === 1 && !this.tilted) {
       // Drain in the warp zone: bank the bonus and return to the main table; the ball is NOT lost.
       const bonus = WARP.returnBonus + Math.floor(this.bank * WARP.bankShare);
       this.score += bonus;
       this.bank = 0;
-      this.warpUsed = true;
       this.warpCharge = 0;
       this.warpLit = false;
       this.multiplier = 1;
@@ -635,4 +730,3 @@ export class Table {
   }
 }
 
-const HAZARD_START = 40;
