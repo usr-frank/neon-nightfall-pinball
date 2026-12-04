@@ -1,11 +1,17 @@
-import { FLIPPER, GATE, H, HAZARD, JACKPOT, NUDGE, PLUNGER, W, WALLS, WARP, ZONES, type Palette } from './constants';
+import {
+  CANVAS_H, COMBO, FLIPPER, GATE, H, HAZARD, HEADER, JACKPOT, NUDGE, PAUSE_BTN, PLUNGER, W, WALLS, WARP, ZONES, type Palette,
+} from './constants';
 import { dmdColumns } from './dmdfont';
+import { drawHazardStripes, drawSkyline, drawTraces } from './art';
+import { Fx } from './fx';
 import type { AlertKind, Table, TableInput } from './table';
 
 const LINK_BLUE = '#5b8cff';
-const DMD_COLS = 80;
+const DMD_COLS = 112;
 const DMD_ROWS = 9;
-const DMD_PITCH = 0.56;
+const DMD_PITCH = 0.72;
+const DMD_BOX = { x: 2, y: 15.8, w: 86, h: 9.2 }; // backglass header coordinates
+const DIM = '#58607a';
 
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
@@ -23,6 +29,8 @@ export class Renderer {
   private time = 0;
   private glow = { l: 0, r: 0, p: 0 };
   private frozen = false; // paused: dt == 0
+  private fx = new Fx();
+  private arrowBoost = 0; // left-orbit arrow flash after an orbit / warp event
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -47,21 +55,21 @@ export class Renderer {
     const stage = this.canvas.parentElement;
     const vw = stage?.clientWidth || window.innerWidth;
     const vh = stage?.clientHeight || window.innerHeight;
-    const s = Math.min(vw / W, vh / H);
+    const s = Math.min(vw / W, vh / CANVAS_H);
     // 2x is visually indistinguishable from 3x for glowing lines but ~2.25x cheaper to fill
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.px = s * dpr;
     this.blurCap = 18 * dpr;
     this.canvas.style.width = `${W * s}px`;
-    this.canvas.style.height = `${H * s}px`;
+    this.canvas.style.height = `${CANVAS_H * s}px`;
     this.canvas.width = Math.round(W * this.px);
-    this.canvas.height = Math.round(H * this.px);
+    this.canvas.height = Math.round(CANVAS_H * this.px);
     this.statics.clear();
     this.buildCrt();
     const ov = document.getElementById('overlay');
     if (ov) {
       ov.style.width = `${W * s}px`;
-      ov.style.height = `${H * s}px`;
+      ov.style.height = `${CANVAS_H * s}px`;
       ov.style.fontSize = `${s * 4}px`;
     }
   }
@@ -163,8 +171,8 @@ export class Renderer {
 
   private buildStatic(cv: HTMLCanvasElement, pal: Palette, zone: number): void {
     const c = cv.getContext('2d')!;
-    cv.width = this.canvas.width;
-    cv.height = this.canvas.height;
+    cv.width = Math.round(W * this.px);
+    cv.height = Math.round(H * this.px);
     c.setTransform(this.px, 0, 0, this.px, 0, 0);
     c.clearRect(0, 0, W, H);
 
@@ -173,6 +181,11 @@ export class Renderer {
     g.addColorStop(1, zone === 0 ? 'rgba(155,77,255,0.12)' : 'rgba(182,255,0,0.1)');
     c.fillStyle = g;
     c.fillRect(0, 0, W, H);
+
+    // printed playfield art: skyline on the grid horizon, PCB traces, hazard-striped aprons
+    drawSkyline(c, pal, zone);
+    drawTraces(c, pal, zone);
+    drawHazardStripes(c, pal);
 
     for (const line of WALLS) {
       c.beginPath();
@@ -185,23 +198,6 @@ export class Renderer {
     c.globalAlpha = 0.5;
     this.neon(c, pal.violet, 0.5, 4);
     c.globalAlpha = 1;
-
-    // Painted chevron inserts (playfield art, not walls): left orbit -> portal, right side lane
-    const chevrons = (x: number, y0: number, n: number, color: string) => {
-      c.save();
-      c.globalAlpha = 0.55;
-      for (let i = 0; i < n; i++) {
-        const y = y0 - i * 5;
-        c.beginPath();
-        c.moveTo(x - 1.6, y + 1.2);
-        c.lineTo(x, y);
-        c.lineTo(x + 1.6, y + 1.2);
-        this.neon(c, color, 0.45, 3);
-      }
-      c.restore();
-    };
-    chevrons(4, 92, 6, pal.secondary);
-    chevrons(76, 92, 4, pal.secondary);
 
     c.beginPath();
     c.moveTo(34, 156); c.lineTo(46, 156);
@@ -224,7 +220,7 @@ export class Renderer {
     if (zone !== 0) return;
     c.font = 'bold 1.8px "Courier New", monospace';
     c.fillStyle = 'rgba(255,255,255,0.18)';
-    c.fillText('SAVE', 40, 153.5);
+    c.fillText('SAVE', 40, 146.5);
   }
 
   // ---------- frame ----------
@@ -233,6 +229,15 @@ export class Renderer {
     const pal = ZONES[t.zone].palette;
     this.time += dt;
     this.frozen = dt === 0;
+
+    // visual-only events -> particles
+    for (const e of t.fx) {
+      this.fx.spawn(e, pal);
+      if (e.kind === 'orbit' || e.kind === 'warp') this.arrowBoost = 1;
+    }
+    t.fx.length = 0;
+    this.fx.update(dt);
+    this.arrowBoost = Math.max(0, this.arrowBoost - dt * 1.4);
 
     // touch zone glow easing
     const ease = 1 - Math.exp(-dt * 18);
@@ -244,14 +249,20 @@ export class Renderer {
     c.fillStyle = pal.bg;
     c.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    // directional camera micro-shake
+    // ---- playfield (offset below the backglass; directional camera micro-shake; clipped to its own area)
     const osc = Math.cos(this.time * 75);
     const sx = t.shakeDx * t.shakeAmp * osc;
     const sy = t.shakeDy * t.shakeAmp * osc;
-    c.setTransform(this.px, 0, 0, this.px, sx * this.px, sy * this.px);
+    c.save();
+    c.setTransform(this.px, 0, 0, this.px, sx * this.px, (HEADER + sy) * this.px);
+    c.beginPath();
+    c.rect(-4, 0, W + 8, H);
+    c.clip();
 
     this.drawBackdrop(t, dt, pal);
     c.drawImage(this.staticFor(t.zone), 0, 0, W, H);
+    this.drawBleed(t, pal);
+    this.drawInserts(t, pal);
     this.drawGate(t, pal);
 
     this.drawSlings(t, pal);
@@ -264,13 +275,17 @@ export class Renderer {
     this.drawPlunger(t, pal);
     this.drawFlippers(t, pal);
     this.drawSave(t);
-    this.drawDmd(t, pal);
-    this.drawHud(t, pal);
-    this.drawBall(t, pal); // after the HUD so the ball is never hidden behind it
+    this.drawBall(t, pal);
+    this.fx.draw(c);
     this.drawPopups(t, pal);
-    if (hint) hint.split('\n').forEach((line, i) => this.text(line, 40, 89 + i * 4, 2.6, '#ffe95c'));
+    if (hint) hint.split('\n').forEach((line, i) => this.text(line, 40, 79 + i * 4.2, 2.6, '#ffe95c'));
     this.drawTouchGlow(pal);
     if (t.phase === 'warp') this.drawWarp(t, pal);
+    c.restore();
+
+    // ---- backglass header: static (no shake), drawn last so nothing from the table can overlap it
+    c.setTransform(this.px, 0, 0, this.px, 0, 0);
+    this.drawBackglass(t, pal);
 
     // CRT overlay is screen-space (no shake)
     c.setTransform(1, 0, 0, 1, 0, 0);
@@ -340,85 +355,495 @@ export class Renderer {
     c.restore();
   }
 
-  private drawSlings(t: Table, pal: Palette): void {
+  /** Soft additive light pool (floor light-bleed, insert bloom). */
+  private bloom(x: number, y: number, r: number, color: string, alpha: number): void {
+    if (alpha < 0.01) return;
     const c = this.ctx;
-    for (const s of t.slings) {
-      c.beginPath();
-      s.pts.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
-      c.closePath();
-      c.save();
-      c.fillStyle = `rgba(255,255,255,${0.04 + s.flash * 0.5})`;
-      c.fill();
-      c.globalAlpha = 0.12;
-      c.fillStyle = pal.secondary;
-      c.fill();
-      c.restore();
-      this.neon(c, s.flash > 0.1 ? '#ffffff' : pal.secondary, 0.9, 5 + s.flash * 8);
+    const g = c.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = Math.min(1, alpha);
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  /** Crisp outlined label (dark outline keeps it legible on busy artwork). */
+  private textCrisp(s: string, x: number, y: number, size: number, fill: string, outline = '#05060c'): void {
+    const c = this.ctx;
+    c.save();
+    c.font = `bold ${size}px "Courier New", monospace`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    c.lineWidth = size * 0.24;
+    c.strokeStyle = outline;
+    c.strokeText(s, x, y);
+    c.fillStyle = fill;
+    c.fillText(s, x, y);
+    c.restore();
+  }
+
+  /** Light spilling onto the playfield floor from the ball, active bumpers and lit targets. */
+  private drawBleed(t: Table, pal: Palette): void {
+    for (const b of t.bumpers) this.bloom(b.x, b.y, b.r * 3.4, b.color, 0.1 + 0.4 * b.flash);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 4);
+    if (t.zone === 0 && t.warpLit) this.bloom(WARP.hole.x, WARP.hole.y, 16, pal.accent, 0.22 + 0.12 * pulse);
+    if (t.zone === 1 && t.jackpotLit) this.bloom(JACKPOT.x, JACKPOT.y, 14, pal.accent, 0.2 + 0.12 * pulse);
+    const p = t.ballPos;
+    if (!(p.y > 158 && p.x < 80) && t.phase !== 'warp') {
+      const v = t.ballVel;
+      const sp = Math.min(1, Math.hypot(v.x, v.y) / 170);
+      this.bloom(p.x, p.y, 11, pal.primary, 0.2 + 0.2 * sp);
     }
   }
 
-  /** 56k modem booster bumpers: neon ring, status-LED core, "56K" label. */
+  // ---------- lit playfield inserts ----------
+  /** A printed insert: dark plate + dim pulsing outline, igniting with bloom as `level` -> 1. */
+  private insert(path: () => void, x: number, y: number, rad: number, color: string, level: number, phase = 0): void {
+    const c = this.ctx;
+    const dim = 0.14 + 0.1 * Math.sin(this.time * 2.4 + phase);
+    c.save();
+    c.beginPath();
+    path();
+    c.fillStyle = 'rgba(5,7,15,0.8)';
+    c.fill();
+    c.lineWidth = 0.28;
+    c.strokeStyle = color;
+    c.globalAlpha = 0.25 + dim * 0.8;
+    c.stroke();
+    if (level > 0.02) {
+      this.bloom(x, y, rad * 3.4, color, level * 0.5);
+      c.beginPath();
+      path();
+      c.globalAlpha = Math.min(1, 0.2 + 0.8 * level);
+      c.fillStyle = color;
+      c.shadowColor = color;
+      c.shadowBlur = this.blur(c, 6 * level);
+      c.fill();
+      c.shadowBlur = 0;
+      c.strokeStyle = '#ffffff';
+      c.globalAlpha = 0.75 * level;
+      c.lineWidth = 0.2;
+      c.stroke();
+    } else {
+      c.fillStyle = color;
+      c.globalAlpha = dim * 0.5;
+      c.fill();
+    }
+    c.restore();
+  }
+
+  private drawInserts(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    const up = (x: number, y: number, s: number) => () => {
+      c.moveTo(x, y - s * 0.62);
+      c.lineTo(x - s * 0.58, y + s * 0.5);
+      c.lineTo(x + s * 0.58, y + s * 0.5);
+      c.closePath();
+    };
+    const disc = (x: number, y: number, r: number) => () => c.arc(x, y, r, 0, Math.PI * 2);
+
+    // -- left orbit lane arrows: chase toward the portal when it is lit, flash on orbit passes
+    const leftLit = t.zone === 0 ? t.warpLit : t.jackpotLit;
+    for (let i = 0; i < 5; i++) {
+      const y = 90 - i * 6;
+      let lv = this.arrowBoost * Math.max(0, 1 - i * 0.12);
+      if (leftLit) lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 6)) * 0.55));
+      this.insert(up(4.2, y, 3), 4.2, y, 2.2, pal.secondary, lv, -i * 0.8);
+    }
+    // -- right lane arrows: light up with the hit combo, chase while overclocked
+    const comboLit = Math.min(4, Math.floor(t.combo / 2));
+    for (let i = 0; i < 4; i++) {
+      const y = 92 - i * 6;
+      let lv = i < comboLit ? 0.9 : 0;
+      if (t.overclock) lv = Math.max(0, 1 - Math.abs(i - ((this.time * 5) % 5)) * 0.5);
+      this.insert(up(75.8, y, 3), 75.8, y, 2.2, pal.primary, lv, -i * 0.8);
+    }
+
+    // -- circular target badges: LINK charge (zone 1) / DATA-cache charge (zone 2)
+    const filled = t.zone === 0
+      ? (t.warpLit ? 3 : Math.floor((t.warpCharge / t.warpNeed) * 3))
+      : (t.jackpotLit ? 3 : Math.floor((t.jackpotHits / JACKPOT.hitsToLight) * 3));
+    const labels = t.zone === 0 ? ['1', '2', '3'] : ['D', 'A', 'T'];
+    [31, 40, 49].forEach((x, i) => {
+      const lit = i < filled;
+      const col = lit ? pal.accent : pal.violet;
+      this.insert(disc(x, 110, 2.9), x, 110, 2.9, col, lit ? 0.85 + 0.15 * Math.sin(this.time * 6) : 0, i);
+      this.textCrisp(labels[i], x, 110.15, 2.3, lit ? '#06130a' : DIM, lit ? 'rgba(255,255,255,0.0)' : '#05060c');
+    });
+
+    // -- central status ring: combo meter; full ring = overclock
+    const cx = 40, cy = 96, R = 6.4, N = 20;
+    const litN = t.overclock ? N : Math.min(N, Math.round((t.combo / COMBO.overclockAt) * N));
+    const ringCol = t.overclock ? '#ffffff' : pal.primary;
+    c.save();
+    c.beginPath();
+    c.arc(cx, cy, R + 1.1, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(5,7,15,0.7)';
+    c.fill();
+    c.lineCap = 'butt';
+    for (let i = 0; i < N; i++) {
+      const a0 = (i / N) * Math.PI * 2 - Math.PI / 2 + 0.07;
+      const a1 = ((i + 1) / N) * Math.PI * 2 - Math.PI / 2 - 0.07;
+      let lv = i < litN ? 1 : 0;
+      if (t.overclock) lv = 0.5 + 0.5 * Math.sin(this.time * 9 - i * 0.7);
+      c.beginPath();
+      c.arc(cx, cy, R, a0, a1);
+      c.lineWidth = 1.1;
+      if (lv > 0.05) {
+        c.strokeStyle = ringCol;
+        c.shadowColor = ringCol;
+        c.shadowBlur = this.blur(c, 5 * lv);
+        c.globalAlpha = 0.4 + 0.6 * lv;
+      } else {
+        c.shadowBlur = 0;
+        c.strokeStyle = pal.primary;
+        c.globalAlpha = 0.14 + 0.08 * Math.sin(this.time * 2.4 + i * 0.3);
+      }
+      c.stroke();
+    }
+    c.restore();
+    if (litN > 0) this.bloom(cx, cy, R * 2.6, ringCol, 0.25 * (litN / N) + (t.overclock ? 0.2 : 0));
+    this.textCrisp(`x${t.totalMult}`, cx, cy - 0.2, 3.4, t.overclock ? '#ffffff' : litN > 0 ? pal.primary : DIM);
+    this.textCrisp('MULT', cx, cy + 3.1, 1.3, DIM);
+
+    // -- "WARP" floor lettering beside the left orbit
+    if (t.zone === 0) {
+      const lit = t.warpLit;
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * 5);
+      if (lit) this.bloom(10.5, 62, 9, pal.accent, 0.25 + 0.15 * pulse);
+      c.save();
+      c.font = 'bold 2.9px "Courier New", monospace';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      'WARP'.split('').forEach((ch, i) => {
+        const x = 5.4 + i * 3.1;
+        c.globalAlpha = lit ? 0.8 + 0.2 * pulse : 0.38;
+        c.fillStyle = lit ? pal.accent : '#46507a';
+        if (lit) {
+          c.shadowColor = pal.accent;
+          c.shadowBlur = this.blur(c, 5);
+        }
+        c.fillText(ch, x, 62);
+      });
+      c.restore();
+    }
+  }
+
+  // ---------- hardware ----------
+  /** Slingshots: rubberised neon face band that flexes on impact, inner truss bracing, metal corner posts. */
+  private drawSlings(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    for (const s of t.slings) {
+      const [p0, p1, p2] = s.pts;
+      const cx = (p0.x + p1.x + p2.x) / 3, cy = (p0.y + p1.y + p2.y) / 3;
+      const ins = (p: { x: number; y: number }) => ({ x: p.x + (cx - p.x) * 0.3, y: p.y + (cy - p.y) * 0.3 });
+      const [q0, q1, q2] = [ins(p0), ins(p1), ins(p2)];
+      const f = s.flash;
+
+      // body: dark translucent plate with a colour wash that flares on impact
+      c.beginPath();
+      c.moveTo(p0.x, p0.y);
+      c.lineTo(p1.x, p1.y);
+      c.lineTo(p2.x, p2.y);
+      c.closePath();
+      const g = c.createLinearGradient(p1.x, p1.y, s.a.x + s.nx * 6, s.a.y + s.ny * 6);
+      g.addColorStop(0, 'rgba(6,8,18,0.9)');
+      g.addColorStop(1, 'rgba(20,10,30,0.55)');
+      c.fillStyle = g;
+      c.fill();
+      c.save();
+      c.fillStyle = pal.secondary;
+      c.globalAlpha = 0.1 + f * 0.45;
+      c.fill();
+      c.restore();
+
+      // internal truss bracing: inset triangle + struts to the corners + a diagonal cross-brace
+      c.save();
+      c.strokeStyle = pal.secondary;
+      c.globalAlpha = 0.38 + f * 0.4;
+      c.lineWidth = 0.2;
+      c.beginPath();
+      c.moveTo(q0.x, q0.y); c.lineTo(q1.x, q1.y); c.lineTo(q2.x, q2.y); c.closePath();
+      c.moveTo(p0.x, p0.y); c.lineTo(q0.x, q0.y);
+      c.moveTo(p1.x, p1.y); c.lineTo(q1.x, q1.y);
+      c.moveTo(p2.x, p2.y); c.lineTo(q2.x, q2.y);
+      c.moveTo(q0.x, q0.y); c.lineTo((q1.x + q2.x) / 2, (q1.y + q2.y) / 2);
+      c.moveTo(q2.x, q2.y); c.lineTo((q0.x + q1.x) / 2, (q0.y + q1.y) / 2);
+      c.stroke();
+      c.restore();
+
+      // outer frame (the two non-rubber sides)
+      c.beginPath();
+      c.moveTo(p0.x, p0.y);
+      c.lineTo(p1.x, p1.y);
+      c.lineTo(p2.x, p2.y);
+      this.neon(c, f > 0.1 ? '#ffffff' : pal.secondary, 0.7, 4 + f * 6);
+
+      // rubber band on the playfield face: compresses then rebounds after a hit
+      const bulge = -1.5 * f * Math.cos((1 - f) * Math.PI * 2.6);
+      const mx = (s.a.x + s.b.x) / 2 + s.nx * (0.5 + bulge);
+      const my = (s.a.y + s.b.y) / 2 + s.ny * (0.5 + bulge);
+      const band = () => {
+        c.beginPath();
+        c.moveTo(s.a.x + s.nx * 0.5, s.a.y + s.ny * 0.5);
+        c.quadraticCurveTo(mx, my, s.b.x + s.nx * 0.5, s.b.y + s.ny * 0.5);
+      };
+      c.save();
+      c.lineCap = 'round';
+      band();
+      c.strokeStyle = '#090a13';
+      c.lineWidth = 1.9;
+      c.stroke();
+      band();
+      c.strokeStyle = f > 0.1 ? '#ffffff' : pal.secondary;
+      c.shadowColor = pal.secondary;
+      c.shadowBlur = this.blur(c, 4 + f * 8);
+      c.lineWidth = 0.55;
+      c.stroke();
+      c.shadowBlur = 0;
+      c.setLineDash([0.5, 0.9]); // rubber ridges
+      c.strokeStyle = 'rgba(255,255,255,0.4)';
+      c.lineWidth = 0.2;
+      c.beginPath();
+      c.moveTo(s.a.x + s.nx * 1.1, s.a.y + s.ny * 1.1);
+      c.quadraticCurveTo(mx + s.nx * 0.6, my + s.ny * 0.6, s.b.x + s.nx * 1.1, s.b.y + s.ny * 1.1);
+      c.stroke();
+      c.restore();
+
+      // chrome corner posts
+      for (const p of [p0, p1, p2]) this.post(p.x, p.y, 0.95);
+    }
+  }
+
+  private post(x: number, y: number, r: number): void {
+    const c = this.ctx;
+    const g = c.createRadialGradient(x - r * 0.35, y - r * 0.4, 0.05, x, y, r);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(0.4, '#aab4d0');
+    g.addColorStop(1, '#2a3050');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  /** "56K" cyber-turbine bumpers: chrome ring, neon ring, spinning blades, translucent dome cap. */
   private drawBumpers(t: Table): void {
     const c = this.ctx;
     for (const b of t.bumpers) {
       const f = b.flash;
-      const pulse = 0.5 + 0.5 * Math.sin(this.time * 3 + b.x);
-      c.save();
-      c.shadowColor = b.color;
-      c.shadowBlur = this.blur(c, 6 + f * 18);
-      c.fillStyle = b.color;
-      c.globalAlpha = 0.12 + f * 0.6 + pulse * 0.05;
+      const { x, y, r } = b;
+      const hot = f > 0.25;
+
+      // outer chrome ring
+      const chrome = c.createLinearGradient(x - r, y - r, x + r, y + r);
+      chrome.addColorStop(0, '#f4f8ff');
+      chrome.addColorStop(0.3, '#8d98b8');
+      chrome.addColorStop(0.55, '#262c46');
+      chrome.addColorStop(0.8, '#9aa5c4');
+      chrome.addColorStop(1, '#ffffff');
       c.beginPath();
-      c.arc(b.x, b.y, b.r * (1 + f * 0.25), 0, Math.PI * 2);
+      c.arc(x, y, r - 0.4, 0, Math.PI * 2);
+      c.strokeStyle = chrome;
+      c.lineWidth = 1.1;
+      c.stroke();
+
+      // dark turbine housing
+      const hg = c.createRadialGradient(x, y, 0.5, x, y, r - 0.9);
+      hg.addColorStop(0, '#05060d');
+      hg.addColorStop(0.7, '#0d1126');
+      hg.addColorStop(1, '#1a2040');
+      c.beginPath();
+      c.arc(x, y, r - 0.95, 0, Math.PI * 2);
+      c.fillStyle = hg;
+      c.fill();
+
+      // neon ring just inside the chrome
+      c.beginPath();
+      c.arc(x, y, r - 1.45, 0, Math.PI * 2);
+      this.neon(c, hot ? '#ffffff' : b.color, 0.55, 5 + f * 12);
+
+      // spinning turbine blades (speed up on impact)
+      const spin = this.time * (1.2 + f * 14) * (b.x < 40 ? 1 : -1);
+      c.save();
+      c.translate(x, y);
+      c.rotate(spin);
+      c.strokeStyle = b.color;
+      c.globalAlpha = 0.5 + f * 0.4;
+      c.lineWidth = 0.42;
+      c.lineCap = 'round';
+      for (let i = 0; i < 8; i++) {
+        c.rotate(Math.PI / 4);
+        c.beginPath();
+        c.moveTo(r * 0.28, 0);
+        c.quadraticCurveTo(r * 0.55, -r * 0.34, r * 0.78, -r * 0.08);
+        c.stroke();
+      }
+      c.restore();
+
+      // translucent inner dome cap: colour body + glassy highlight
+      const dr = r * 0.58;
+      const dome = c.createRadialGradient(x - dr * 0.35, y - dr * 0.45, 0.1, x, y, dr);
+      dome.addColorStop(0, 'rgba(255,255,255,0.75)');
+      dome.addColorStop(0.35, 'rgba(255,255,255,0.12)');
+      dome.addColorStop(1, 'rgba(0,0,0,0.55)');
+      c.beginPath();
+      c.arc(x, y, dr, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(6,8,18,0.7)';
+      c.fill();
+      c.save();
+      c.fillStyle = b.color;
+      c.globalAlpha = 0.28 + f * 0.6;
       c.fill();
       c.restore();
+      c.fillStyle = dome;
+      c.fill();
       c.beginPath();
-      c.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-      this.neon(c, f > 0.2 ? '#ffffff' : b.color, 1, 6 + f * 14);
-      // blinking modem LEDs around the core
+      c.arc(x, y, dr, 0, Math.PI * 2);
+      c.strokeStyle = hot ? '#ffffff' : b.color;
+      c.globalAlpha = 0.9;
+      c.lineWidth = 0.3;
+      c.stroke();
+      c.globalAlpha = 1;
+      // specular glint
+      c.save();
+      c.fillStyle = 'rgba(255,255,255,0.8)';
+      c.beginPath();
+      c.ellipse(x - dr * 0.36, y - dr * 0.5, dr * 0.3, dr * 0.14, -0.6, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+
+      // blinking modem LEDs on the chrome ring
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-        const on = (Math.floor(this.time * 6 + i * 1.7 + b.x) % 3) !== 0 || f > 0.3;
+        const on = Math.floor(this.time * 6 + i * 1.7 + x) % 3 !== 0 || f > 0.3;
         c.fillStyle = on ? '#b6ff00' : 'rgba(255,255,255,0.15)';
-        c.fillRect(b.x + Math.cos(a) * b.r * 0.78 - 0.25, b.y + Math.sin(a) * b.r * 0.78 - 0.25, 0.5, 0.5);
+        c.fillRect(x + Math.cos(a) * (r - 0.4) - 0.22, y + Math.sin(a) * (r - 0.4) - 0.22, 0.44, 0.44);
       }
-      this.text('56K', b.x, b.y + 0.2, 2.6, f > 0.2 ? '#ffffff' : b.color);
-      if (f > 0) {
-        c.beginPath();
-        c.arc(b.x, b.y, b.r * (1.2 + (1 - f) * 1.2), 0, Math.PI * 2);
-        c.save();
-        c.globalAlpha = f;
-        c.strokeStyle = b.color;
-        c.lineWidth = 0.5;
-        c.stroke();
-        c.restore();
-      }
+
+      this.textCrisp('56K', x, y + 0.2, 2.5, hot ? '#ffffff' : '#eaf2ff');
     }
   }
 
-  /** Hyperlink warp portal (zone 1): dim "dead link" until charged, then lit acid-green. */
+  /** Warp hole: a recessed cyber-vortex with a chrome rim, rotating neon rings, spiral arms and a suction field. */
   private drawPortal(t: Table, pal: Palette): void {
     const c = this.ctx;
     const { x, y, r } = WARP.hole;
     const lit = t.warpLit;
-    const col = lit ? pal.accent : '#3a4468';
-    c.save();
-    c.translate(x, y);
-    for (let i = 0; i < 3; i++) {
-      const rr = r * (1 - i * 0.27);
+    const col = lit ? pal.accent : '#46507a';
+    const spin = this.time * (lit ? 2.6 : 0.8);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 5);
+
+    // suction field (lit): dashed pull-radius ring + chevrons streaming inward on a spiral
+    if (lit) {
+      c.save();
+      c.setLineDash([1.2, 1.4]);
+      c.lineDashOffset = -this.time * 3;
+      c.strokeStyle = pal.accent;
+      c.globalAlpha = 0.14 + 0.12 * pulse;
+      c.lineWidth = 0.25;
       c.beginPath();
-      c.arc(0, 0, rr, this.time * (i % 2 ? -1.6 : 1.6), this.time * (i % 2 ? -1.6 : 1.6) + Math.PI * 1.5);
-      this.neon(c, col, 0.55, lit ? 7 : 1);
+      c.arc(x, y, WARP.vortexR, 0, Math.PI * 2);
+      c.stroke();
+      c.setLineDash([]);
+      c.fillStyle = pal.accent;
+      for (let i = 0; i < 12; i++) {
+        const k = (this.time * 0.8 + i / 12) % 1; // 0 outside -> 1 at the hole
+        const rad = WARP.vortexR * (1 - k) + r * 0.45;
+        const ang = (i / 12) * Math.PI * 2 + k * 1.3 + spin * 0.15;
+        const px = x + Math.cos(ang) * rad, py = y + Math.sin(ang) * rad;
+        c.globalAlpha = Math.min(1, k * 1.4) * 0.85;
+        c.save();
+        c.translate(px, py);
+        c.rotate(ang + Math.PI + 0.5);
+        const s = 0.5 + (1 - k) * 0.9;
+        c.beginPath();
+        c.moveTo(s, 0);
+        c.lineTo(-s * 0.7, -s * 0.6);
+        c.lineTo(-s * 0.7, s * 0.6);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+      c.restore();
     }
-    c.fillStyle = lit ? 'rgba(182,255,0,0.25)' : 'rgba(0,0,0,0.5)';
+
+    // recess: deep radial shadow
+    const rg = c.createRadialGradient(x, y, r * 0.1, x, y, r * 1.3);
+    rg.addColorStop(0, '#000000');
+    rg.addColorStop(0.55, '#04060e');
+    rg.addColorStop(0.85, '#10142c');
+    rg.addColorStop(1, '#222a4a');
     c.beginPath();
-    c.arc(0, 0, r * 0.4, 0, Math.PI * 2);
+    c.arc(x, y, r * 1.3, 0, Math.PI * 2);
+    c.fillStyle = rg;
+    c.fill();
+
+    // spiral arms swirling into the singularity
+    c.save();
+    c.lineCap = 'round';
+    c.strokeStyle = col;
+    for (let arm = 0; arm < 3; arm++) {
+      c.beginPath();
+      for (let a = 0; a <= 2.6; a += 0.1) {
+        const rad = r * (1.05 - (a / 2.6) * 0.88);
+        const ang = a * 1.9 + arm * 2.094 + spin * (lit ? 1.4 : 0.5);
+        const px = x + Math.cos(ang) * rad, py = y + Math.sin(ang) * rad;
+        a === 0 ? c.moveTo(px, py) : c.lineTo(px, py);
+      }
+      c.globalAlpha = lit ? 0.7 : 0.22;
+      c.lineWidth = 0.35;
+      c.stroke();
+    }
+    c.restore();
+
+    // concentric rotating neon rings (alternating direction)
+    for (let i = 0; i < 4; i++) {
+      const rr = r * (1.0 - i * 0.2);
+      c.save();
+      c.setLineDash([rr * 0.95, rr * 0.55]);
+      c.lineDashOffset = -spin * rr * (i % 2 ? -1 : 1) * (0.7 + i * 0.3);
+      c.beginPath();
+      c.arc(x, y, rr, 0, Math.PI * 2);
+      this.neon(c, col, 0.42, lit ? 6 : 0);
+      c.restore();
+    }
+
+    // singularity core
+    const sg = c.createRadialGradient(x, y, 0, x, y, r * 0.5);
+    sg.addColorStop(0, lit ? '#ffffff' : '#000000');
+    sg.addColorStop(0.35, lit ? pal.accent : '#05070f');
+    sg.addColorStop(1, 'rgba(0,0,0,0)');
+    c.save();
+    c.globalAlpha = lit ? 0.5 + 0.4 * pulse : 0.9;
+    c.fillStyle = sg;
+    c.beginPath();
+    c.arc(x, y, r * 0.5, 0, Math.PI * 2);
     c.fill();
     c.restore();
+
+    // chrome bevelled lip around the recess
+    const lip = c.createLinearGradient(x - r, y - r, x + r, y + r);
+    lip.addColorStop(0, '#f4f8ff');
+    lip.addColorStop(0.35, '#6a7496');
+    lip.addColorStop(0.6, '#171c33');
+    lip.addColorStop(1, '#8e99bc');
+    c.beginPath();
+    c.arc(x, y, r * 1.3, 0, Math.PI * 2);
+    c.strokeStyle = lip;
+    c.lineWidth = 0.75;
+    c.stroke();
+
     // underlined hyperlink label, to the right of the portal
     const label = lit ? 'ENTER LINK' : 'LINK DEAD';
     const lc = lit ? LINK_BLUE : '#4a5275';
-    const lx = x + r + 1.2;
+    const lx = x + r + 1.9;
     this.text(label, lx, y + 0.2, 1.8, lc, 'left', lit);
     c.fillStyle = lc;
     c.fillRect(lx, y + 1.4, label.length * 1.08, 0.22);
@@ -454,7 +879,7 @@ export class Renderer {
     // blinks faster as the save is about to expire
     const rate = left < 2 ? 10 : 4;
     if (Math.floor(this.time * rate) % 2) return;
-    this.text('SAVE', 40, 153.5, 1.8, '#ffe95c');
+    this.text('SAVE', 40, 146.5, 1.8, '#ffe95c');
   }
 
   private drawJackpot(t: Table, pal: Palette): void {
@@ -486,28 +911,85 @@ export class Renderer {
     this.text('FIREWALL', x, HAZARD.y + 0.1, 1.5, '#fff', 'center', false);
   }
 
+  /** Mechanical flippers: tapered metal body, dark rubber hitting surface, neon edge trim, chrome pivot pin. */
   private drawFlippers(t: Table, pal: Palette): void {
     const c = this.ctx;
-    const one = (px: number, py: number, ang: number, held: boolean) => {
+    const one = (px: number, py: number, ang: number, held: boolean, side: number) => {
+      // side: local-y sign of the TOP (ball-hitting) face: left flipper = -1, right flipper = +1
       c.save();
       c.translate(px, py);
       c.rotate(ang);
       const r = FLIPPER.radius;
-      c.beginPath();
-      const tip = FLIPPER.length - r * 0.6; // tip cap centre: the tapered tip ends exactly at FLIPPER.length
-      c.moveTo(0, -r);
-      c.lineTo(tip, -r * 0.6);
-      c.arc(tip, 0, r * 0.6, -Math.PI / 2, Math.PI / 2);
-      c.lineTo(0, r);
-      c.arc(0, 0, r, Math.PI / 2, -Math.PI / 2);
-      c.closePath();
-      c.fillStyle = held ? 'rgba(255,255,255,0.3)' : 'rgba(25,240,255,0.15)';
+      const tipR = r * 0.6;
+      const tip = FLIPPER.length - tipR; // tip cap centre: the tapered tip ends exactly at FLIPPER.length
+      const body = () => {
+        c.beginPath();
+        c.moveTo(0, -r);
+        c.lineTo(tip, -tipR);
+        c.arc(tip, 0, tipR, -Math.PI / 2, Math.PI / 2);
+        c.lineTo(0, r);
+        c.arc(0, 0, r, Math.PI / 2, -Math.PI / 2);
+        c.closePath();
+      };
+      // brushed-metal body, lit from the hitting side
+      const g = c.createLinearGradient(0, side * r, 0, -side * r);
+      g.addColorStop(0, '#56658a');
+      g.addColorStop(0.4, '#232b47');
+      g.addColorStop(1, '#0a0d1b');
+      body();
+      c.fillStyle = g;
       c.fill();
-      this.neon(c, held ? '#ffffff' : pal.primary, 0.8, held ? 10 : 6);
+      if (held) {
+        body();
+        c.fillStyle = 'rgba(255,255,255,0.22)';
+        c.fill();
+      }
+      // dark rubberised hitting surface with ridges
+      c.save();
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(r * 0.6, side * r * 0.74);
+      c.lineTo(tip, side * tipR * 0.72);
+      c.strokeStyle = '#05060b';
+      c.lineWidth = 0.62;
+      c.stroke();
+      c.setLineDash([0.35, 0.8]);
+      c.strokeStyle = 'rgba(255,255,255,0.28)';
+      c.lineWidth = 0.14;
+      c.beginPath();
+      c.moveTo(r * 0.6, side * r * 0.74);
+      c.lineTo(tip, side * tipR * 0.72);
+      c.stroke();
+      c.restore();
+      // gloss line
+      c.beginPath();
+      c.moveTo(r * 1.6, -side * r * 0.1);
+      c.lineTo(tip * 0.85, -side * tipR * 0.15);
+      c.strokeStyle = 'rgba(255,255,255,0.2)';
+      c.lineWidth = 0.16;
+      c.stroke();
+      // glowing neon edge trim
+      body();
+      this.neon(c, held ? '#ffffff' : pal.primary, 0.5, held ? 10 : 5);
+      // metallic pivot pin
+      const pin = c.createRadialGradient(-0.3, -0.35, 0.05, 0, 0, 1.0);
+      pin.addColorStop(0, '#ffffff');
+      pin.addColorStop(0.45, '#aab4d0');
+      pin.addColorStop(1, '#2a3050');
+      c.beginPath();
+      c.arc(0, 0, 0.95, 0, Math.PI * 2);
+      c.fillStyle = pin;
+      c.fill();
+      c.beginPath();
+      c.moveTo(-0.55, 0.05);
+      c.lineTo(0.55, -0.05);
+      c.strokeStyle = 'rgba(10,12,24,0.8)';
+      c.lineWidth = 0.18;
+      c.stroke();
       c.restore();
     };
-    one(FLIPPER.leftPivot.x, FLIPPER.leftPivot.y, t.leftAngle, t.leftHeld);
-    one(FLIPPER.rightPivot.x, FLIPPER.rightPivot.y, t.rightAngle, t.rightHeld);
+    one(FLIPPER.leftPivot.x, FLIPPER.leftPivot.y, t.leftAngle, t.leftHeld, -1);
+    one(FLIPPER.rightPivot.x, FLIPPER.rightPivot.y, t.rightAngle, t.rightHeld, 1);
   }
 
   private drawPlunger(t: Table, pal: Palette): void {
@@ -531,7 +1013,7 @@ export class Renderer {
     this.neon(c, pal.secondary, 1.6, 6 + t.charge * 8);
   }
 
-  /** Chrome ball with a velocity-reactive additive neon trail. */
+  /** Heavy chrome ball: neon trail, contact shadow, multi-stop metal, environment reflection, specular. */
   private drawBall(t: Table, pal: Palette): void {
     const c = this.ctx;
     const tr = t.trail;
@@ -560,25 +1042,74 @@ export class Renderer {
       br *= Math.max(0, 1 - t.warpProgress * 2.5); // sucked into the portal
       if (br < 0.05) return;
     }
+
+    // soft dark contact shadow on the glass, offset away from the overhead light
+    const sh = c.createRadialGradient(p.x + 0.55, p.y + 0.95, br * 0.2, p.x + 0.55, p.y + 0.95, br * 1.55);
+    sh.addColorStop(0, 'rgba(0,0,0,0.6)');
+    sh.addColorStop(0.6, 'rgba(0,0,0,0.28)');
+    sh.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = sh;
+    c.beginPath();
+    c.ellipse(p.x + 0.55, p.y + 0.95, br * 1.55, br * 1.3, 0, 0, Math.PI * 2);
+    c.fill();
+
     c.save();
     c.shadowColor = pal.primary;
-    c.shadowBlur = this.blur(c, 9);
-    const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.4, 0.1, p.x, p.y, br * 1.05);
+    c.shadowBlur = this.blur(c, 7);
+    const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.42, br * 0.05, p.x, p.y, br * 1.05);
     g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.3, '#dfe7f5');
-    g.addColorStop(0.65, '#7b88a8');
-    g.addColorStop(1, '#1d2236');
+    g.addColorStop(0.14, '#f1f6ff');
+    g.addColorStop(0.38, '#b4c0d8');
+    g.addColorStop(0.62, '#5a688a');
+    g.addColorStop(0.83, '#222945');
+    g.addColorStop(1, '#0a0d1c');
     c.fillStyle = g;
     c.beginPath();
     c.arc(p.x, p.y, br, 0, Math.PI * 2);
     c.fill();
     c.shadowBlur = 0;
-    // chrome horizon reflection
+
+    // environment reflection (clipped to the sphere): neon sign glow below, bright horizon, window glint above
     c.beginPath();
     c.arc(p.x, p.y, br, 0, Math.PI * 2);
     c.clip();
-    c.fillStyle = 'rgba(25,240,255,0.35)';
-    c.fillRect(p.x - br, p.y + br * 0.23, br * 2, br * 0.23);
+    const env = c.createLinearGradient(p.x, p.y + br * 0.1, p.x, p.y + br);
+    env.addColorStop(0, 'rgba(255,255,255,0.0)');
+    env.addColorStop(0.4, pal.primary);
+    env.addColorStop(1, pal.secondary);
+    c.globalAlpha = 0.42;
+    c.fillStyle = env;
+    c.beginPath();
+    c.ellipse(p.x + br * 0.05, p.y + br * 0.62, br * 0.95, br * 0.55, 0, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 0.55;
+    c.fillStyle = '#ffffff';
+    c.fillRect(p.x - br, p.y + br * 0.08, br * 2, br * 0.1); // horizon line
+    c.globalAlpha = 0.5;
+    c.beginPath();
+    c.roundRect(p.x - br * 0.62, p.y - br * 0.72, br * 0.58, br * 0.32, br * 0.1);
+    c.fill();
+    c.restore();
+
+    // specular highlight + coloured rim light + thin dark edge
+    c.save();
+    c.fillStyle = '#ffffff';
+    c.globalAlpha = 0.95;
+    c.beginPath();
+    c.ellipse(p.x - br * 0.4, p.y - br * 0.46, br * 0.26, br * 0.15, -0.65, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 0.55;
+    c.strokeStyle = pal.secondary;
+    c.lineWidth = br * 0.09;
+    c.beginPath();
+    c.arc(p.x, p.y, br * 0.9, 0.25, 1.2);
+    c.stroke();
+    c.globalAlpha = 0.5;
+    c.strokeStyle = '#05060c';
+    c.lineWidth = br * 0.07;
+    c.beginPath();
+    c.arc(p.x, p.y, br, 0, Math.PI * 2);
+    c.stroke();
     c.restore();
   }
 
@@ -593,7 +1124,7 @@ export class Renderer {
     }
   }
 
-  // ---------- DMD banner ----------
+  // ---------- backglass header ----------
   private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean } {
     if (t.alert) {
       const flash = t.alert.kind !== 'info' && t.alert.t < Math.min(1.6, t.alert.dur);
@@ -609,9 +1140,10 @@ export class Renderer {
     return { text: 'NET-LINK 56K', kind: 'idle', flash: false };
   }
 
+  /** Dot-matrix display, docked in the header strip. */
   private drawDmd(t: Table, pal: Palette): void {
     const c = this.ctx;
-    const hx = 21.4, hy = 9.5, hw = 47.2, hh = 8.5;
+    const { x: hx, y: hy, w: hw, h: hh } = DMD_BOX;
     this.bevel(hx, hy, hw, hh, '#07090f', false);
     const { text, kind, flash } = this.dmdText(t);
     const color: Record<string, string> = {
@@ -645,41 +1177,90 @@ export class Renderer {
     c.restore();
   }
 
-  // ---------- Win95 HUD window ----------
-  private drawHud(t: Table, pal: Palette): void {
+  /** Backglass: panel + NET-LINK.EXE score window + DMD + status LEDs + pause button. Header coordinates. */
+  private drawBackglass(t: Table, pal: Palette): void {
     const c = this.ctx;
-    const x = 24, y = 19.8, w = 42, h = 12.6;
-    this.bevel(x, y, w, h, '#c0c0c0', true);
-    // title bar
-    const g = c.createLinearGradient(x, 0, x + w, 0);
-    g.addColorStop(0, '#000080');
-    g.addColorStop(1, '#1084d0');
+    const g = c.createLinearGradient(0, 0, 0, HEADER);
+    g.addColorStop(0, '#121631');
+    g.addColorStop(1, '#070916');
     c.fillStyle = g;
-    c.fillRect(x + 0.5, y + 0.5, w - 1, 2.6);
-    this.text('NET-LINK.EXE', x + 1.2, y + 1.85, 1.7, '#fff', 'left', false);
-    // title-bar buttons double as the pause button (see PAUSE_HOTSPOT in main.ts)
-    this.bevel(x + w - 2.2, y + 0.75, 1.5, 1.5, '#c0c0c0', true);
-    this.bevel(x + w - 4, y + 0.75, 1.5, 1.5, '#c0c0c0', true);
-    c.fillStyle = '#000';
-    c.fillRect(x + w - 1.85, y + 1.05, 0.3, 0.9);
-    c.fillRect(x + w - 1.35, y + 1.05, 0.3, 0.9);
-    c.fillRect(x + w - 3.65, y + 1.75, 0.8, 0.22);
-    // body (sunken black LCD)
-    this.bevel(x + 0.9, y + 3.5, w - 1.8, h - 4.4, '#050805', false);
-    this.text(String(t.score).padStart(8, '0'), x + w / 2, y + 6.1, 4.2, pal.primary);
+    c.fillRect(0, 0, W, HEADER);
+    // faint vertical backlight mullions
+    c.fillStyle = 'rgba(255,255,255,0.025)';
+    for (let x = 0; x < W; x += 6) c.fillRect(x, 0, 0.3, HEADER);
+    // glowing bottom trim + dark seam where the glass meets the playfield
+    c.fillStyle = '#02030a';
+    c.fillRect(0, HEADER - 0.9, W, 0.9);
+    c.beginPath();
+    c.moveTo(0, HEADER - 1.05);
+    c.lineTo(W, HEADER - 1.05);
+    this.neon(c, pal.wall, 0.35, 4);
+    for (const rx of [1.0, W - 1.0]) this.post(rx, 1.0, 0.5); // rivets
+
+    // --- NET-LINK.EXE score window
+    const x = 2, y = 2, w = 75, h = 12.5;
+    this.bevel(x, y, w, h, '#c0c0c0', true);
+    const tg = c.createLinearGradient(x, 0, x + w, 0);
+    tg.addColorStop(0, '#000080');
+    tg.addColorStop(1, '#1084d0');
+    c.fillStyle = tg;
+    c.fillRect(x + 0.5, y + 0.5, w - 1, 2.8);
+    this.text('NET-LINK.EXE', x + 1.4, y + 1.95, 1.9, '#ffffff', 'left', false);
+    this.text(ZONES[t.zone].name, x + w - 1.4, y + 1.95, 1.6, '#bfe4ff', 'right', false);
+    // sunken black LCD body
+    const bx = x + 0.9, by = y + 3.6, bw = w - 1.8, bh = h - 4.5;
+    this.bevel(bx, by, bw, bh, '#04070a', false);
+    this.text('SCORE', 4.6, by + 1.9, 1.5, DIM, 'left', false);
+    this.text(String(t.score).padStart(8, '0'), 4.4, by + 5.3, 5, pal.primary, 'left');
+    // ball pips
     const ball = Math.max(1, Math.min(3, 4 - t.ballsLeft));
-    this.text(`BALL ${ball}/3`, x + 2, y + 9.4, 1.9, pal.secondary, 'left', false);
-    this.text(`x${t.totalMult}`, x + w - 2, y + 9.4, 2.4, t.overclock ? '#ffffff' : pal.accent, 'right');
-    // zone / warp LEDs
-    this.text(ZONES[t.zone].tag, x + w / 2 + 1, y + 9.4, 1.9, pal.primary, 'center', false);
-    // tilt meter (thin segmented bar along bottom of the LCD)
-    const segs = 10;
-    const filled = Math.round(Math.min(1, t.tilt) * segs);
+    this.text('BALL', 34, by + 1.9, 1.5, DIM, 'left', false);
+    for (let i = 0; i < 3; i++) {
+      c.beginPath();
+      c.arc(35 + i * 3.3, by + 5.5, 1.1, 0, Math.PI * 2);
+      c.fillStyle = i < ball ? pal.secondary : 'rgba(255,255,255,0.12)';
+      if (i < ball) {
+        c.save();
+        c.shadowColor = pal.secondary;
+        c.shadowBlur = this.blur(c, 4);
+        c.fill();
+        c.restore();
+      } else c.fill();
+    }
+    // tilt meter
+    this.text('TILT', 46, by + 1.9, 1.5, t.tilt >= NUDGE.warnAt ? '#ff3b5c' : DIM, 'left', false);
+    const segs = 10, filled = Math.round(Math.min(1, t.tilt) * segs);
     for (let i = 0; i < segs; i++) {
       c.fillStyle = i < filled ? (i >= 7 ? '#ff3b5c' : '#ffb000') : 'rgba(255,255,255,0.12)';
-      c.fillRect(x + 1.6 + i * 3.7, y + h - 1.3, 3, 0.55);
+      c.fillRect(46 + i * 1.75, by + 4.2, 1.35, 2.4);
     }
-    if (t.tilt > 0.05) this.text('TILT', x + w - 1.2, y + h + 1.4, 1.5, t.tilt >= NUDGE.warnAt ? '#ff3b5c' : '#ffb000', 'right', false);
+    // multiplier
+    this.text('MULT', bx + bw - 1.2, by + 1.9, 1.5, DIM, 'right', false);
+    this.text(`x${t.totalMult}`, bx + bw - 1.2, by + 5.3, 4.2, t.overclock ? '#ffffff' : pal.accent, 'right');
+
+    // --- status LEDs under the pause button
+    const led = (label: string, yy: number, on: boolean, color: string) => {
+      c.save();
+      c.beginPath();
+      c.arc(80.2, yy, 0.8, 0, Math.PI * 2);
+      c.fillStyle = on ? color : 'rgba(255,255,255,0.14)';
+      if (on) {
+        c.shadowColor = color;
+        c.shadowBlur = this.blur(c, 5);
+      }
+      c.fill();
+      c.restore();
+      this.text(label, 81.9, yy + 0.1, 1.6, on ? color : DIM, 'left', false);
+    };
+    led('LINK', 11, t.zone === 0 ? t.warpLit : t.jackpotLit, pal.accent);
+    led('SAVE', 13.9, t.zone === 0 && t.ballSaveUntil - t.clock > 0, '#ffe95c');
+
+    // --- Win95 pause button, top-right corner
+    const pb = PAUSE_BTN;
+    this.bevel(pb.x, pb.y, pb.w, pb.h, '#c0c0c0', true);
+    this.text('[||]', pb.x + pb.w / 2, pb.y + pb.h / 2 + 0.1, 3, '#101018', 'center', false);
+
+    this.drawDmd(t, pal);
   }
 
   private drawTouchGlow(pal: Palette): void {

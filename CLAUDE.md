@@ -13,10 +13,15 @@ Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (g
 - `src/table.ts` — `Table`: Rapier world, colliders, flippers/plunger, scoring, ball loop, warp state machine, nudge/tilt, hit-stop, shake. DOM-free (runs headless in Node).
 - `src/input.ts` — pointer-event multi-touch + keyboard → `{left,right,plunger}` and `onNudge(dir)`.
 - `src/audio.ts` — `AudioSynth`, oscillator-only SFX (sub-bass thuds, combo pitch escalation, modem-handshake warp), unlocked on first gesture.
+- `src/fx.ts` — `Fx` particle system (sparks, pixel confetti, ripples) fed by the visual-only `Table.fx` event queue (`FxEvent`, cap 48); never affects physics.
+- `src/art.ts` — seeded static art: PCB traces, hazard stripes, skyline/server racks.
 - `src/render.ts` — Canvas renderer: cached static neon layer per zone, rain/matrix, perspective grid floor, DMD, Win95 HUD, portal/jackpot/firewall, chrome ball + trail, touch glow, warp tunnel + dial-up dialog, CRT scanline/vignette overlay.
 - `src/dmdfont.ts` — 5x7 bitmap font for the dot-matrix display.
 - `src/main.ts` — bootstrap, overlay (menu / game over / pause, Sound + Vibration toggles), haptics, rAF loop.
 - `tests/table.test.ts` + `tests/run.mjs` — headless rule tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
+
+## Layout (backglass header)
+Canvas is `W x CANVAS_H` (90 x 187): `HEADER = 27` units of backglass (NET-LINK.EXE window, DMD, `[||]` pause button `PAUSE_BTN`) above the 90x160 table. Renderer translates the table down by `HEADER`; `Input.tableY` maps pointer y back to table space (header taps ignored except pause via `onTap`). Physics coordinates are unchanged. Backglass is drawn last, unshaken. Inserts (arrows, target badges, combo ring, WARP lettering) are in `Renderer.drawInserts`.
 
 ## Coordinates
 World is 90 x 160 units (9:16), **+y is down** (same as canvas; gravity is +y). Play area x∈[0,80]; plunger lane x∈[80,90]. Canvas is scaled by `min(vw/90, vh/160) * devicePixelRatio`. Mirrored right-hand parts use `x' = 80 - x`.
@@ -70,7 +75,7 @@ Normal drain (zone 0): ball save if within 6s of launch (once per ball), else ba
 
 ## App shell (main.ts)
 - Overlay modes: menu / over / paused. Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
-- Pause: P / Esc, the HUD window's title-bar buttons (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
+- Pause: P / Esc, the backglass `[||]` button (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
 - Settings: Sound and Vibration checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
 - `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
 
