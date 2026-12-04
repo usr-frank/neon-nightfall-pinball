@@ -14,15 +14,17 @@ async function boot(): Promise<void> {
 
   const audio = new AudioSynth();
   const input = new Input(canvas, () => audio.unlock());
-  const table = new Table(RAPIER, (s) => audio.play(s));
+  const table = new Table(RAPIER, (s, n) => audio.play(s, n));
   const renderer = new Renderer(canvas);
+  if (import.meta.env.DEV) (window as any).__nnp = table; // debug hook (dev server only)
+  input.onNudge = (dir) => table.nudge(dir);
 
   let best = Number(localStorage.getItem('nnp-best') ?? 0) || 0;
 
   const showOverlay = (p: Phase): void => {
     if (p === 'menu') {
-      title.textContent = 'NEON NIGHTFALL';
-      sub.innerHTML = 'Left / right side = flippers<br>Bottom-right lane = plunger<br>(Keys: ←/→ or A/D, Space)';
+      title.textContent = 'NEON NIGHTFALL.EXE';
+      sub.innerHTML = 'Left / right side = flippers<br>Bottom-right lane = plunger<br>Swipe up / tap top edge = nudge<br>Charge the link: 3 bumpers = WARP<br>(Keys: ←/→ A/D, Space, ↑ nudge)';
       btn.textContent = 'LAUNCH';
       overlay.classList.remove('hidden');
     } else if (p === 'over') {
@@ -53,7 +55,7 @@ async function boot(): Promise<void> {
     last = now;
     table.update(dt, input);
     const hint = table.phase === 'serve' ? 'HOLD LANE ▸ RELEASE TO LAUNCH' : '';
-    renderer.draw(table, dt, hint);
+    renderer.draw(table, dt, input, hint);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

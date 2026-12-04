@@ -13,24 +13,31 @@
   #stage { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; }
   canvas { display:block; touch-action:none; }
   #overlay { position:absolute; display:flex; align-items:center; justify-content:center; text-align:center;
-    background:rgba(7,8,18,.72); color:#cfe; font-family:"Courier New",monospace; }
+    background:rgba(3,4,10,.75); font-family:"Courier New",monospace; }
   #overlay.hidden { display:none; }
-  #ov-title { font-size:2.2em; font-weight:bold; letter-spacing:.08em; color:#19f0ff;
-    text-shadow:0 0 .3em #19f0ff,0 0 .9em #ff2bd6; margin-bottom:.6em; }
-  #ov-sub { font-size:.85em; line-height:1.6; margin-bottom:1.4em; color:#ff9bec; text-shadow:0 0 .5em #ff2bd6; }
-  #ov-btn { font:bold 1.2em "Courier New",monospace; letter-spacing:.15em; padding:.6em 1.6em; color:#fff;
-    background:transparent; border:2px solid #ff2bd6; border-radius:.4em; cursor:pointer;
-    box-shadow:0 0 .8em #ff2bd6, inset 0 0 .8em #ff2bd6; text-shadow:0 0 .4em #fff; touch-action:manipulation; }
-  #ov-btn:active { background:rgba(255,43,214,.3); }
+  #win { width:84%; background:#c0c0c0; color:#000; border:2px solid; border-color:#fff #404040 #404040 #fff;
+    box-shadow:0 0 1.2em #ff2bd6, 0 0 2.4em rgba(25,240,255,.4); }
+  #bar { background:linear-gradient(90deg,#000080,#1084d0); color:#fff; font-weight:bold; font-size:.8em;
+    text-align:left; padding:.25em .5em; letter-spacing:.04em; }
+  #body { padding:1em .8em 1.1em; }
+  #ov-title { font-size:1.6em; font-weight:bold; letter-spacing:.06em; color:#000080; margin-bottom:.5em; }
+  #ov-sub { font-size:.78em; line-height:1.6; margin-bottom:1.2em; color:#222; }
+  #ov-btn { font:bold 1.1em "Courier New",monospace; letter-spacing:.12em; padding:.5em 1.6em; color:#000;
+    background:#c0c0c0; border:2px solid; border-color:#fff #404040 #404040 #fff; cursor:pointer;
+    touch-action:manipulation; outline:1px dotted #000; outline-offset:-5px; }
+  #ov-btn:active { border-color:#404040 #fff #fff #404040; }
 </style>
 </head>
 <body>
 <div id="stage">
   <canvas id="game"></canvas>
-  <div id="overlay"><div>
-    <div id="ov-title">NEON NIGHTFALL</div>
-    <div id="ov-sub"></div>
-    <button id="ov-btn">LAUNCH</button>
+  <div id="overlay"><div id="win">
+    <div id="bar">NEON_NIGHTFALL.EXE</div>
+    <div id="body">
+      <div id="ov-title">NEON NIGHTFALL</div>
+      <div id="ov-sub"></div>
+      <button id="ov-btn">LAUNCH</button>
+    </div>
   </div></div>
 </div>
 <script type="module" src="/src/main.ts"></script>

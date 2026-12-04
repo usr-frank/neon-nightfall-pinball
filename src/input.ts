@@ -1,19 +1,24 @@
-type Zone = 'L' | 'R' | 'P';
+import { NUDGE } from './constants';
+
+type Zone = 'L' | 'R' | 'P' | 'N';
 
 /** Multi-touch + keyboard input. Left half = left flipper, right half = right flipper,
- *  bottom-right lane zone = plunger. */
+ *  bottom-right lane zone = plunger, top strip tap / upward swipe = nudge. */
 export class Input {
   left = false;
   right = false;
   plunger = false;
+  /** Called with dir: +1 = nudge from the left, -1 = from the right, 0 = straight up. */
+  onNudge: (dir: number) => void = () => {};
   private pointers = new Map<number, Zone>();
+  private starts = new Map<number, { x: number; y: number; t: number }>();
   private keys = new Set<string>();
 
   constructor(private canvas: HTMLCanvasElement, private onGesture: () => void) {
     const opts = { passive: false } as AddEventListenerOptions;
     window.addEventListener('pointerdown', (e) => this.down(e), opts);
     window.addEventListener('pointerup', (e) => this.up(e), opts);
-    window.addEventListener('pointercancel', (e) => this.up(e), opts);
+    window.addEventListener('pointercancel', (e) => this.up(e, true), opts);
     window.addEventListener('touchend', () => this.onGesture(), opts);
     window.addEventListener('keydown', (e) => this.key(e, true));
     window.addEventListener('keyup', (e) => this.key(e, false));
@@ -31,6 +36,7 @@ export class Input {
     const nx = (e.clientX - r.left) / r.width;
     const ny = (e.clientY - r.top) / r.height;
     if (nx > 0.78 && ny > 0.7 && nx <= 1.05) return 'P';
+    if (ny >= -0.05 && ny < NUDGE.topStrip) return 'N';
     return e.clientX < window.innerWidth / 2 ? 'L' : 'R';
   }
 
@@ -38,22 +44,45 @@ export class Input {
     this.onGesture();
     if ((e.target as HTMLElement).closest('#overlay')) return;
     e.preventDefault();
-    this.pointers.set(e.pointerId, this.zoneFor(e));
+    const z = this.zoneFor(e);
+    if (z === 'N') {
+      const r = this.canvas.getBoundingClientRect();
+      const nx = (e.clientX - r.left) / r.width;
+      this.onNudge(nx < 0.33 ? 1 : nx > 0.67 ? -1 : 0);
+      return; // nudge taps never hold a flipper
+    }
+    this.pointers.set(e.pointerId, z);
+    this.starts.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() });
     this.sync();
   }
 
-  private up(e: PointerEvent): void {
+  private up(e: PointerEvent, cancelled = false): void {
     this.onGesture();
+    const s = this.starts.get(e.pointerId);
+    const z = this.pointers.get(e.pointerId);
+    if (s && !cancelled && z !== 'P') {
+      const dy = e.clientY - s.y;
+      const dx = e.clientX - s.x;
+      if (dy < -NUDGE.swipeMinPx && Math.abs(dx) < Math.abs(dy) && performance.now() - s.t < NUDGE.swipeMaxMs) {
+        this.onNudge(0);
+      }
+    }
+    this.starts.delete(e.pointerId);
     this.pointers.delete(e.pointerId);
     this.sync();
   }
 
   private key(e: KeyboardEvent, down: boolean): void {
     if (down) this.onGesture();
-    const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space'];
+    const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'KeyW', 'KeyN', 'ShiftLeft', 'ShiftRight'];
     if (!handled.includes(e.code)) return;
     if ((e.target as HTMLElement).tagName === 'BUTTON' && e.code === 'Space') return;
     e.preventDefault();
+    if (down && !e.repeat) {
+      if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'KeyN') this.onNudge(0);
+      else if (e.code === 'ShiftLeft') this.onNudge(1);
+      else if (e.code === 'ShiftRight') this.onNudge(-1);
+    }
     if (down) this.keys.add(e.code);
     else this.keys.delete(e.code);
     this.sync();
@@ -61,6 +90,7 @@ export class Input {
 
   private reset(): void {
     this.pointers.clear();
+    this.starts.clear();
     this.keys.clear();
     this.sync();
   }
