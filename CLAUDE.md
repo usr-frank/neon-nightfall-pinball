@@ -75,7 +75,7 @@ Normal drain (zone 0): ball save if within 6s of launch (once per ball), else ba
 
 ## App shell (main.ts)
 - Overlay modes: menu / over / paused. Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
-- Pause: P / Esc, the HUD window's title-bar buttons (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
+- Pause: P / Esc, the backglass `[||]` button (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
 - Settings: Sound and Vibration checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
 - `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
 
