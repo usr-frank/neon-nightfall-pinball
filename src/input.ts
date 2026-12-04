@@ -1,4 +1,4 @@
-import { NUDGE } from './constants';
+import { CANVAS_H, H, HEADER, NUDGE } from './constants';
 
 type Zone = 'L' | 'R' | 'P' | 'N';
 
@@ -35,12 +35,18 @@ export class Input {
     document.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  /** Pointer y in TABLE space (0 = arch top, 1 = bottom); negative over the backglass header. */
+  private tableY(e: PointerEvent): number {
+    const r = this.canvas.getBoundingClientRect();
+    return (((e.clientY - r.top) / r.height) * CANVAS_H - HEADER) / H;
+  }
+
   private zoneFor(e: PointerEvent): Zone {
     const r = this.canvas.getBoundingClientRect();
     const nx = (e.clientX - r.left) / r.width;
-    const ny = (e.clientY - r.top) / r.height;
-    if (nx > 0.78 && ny > 0.7 && nx <= 1.05) return 'P';
-    if (ny >= -0.05 && ny < NUDGE.topStrip) return 'N';
+    const ty = this.tableY(e);
+    if (nx > 0.78 && ty > 0.7 && nx <= 1.05) return 'P';
+    if (ty < NUDGE.topStrip) return 'N';
     return e.clientX < window.innerWidth / 2 ? 'L' : 'R';
   }
 
@@ -51,6 +57,7 @@ export class Input {
     const r = this.canvas.getBoundingClientRect();
     const nx = (e.clientX - r.left) / r.width;
     if (this.onTap(nx, (e.clientY - r.top) / r.height)) return;
+    if (this.tableY(e) < 0) return; // the backglass header is display-only (apart from the pause button)
     const z = this.zoneFor(e);
     if (z === 'N') {
       this.onNudge(nx < 0.33 ? 1 : nx > 0.67 ? -1 : 0);

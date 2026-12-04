@@ -7,7 +7,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 - **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; the screen edge glows when pressed). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch).
 - **Nudge:** swipe up, or tap the top edge of the table (left / centre / right pushes the ball the other way). Nudge too much and the **tilt meter** fills: *TILT WARNING*, then *SYSTEM TILT* kills your flippers for that ball.
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
-- **Pause:** tap the little buttons on the NET-LINK.EXE window's title bar. The game also pauses by itself when you switch apps or take a call.
+- **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
 - **Ball save:** drain within 6 seconds of launching and you get the ball back (once per ball; the SAVE light blinks while it's active).
 - **Settings:** Sound and Vibration (Android) toggles on the start / pause screen.
 - 3 balls per game. Bumpers (the "56K modem boosters") score 100 and slingshots 10, times a multiplier (+1 every 5 bumper hits, max x8) and combos: chain hits fast and the pitch climbs; at 8 you get **DIAL-UP OVERCLOCK** (2x score for 8 s).
@@ -16,6 +16,11 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 1. Charge the link in **Neon Street Grid**: every bumper hit, and every shot round the left orbit past the portal, adds one. Three lights the **hyperlink portal** on the left orbit ("WARP READY"). Link progress carries over between balls.
 2. Shoot the left orbit again: the lit portal pulls the ball in for a dial-up hyperspace jump to **Mainframe Core / GeoCities Void**: new colours, a new 4-bumper layout, a sweeping FIREWALL hazard, a 2x score multiplier, and a **JACKPOT** data-cache (lights after 4 bumper hits, pays 2500 and raises the zone to 3x).
 3. Draining in the Void does not cost a ball. You return to the main table with a bank bonus (1000 + half of what you scored in the Void). Each further warp on the same ball needs 3 more charges (3, 6, 9...). Tilting in the Void forfeits the bank and the ball.
+
+### Look & feel
+- **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.
+- **Playfield art:** PCB traces, hazard stripes, a cyber-city skyline, backlit inserts that pulse when idle and flare when active, a vortex-style Warp Hole, chrome ball, "56K" turbine bumpers, truss-braced slingshots and rubber-edged flippers.
+- **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits, plus light bleed under the ball and active bumpers.
 
 ## Develop
 

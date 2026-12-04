@@ -18,6 +18,14 @@ export interface SlingState {
 export interface Popup { x: number; y: number; text: string; color: string; t: number }
 export interface TrailPoint { x: number; y: number; speed: number }
 export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number }
+/** Visual-only event feed (sparks, ripples). Never read by game logic. */
+export interface FxEvent {
+  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit';
+  x: number; y: number; // impact point
+  nx: number; ny: number; // outward direction
+  color: string;
+  cx?: number; cy?: number; // source centre (bumpers)
+}
 export interface TableInput { left: boolean; right: boolean; plunger: boolean }
 
 /** Physics + game rules. DOM-free so it can run headless. */
@@ -67,6 +75,7 @@ export class Table {
   leftHeld = false;
   rightHeld = false;
   gateClosed = false;
+  fx: FxEvent[] = []; // drained by the renderer
   ballSearches = 0; // diagnostics: should stay ~0 in normal play (tests assert this)
   ballSaveUntil = 0;
   saveUsed = false;
@@ -300,6 +309,11 @@ export class Table {
   showAlert(text: string, kind: AlertKind, dur = 1.6, prio = 1): void {
     if (this.alert && this.alert.t < this.alert.dur && this.alert.prio > prio) return;
     this.alert = { text, kind, t: 0, dur, prio };
+  }
+
+  private pushFx(e: FxEvent): void {
+    this.fx.push(e);
+    if (this.fx.length > 48) this.fx.shift(); // headless runs never drain it
   }
 
   private shake(dx: number, dy: number, amp: number): void {
@@ -539,6 +553,7 @@ export class Table {
           this.orbitCd = this.clock + 1;
           this.addScore(WARP.orbitScore, WARP.hole.x + 6, WARP.hole.y - 5, '#5b8cff');
           this.showAlert('LINK +1', 'info', 0.9, 1);
+          this.pushFx({ kind: 'orbit', x: WARP.hole.x, y: WARP.hole.y, nx: 1, ny: 0, color: '#5b8cff' });
           this.chargeLink();
         }
       }
@@ -549,6 +564,7 @@ export class Table {
         this.ball.setTranslation({ x: WARP.hole.x, y: WARP.hole.y }, true); // sucked into the portal
         this.shake(0, -1, 2);
         this.showAlert('WARP!', 'warp', 1.2, 3);
+        this.pushFx({ kind: 'warp', x: WARP.hole.x, y: WARP.hole.y, nx: 0, ny: -1, color: ZONES[0].palette.accent });
         this.sfx('warp');
         this.beginWarp(1, 'GEOCITIES VOID');
         return;
@@ -562,6 +578,7 @@ export class Table {
         this.addScore(JACKPOT.value, JACKPOT.x, JACKPOT.y - 8, '#b6ff00'); // paid at the current multiplier...
         this.zoneMult = JACKPOT.zoneMultAfter; // ...then the zone steps up to 3x
         this.showAlert('JACKPOT', 'jackpot', 2.4, 3);
+        this.pushFx({ kind: 'jackpot', x: JACKPOT.x, y: JACKPOT.y, nx: 0, ny: -1, color: ZONES[1].palette.accent });
         this.sfx('jackpot');
       }
       // Drain
@@ -635,6 +652,7 @@ export class Table {
       const sp = Math.min(PHYS.maxSpeed, Math.max(BUMPER.minKick, Math.hypot(v.x, v.y) * 0.9 + 35) * boost);
       this.ball.setLinvel({ x: dx * sp, y: dy * sp }, true);
       b.flash = 1;
+      this.pushFx({ kind: 'bumper', x: b.x + dx * b.r, y: b.y + dy * b.r, nx: dx, ny: dy, color: b.color, cx: b.x, cy: b.y });
       this.shake(dx, dy, 0.9 + sp / 150);
       this.bumperHits++;
       if (this.bumperHits % BUMPER.hitsPerMultiplier === 0 && this.multiplier < BUMPER.maxMultiplier) this.multiplier++;
@@ -656,6 +674,7 @@ export class Table {
       if (vn < 0) { vx -= vn * s.nx; vy -= vn * s.ny; }
       this.ball.setLinvel({ x: vx + s.nx * SLING.kick * boost, y: vy + s.ny * SLING.kick * boost }, true);
       s.flash = 1;
+      this.pushFx({ kind: 'sling', x: p.x - s.nx * front, y: p.y - s.ny * front, nx: s.nx, ny: s.ny, color: ZONES[this.zone].palette.secondary });
       this.shake(s.nx, s.ny, 0.8);
       const c = s.pts;
       this.addScore(SLING.score, (c[0].x + c[2].x) / 2 + s.nx * 6, (c[0].y + c[2].y) / 2, '#ff2bd6');

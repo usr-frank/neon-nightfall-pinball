@@ -2,6 +2,12 @@
 export const W = 90;
 export const H = 160;
 
+// Backglass header strip stacked above the playfield. Pure layout: physics coordinates (0..W, 0..H) are
+// unchanged; the renderer offsets the table down by HEADER and input maps pointer y back to table space.
+export const HEADER = 27;
+export const CANVAS_H = H + HEADER;
+export const PAUSE_BTN = { x: 79.2, y: 2.2, w: 8.8, h: 6.2 }; // header coordinates
+
 export const PHYS = {
   gravity: 85,
   dt: 1 / 120,

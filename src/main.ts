@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { AudioSynth, type Sfx } from './audio';
+import { CANVAS_H, PAUSE_BTN, W } from './constants';
 import { Input } from './input';
 import { Renderer } from './render';
 import { Table, type Phase } from './table';
@@ -19,8 +20,11 @@ const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
   flip: 8, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
 };
 
-// HUD title-bar buttons double as the on-screen pause button (normalized table coords, padded for thumbs)
-const PAUSE_HOTSPOT = { x0: 58 / 90, x1: 69 / 90, y0: 17 / 160, y1: 27 / 160 };
+// The backglass [||] button, as a hotspot in normalized canvas coords (padded for thumbs)
+const PAUSE_HOTSPOT = {
+  x0: (PAUSE_BTN.x - 5) / W, x1: 1.05,
+  y0: -0.05, y1: (PAUSE_BTN.y + PAUSE_BTN.h + 5) / CANVAS_H,
+};
 
 async function boot(): Promise<void> {
   await RAPIER.init();
@@ -70,10 +74,15 @@ async function boot(): Promise<void> {
       bar.textContent = 'NEON_NIGHTFALL.EXE';
       title.textContent = 'NEON NIGHTFALL';
       sub.innerHTML =
-        'Hold left / right side = flippers<br>Hold bottom-right lane = plunger<br>Swipe up or tap top edge = nudge<br>' +
-        'Bumpers + left orbit charge the LINK;<br>3 lights the WARP: shoot the orbit' +
-        (best ? `<br><b>BEST ${best}</b>` : '') +
-        '<br><small>Keys: ←/→ A/D · Space · ↑ nudge · P pause</small>';
+        '<table class="keys">' +
+        '<tr><th>LEFT / RIGHT HOLD</th><td>Flippers</td></tr>' +
+        '<tr><th>PULL RIGHT LANE</th><td>Launch</td></tr>' +
+        '<tr><th>SWIPE UP</th><td>Nudge</td></tr>' +
+        '<tr><th>TAP [||]</th><td>Pause</td></tr>' +
+        '</table>' +
+        '<p class="tip">Charge the LINK with bumpers and left-orbit shots, then shoot the orbit to&nbsp;WARP.</p>' +
+        (best ? `<p class="best">BEST&nbsp;${best}</p>` : '') +
+        '<p class="kbd">Keys: ← → / A D · Space · ↑ nudge · P&nbsp;pause</p>';
       btn.textContent = 'LAUNCH';
     } else if (m === 'over') {
       const isBest = table.score > best;
