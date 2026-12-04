@@ -51,6 +51,8 @@ export const BUMPER = {
 export const SLING = {
   score: 10,
   kick: 70,
+  cooldown: 0.08, // s between kicks of the same sling
+  faceMin: 1.3, // ball centre must be this far in front of the rubber face to fire
   // triangle vertices for the LEFT sling; the right one is mirrored about x=40
   left: [
     { x: 8, y: 98 },
@@ -64,7 +66,12 @@ export const GAME = {
   balls: 3,
   drainY: 158,
   respawnDelay: 1.0,
+  ballSave: 6, // s after a plunger launch in which a drain gives the ball back (once per ball)
+  ballSearchAfter: 3.5, // s of a motionless ball (not cradled) before a free "ball search" kick
 };
+
+/** One-way lane gate: seals the plunger lane (divider top -> outer wall) once the ball has left it. */
+export const GATE = { a: { x: 80, y: 62 }, b: { x: 90, y: 52 }, closeAboveY: 47 };
 
 // ---------- Net-Warp zones ----------
 export interface Palette {
@@ -119,9 +126,14 @@ export const ZONES: ZoneConfig[] = [
 // Warp state machine: ZONE 0 --(3 bumper hits)--> warpLit --(ball enters hole)--> 'warp' phase
 // --(midpoint: zone swap)--> ZONE 1 --(drain)--> 'warp' phase back --> ZONE 0 serve + bank bonus
 export const WARP = {
-  chargeHits: 3,
-  hole: { x: 17, y: 30, r: 4.2 },
-  entry: { x: 40, y: 27 }, // where the ball re-appears in zone 2
+  orbitScore: 50, // an orbit pass by the unlit portal also charges the link (+1) and scores this
+  chargeHits: 3, // bumper hits / orbit passes to light the portal for the first warp of a ball...
+  chargeStep: 3, // ...plus this many more for every further warp on the same ball (3, 6, 9...)
+  hole: { x: 8, y: 52, r: 4.2 }, // left orbit exit: an orbit shot (around the arch) drops in
+  litGrace: 1.2, // s after lighting before the portal can capture (lets the WARP READY telegraph land)
+  vortexR: 11, // lit portal pulls the ball in within this radius...
+  vortexAccel: 420, // ...with up to this acceleration (u/s^2) near the centre
+  entry: { x: 40, y: 36 }, // where the ball re-appears in zone 2 (below the HUD window)
   duration: 1.8,
   backDuration: 1.3,
   returnBonus: 1000,
@@ -167,8 +179,11 @@ for (let i = 0; i <= 36; i++) {
 
 // Static wall polylines (shared between physics and rendering)
 export const WALLS: [number, number][][] = [
-  // left wall -> upper arch -> right outer wall -> lane floor -> divider (with deflector nub)
-  [[18, 140], [0, 120], [0, 45], ...arc, [90, 45], [90, 158], [80, 158], [80, 70], [75, 62]],
+  // left wall -> upper arch -> right outer wall -> lane floor -> lane divider
+  // inlane guides end just above the flipper pivot: the flipper's rounded base is centred on the pivot,
+  // so the hand-off is seamless and there's no pocket for a ball to rest in. The guides start at y=122 so the
+  // outlane gap between a guide and the sling's bottom corner (~5.4u) stays wider than the ball (4.4u).
+  [[19.4, 140], [0, 122], [0, 45], ...arc, [90, 45], [90, 158], [80, 158], [80, 62]],
   // right inlane guide
-  [[62, 140], [80, 120]],
+  [[60.6, 140], [80, 122]],
 ];

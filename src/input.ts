@@ -10,9 +10,13 @@ export class Input {
   plunger = false;
   /** Called with dir: +1 = nudge from the left, -1 = from the right, 0 = straight up. */
   onNudge: (dir: number) => void = () => {};
+  /** Tap hotspot hook (normalized table coords); return true to consume the touch. */
+  onTap: (nx: number, ny: number) => boolean = () => false;
   private pointers = new Map<number, Zone>();
   private starts = new Map<number, { x: number; y: number; t: number }>();
   private keys = new Set<string>();
+  /** While true (overlay up), game keys are left alone so Enter/Space can drive the dialog. */
+  blocked = false;
 
   constructor(private canvas: HTMLCanvasElement, private onGesture: () => void) {
     const opts = { passive: false } as AddEventListenerOptions;
@@ -44,10 +48,11 @@ export class Input {
     this.onGesture();
     if ((e.target as HTMLElement).closest('#overlay')) return;
     e.preventDefault();
+    const r = this.canvas.getBoundingClientRect();
+    const nx = (e.clientX - r.left) / r.width;
+    if (this.onTap(nx, (e.clientY - r.top) / r.height)) return;
     const z = this.zoneFor(e);
     if (z === 'N') {
-      const r = this.canvas.getBoundingClientRect();
-      const nx = (e.clientX - r.left) / r.width;
       this.onNudge(nx < 0.33 ? 1 : nx > 0.67 ? -1 : 0);
       return; // nudge taps never hold a flipper
     }
@@ -63,7 +68,8 @@ export class Input {
     if (s && !cancelled && z !== 'P') {
       const dy = e.clientY - s.y;
       const dx = e.clientX - s.x;
-      if (dy < -NUDGE.swipeMinPx && Math.abs(dx) < Math.abs(dy) && performance.now() - s.t < NUDGE.swipeMaxMs) {
+      const minPx = Math.max(NUDGE.swipeMinPx, this.canvas.getBoundingClientRect().height * 0.12);
+      if (dy < -minPx && Math.abs(dx) < Math.abs(dy) * 0.7 && performance.now() - s.t < NUDGE.swipeMaxMs) {
         this.onNudge(0);
       }
     }
@@ -75,6 +81,7 @@ export class Input {
   private key(e: KeyboardEvent, down: boolean): void {
     if (down) this.onGesture();
     const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'KeyW', 'KeyN', 'ShiftLeft', 'ShiftRight'];
+    if (this.blocked) return;
     if (!handled.includes(e.code)) return;
     if ((e.target as HTMLElement).tagName === 'BUTTON' && e.code === 'Space') return;
     e.preventDefault();
@@ -88,7 +95,7 @@ export class Input {
     this.sync();
   }
 
-  private reset(): void {
+  reset(): void {
     this.pointers.clear();
     this.starts.clear();
     this.keys.clear();

@@ -7,6 +7,7 @@ export class AudioSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private lastFlip = 0;
+  muted = false;
 
   /** Call from a user gesture (pointerdown/up, touchend, keydown). */
   unlock(): void {
@@ -15,8 +16,15 @@ export class AudioSynth {
       if (!AC) return;
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.35;
-      this.master.connect(this.ctx.destination);
+      this.master.gain.value = this.muted ? 0 : 0.35;
+      // many overlapping oscillators (warp handshake, combos) would clip: glue them with a compressor
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.knee.value = 10;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.002;
+      comp.release.value = 0.15;
+      this.master.connect(comp).connect(this.ctx.destination);
       // iOS Safari: play a silent buffer to fully unlock output
       const b = this.ctx.createBuffer(1, 1, 22050);
       const s = this.ctx.createBufferSource();
@@ -27,9 +35,14 @@ export class AudioSynth {
     if (this.ctx.state !== 'running') void this.ctx.resume();
   }
 
+  setMuted(m: boolean): void {
+    this.muted = m;
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.35, this.ctx.currentTime, 0.02);
+  }
+
   private tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0): void {
     const c = this.ctx;
-    if (!c || !this.master || c.state !== 'running') return;
+    if (!c || !this.master || c.state !== 'running' || this.muted) return;
     const t = c.currentTime + delay;
     const o = c.createOscillator();
     const g = c.createGain();
@@ -46,7 +59,7 @@ export class AudioSynth {
 
   /** `n` = combo count; escalates pitch ~1 semitone per consecutive hit (max 2 octaves). */
   play(name: Sfx, n = 0): void {
-    const pitch = Math.pow(2, Math.min(n, 24) / 12);
+    const pitch = Math.pow(2, Math.min(Math.max(0, n - 1), 24) / 12);
     switch (name) {
       case 'flip': {
         const now = performance.now();

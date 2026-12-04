@@ -1,0 +1,128 @@
+/** Headless tests for the DMD-free game core (Table). Run with `npm test`. */
+import RAPIER from '@dimforge/rapier2d-compat';
+import { Table } from '../src/table';
+import { GAME, WARP, JACKPOT, SLING } from '../src/constants';
+await RAPIER.init();
+let fails = 0;
+console.log('# rules');
+const ok = (c: boolean, msg: string) => { console.log((c ? 'PASS ' : 'FAIL ') + msg); if (!c) fails++; };
+const mk = () => { const log: string[] = []; const t = new Table(RAPIER, (s) => log.push(s)); return { t, log, b: (t as any).ball as any }; };
+const inp = { left: false, right: false, plunger: false };
+const run = (t: Table, sec: number) => { for (let i = 0; i < Math.round(sec * 60); i++) t.update(1 / 60, inp); };
+const put = (t: Table, x: number, y: number, vx = 0, vy = 0) => { const b = (t as any).ball; b.setTranslation({ x, y }, true); b.setLinvel({ x: vx, y: vy }, true); };
+
+// 1. launch closes the gate; ball never re-enters the lane afterwards
+{ const { t } = mk(); t.start(); run(t, 1.5); ok(t.gateClosed, 'gate closes after the ball leaves the lane');
+  put(t, 86, 40, 0, 40); run(t, 1.5); ok(t.ballPos.x < 80 || t.ballPos.y < 60, 'ball dropped onto the closed gate rolls back into the playfield'); }
+
+// 2. weak launch: gate stays open, ball returns to serve
+{ const { t } = mk(); (t as any).phase = 'serve'; (t as any).launch(0); put(t, 85, 140, 0, -100); (t as any).phase = 'play'; run(t, 3);
+  ok(!t.gateClosed && t.phase === 'serve', 'weak launch: gate stays open and ball comes back to serve'); }
+
+// 3. ball save
+{ const { t, log } = mk(); t.start(); run(t, 1); put(t, 40, 159); run(t, 0.1);
+  ok(t.phase === 'serve' && t.ballsLeft === GAME.balls && t.saveUsed, 'early drain is ball-saved (no ball lost)');
+  (t as any).launch(0.5); run(t, 1); put(t, 40, 159); run(t, 0.1);
+  ok(t.phase === 'drained' && t.ballsLeft === GAME.balls - 1, 'ball save only once per ball'); void log; }
+
+// 4. warp loop + escalation + bank
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; // past ball save
+  (t as any).warpLit = true; (t as any).warpLitAt = -99; put(t, WARP.hole.x + 1, WARP.hole.y); run(t, 0.05);
+  ok(t.phase === 'warp' && t.warpsThisBall === 1, 'lit portal captures the ball -> warp');
+  run(t, WARP.duration + 0.2); ok(t.phase === 'play' && t.zone === 1 && t.bumpers.length === 4, 'arrives in zone 2 with 4 bumpers');
+  (t as any).addScore(1000, 40, 40, '#fff'); const before = t.score;
+  put(t, 40, 159); run(t, 0.1);
+  ok(t.phase === 'warp' && t.score - before === WARP.returnBonus + 1000, 'zone-2 drain pays return bonus + half the bank');
+  run(t, WARP.backDuration + 0.2); ok(t.phase === 'serve' && t.zone === 0 && t.ballsLeft === GAME.balls, 'returned to zone 1 serve without losing a ball');
+  ok(t.warpNeed === WARP.chargeHits + WARP.chargeStep, 'next warp on this ball needs more charge'); }
+
+// 5. grace: freshly lit portal does not capture immediately
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).warpCharge = 2; (t as any).chargeLink(); put(t, WARP.hole.x, WARP.hole.y); run(t, 0.05);
+  ok(t.phase === 'play', 'freshly lit portal waits out the grace period'); }
+
+// 6. tilt in zone 2 forfeits the bank and loses the ball
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).bank = 5000; (t as any).tilted = true; const sc = t.score;
+  put(t, 40, 159); run(t, 0.1); ok(t.phase === 'drained' && t.score === sc && t.ballsLeft === GAME.balls - 1, 'tilted drain in zone 2: no bank, ball lost');
+  run(t, 1.2); ok(!t.tilted && t.zone === 0 && t.phase === 'serve', 'next ball is untilted and back in zone 1'); }
+
+// 7. jackpot pays at current multiplier, then zone goes 3x
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).jackpotLit = true; const sc = t.score; const m = t.totalMult;
+  put(t, JACKPOT.x, JACKPOT.y); run(t, 0.05); ok(t.score - sc === JACKPOT.value * m && t.zoneMult === JACKPOT.zoneMultAfter, 'jackpot pays x current mult then zone becomes 3x'); }
+
+// 8. sling: back-side contact does not kick/score; face contact does
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; const sc = t.score;
+  put(t, 4, 105, 30, 0); run(t, 0.3); ok(t.score === sc, 'contact on the sling back side scores nothing');
+  const s = SLING.left; const mx = (s[0].x + s[2].x) / 2, my = (s[0].y + s[2].y) / 2;
+  put(t, mx + 5, my - 3, -60, 20); run(t, 0.3); ok(t.score > sc, 'hit on the rubber face kicks and scores'); }
+
+// 9. tilt disables flippers
+{ const { t } = mk(); t.start(); run(t, 2); for (let i = 0; i < 3; i++) { t.nudge(0); run(t, 0.3); }
+  const a = t.leftAngle; inp.left = true; run(t, 0.2); inp.left = false; ok(t.tilted && t.leftAngle === a, 'tilt kills flippers'); }
+
+// 10. ball search frees a stuck ball
+{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; const b = (t as any).ball; put(t, 40, 100); b.setGravityScale(0, true);
+  run(t, GAME.ballSearchAfter + 0.3); ok(Math.hypot(t.ballVel.x, t.ballVel.y) > 10 || t.ballPos.y < 99, 'ball search kicks a motionless ball'); }
+
+
+// ---------- soak: a simple bot plays for a while; nothing may get stuck or loop forever ----------
+// 11. no resting pocket at the flipper pivots (regression: ball balanced between guide end and flipper base)
+{ let rests = 0;
+  for (let x = 50; x <= 70; x += 2) for (let y = 125; y <= 139; y += 2) for (const side of [1, -1]) {
+    const { t } = mk(); (t as any).phase = 'play'; put(t, side === 1 ? x : 80 - x, y, 0, 10); run(t, 3);
+    if (t.phase === 'play' && t.ballPos.y < 158 && Math.hypot(t.ballVel.x, t.ballVel.y) < 1) rests++;
+  }
+  ok(rests === 0, `no ball comes to rest around the flipper pivots (${rests} rests)`); }
+
+// 12. whole-table sweep: with ball search disabled, a ball dropped anywhere never comes to rest
+{ const saved = GAME.ballSearchAfter; (GAME as any).ballSearchAfter = 1e9;
+  const rests: string[] = [];
+  for (const zone of [0, 1]) for (let x = 3.5; x <= 78; x += 6) for (let y = 30; y <= 140; y += 8) for (const vx of [-40, 40]) {
+    const { t } = mk(); (t as any).phase = 'play';
+    if (zone) (t as any).setZone(1);
+    put(t, x, y, vx, 20); run(t, 5);
+    const p = t.ballPos;
+    if (t.phase === 'play' && p.y < 158 && p.x < 80 && Math.hypot(t.ballVel.x, t.ballVel.y) < 1) rests.push(`z${zone}(${p.x.toFixed(1)},${p.y.toFixed(1)})`);
+  }
+  (GAME as any).ballSearchAfter = saved;
+  ok(rests.length === 0, `no dead spots anywhere on either zone ${rests.join(' ')}`); }
+
+console.log('# soak');
+function soak(seed: number, seconds: number) {
+  let s = seed; const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  Math.random = rnd;
+  const ev: Record<string, number> = {};
+  const t = new Table(RAPIER, (n: string) => { ev[n] = (ev[n] ?? 0) + 1; });
+  const pad = { left: false, right: false, plunger: false };
+  let still = 0, maxStill = 0, holdL = 0, holdR = 0, cool = 0, plungeT = 0, plungeLen = 30, phaseT = 0, maxPhaseT = 0, last = '';
+  t.start();
+  for (let f = 0; f < seconds * 60; f++) {
+    const p = t.ballPos, v = t.ballVel;
+    if (t.phase === 'over') t.start();
+    cool--;
+    if (cool <= 0 && p.y > 126 && p.y < 150 && v.y > -30 && rnd() > 0.15) {
+      if (p.x < 40 && p.x > 12) { holdL = 8 + Math.floor(rnd() * 20); cool = holdL + 6; }
+      if (p.x >= 40 && p.x < 68) { holdR = 8 + Math.floor(rnd() * 20); cool = holdR + 6; }
+    }
+    pad.left = holdL-- > 0; pad.right = holdR-- > 0;
+    if (t.phase === 'serve') { plungeT++; pad.plunger = plungeT < plungeLen; } else { pad.plunger = false; plungeT = 0; plungeLen = 5 + Math.floor(rnd() * 50); }
+    t.update(1 / 60, pad);
+    const sp = Math.hypot(t.ballVel.x, t.ballVel.y);
+    if (t.phase === 'play' && sp < 1.5) maxStill = Math.max(maxStill, ++still); else still = 0;
+    if (t.phase === last) maxPhaseT = Math.max(maxPhaseT, ++phaseT); else { phaseT = 0; last = t.phase; }
+  }
+  return { ev, maxStill: maxStill / 60, searches: t.ballSearches };
+}
+const tot: Record<string, number> = {};
+for (const seed of [1, 7, 42]) {
+  const r = soak(seed, 300);
+  for (const [k, n] of Object.entries(r.ev)) tot[k] = (tot[k] ?? 0) + n;
+  ok(r.maxStill < GAME.ballSearchAfter + 0.5, `seed ${seed}: ball never motionless longer than ball-search time (${r.maxStill.toFixed(1)}s)`);
+  ok(r.searches <= 2, `seed ${seed}: ball search almost never needed (${r.searches} in 5 min)`);
+  ok((r.ev.sling ?? 0) < 600, `seed ${seed}: no sling ping-pong loop (${r.ev.sling ?? 0} sling hits in 5 min)`);
+}
+ok((tot.drain ?? 0) > 0, `balls drain (${tot.drain ?? 0} drains in 15 min of bot play)`);
+ok((tot.warp ?? 0) > 0, `warp is reachable in normal play (${tot.warp ?? 0} warps)`);
+ok((tot.bumper ?? 0) > 20, `bumpers get hit (${tot.bumper ?? 0})`);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
+process.exit(fails ? 1 : 0);
