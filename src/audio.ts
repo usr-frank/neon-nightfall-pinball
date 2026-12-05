@@ -2,7 +2,7 @@ export type Sfx =
   | 'flip' | 'bumper' | 'sling' | 'plunger' | 'drain' | 'launch' | 'over'
   | 'warp' | 'warpback' | 'ready' | 'jackpot' | 'overclock' | 'nudge' | 'tilt' | 'warn'
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
-  | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown';
+  | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock';
 
 /** Pure Web Audio oscillator synth: no audio files. */
 export class AudioSynth {
@@ -234,6 +234,14 @@ export class AudioSynth {
         this.tone('sine', 70, 28, 0.5, 1.0, 0.45);
         [523, 659, 784, 1047].forEach((f, i) => this.tone('square', f, f, 0.14, 0.26, 0.45 + i * 0.07));
         break;
+      case 'unlock': { // exploit found / promotion: a bright 4-note modem-chime arpeggio
+        [659, 831, 988, 1319].forEach((f, i) => {
+          this.tone('square', f, f, 0.08, 0.22, i * 0.07);
+          this.tone('triangle', f * 2, f * 2, 0.1, 0.12, i * 0.07 + 0.01);
+        });
+        this.noise(0.03, 0.25, 'highpass', 6000, 6000, 0.28);
+        break;
+      }
       case 'chain': { // rising two-note ping per chain step
         const st = Math.min(n, 12);
         const f = 523 * Math.pow(2, st / 6);

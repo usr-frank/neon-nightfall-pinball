@@ -1,10 +1,12 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Ambient } from './ambient';
 import { AudioSynth, type Sfx } from './audio';
+import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './career';
 import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
 import { Renderer } from './render';
+import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
@@ -22,7 +24,7 @@ const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
   flip: 8, eos: 5, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
   core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
   skill: [20, 30, 20, 30, 80], lockhold: [20, 40, 25, 35, 30, 30, 40, 25, 60], lock: 80,
-  mbstart: [40, 50, 40, 50, 40, 50, 160], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
+  mbstart: [40, 50, 40, 50, 40, 50, 160], unlock: [15, 40, 15, 40, 50], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
 };
 
 interface Score { n: string; s: number }
@@ -61,11 +63,12 @@ async function boot(): Promise<void> {
   optSound.addEventListener('change', () => { audio.setMuted(!optSound.checked); store.set('nnp-sound', optSound.checked ? '1' : '0'); });
   optVibe.addEventListener('change', () => { vibe = optVibe.checked; store.set('nnp-vibe', vibe ? '1' : '0'); });
 
-  const table = new Table(RAPIER, (s, n) => {
+  const sfx = (s: Sfx, n?: number): void => {
     audio.play(s, n);
     const h = s === 'plunger' ? 10 + (n ?? 0) * 5 : HAPTICS[s];
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
-  });
+  };
+  const table = new Table(RAPIER, sfx);
   const renderer = new Renderer(canvas);
   const ambient = new Ambient(document.getElementById('amb') as HTMLCanvasElement, canvas);
   const governor = new FrameGovernor();
@@ -75,10 +78,56 @@ async function boot(): Promise<void> {
   if (import.meta.env.DEV) (window as any).__nnp = table; // debug hook (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
+  // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
+  const career = new Career(() => store.get('nnp-career'), (x) => store.set('nnp-career', x));
+  const announce: CareerEvent[] = [];
+  let summary: GameSummary | null = null;
+  let careerT = 0;
+  const careerStats = (over = false) => ({ ...table.stats, score: table.score, over });
+  const esc = (x: string): string => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const rankPanel = (): string => {
+    const r = career.rank, n = career.next;
+    const pct = Math.round(career.progress * 100);
+    const m = career.mission;
+    const done = career.dailyDoneToday;
+    const streak = career.streak;
+    return '<div class="career">' +
+      `<div class="crow"><b>CLEARANCE</b><span>${career.rankIndex + 1}/${RANKS.length} ${r.name}</span></div>` +
+      `<div class="bar"><i style="width:${pct}%"></i></div>` +
+      `<div class="crow small"><span>${career.data.rep} REP</span><span>${n ? `next: ${n.name} @ ${n.rep}` : 'MAX CLEARANCE'}</span></div>` +
+      `<div class="crow daily${done ? ' done' : ''}"><b>DAILY</b><span>${done ? '✓ ' : ''}${esc(m.text)}</span></div>` +
+      (streak > 1 ? `<div class="crow small"><span></span><span>streak: ${streak} days</span></div>` : '') +
+      `<button class="mini" id="dex-btn">EXPLOITS.DB ${career.foundCount}/${EXPLOITS.length}</button>` +
+      '</div>';
+  };
+  const dexList = (): string => '<div class="dex">' + EXPLOITS.map((e) => {
+    const f = career.data.found[e.id];
+    return f
+      ? `<div class="dx on"><b>${e.name}</b><span>+${e.rep}</span><small>${esc(e.hint)}</small></div>`
+      : `<div class="dx"><b>???</b><span>+${e.rep}</span><small>${esc(e.hint)}</small></div>`;
+  }).join('') + '</div>';
+  const summaryHtml = (): string => {
+    if (!summary) return '';
+    const s = summary;
+    const promo = s.rankAfter > s.rankBefore ? `<p class="best">PROMOTED: ${RANKS[s.rankAfter].name}</p>` : '';
+    const found = s.found.length ? `<p class="kbd">new: ${s.found.map((id) => EXPLOITS.find((e) => e.id === id)?.name ?? id).join(', ')}</p>` : '';
+    return `<p class="rep">+${s.totalRep} REP${s.daily ? ' · DAILY ✓' : ''}</p>${promo}${found}`;
+  };
+
+  // Chrome / Android offer to install the game as an app (home-screen icon, full screen, plays offline)
+  let installEvt: (Event & { prompt: () => Promise<void> }) | null = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installEvt = e as typeof installEvt;
+    if (mode === 'menu') show('menu');
+  });
+  window.addEventListener('appinstalled', () => { installEvt = null; if (mode === 'menu') show('menu'); });
+
   let scores = loadScores();
   let best = Math.max(Number(store.get('nnp-best') ?? 0) || 0, scores[0]?.s ?? 0);
   let paused = false;
-  type Mode = 'menu' | 'over' | 'paused' | 'none';
+  type Mode = 'menu' | 'over' | 'paused' | 'dex' | 'none';
+  let dexFrom: Mode = 'menu';
   let mode: Mode = 'none';
   // arcade initials entry (shown on game over when the score makes the top 5)
   let entering = false, saved = false, savedRank = -1, slot = 0;
@@ -107,6 +156,13 @@ async function boot(): Promise<void> {
     show('over');
   };
   sub.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('#dex-btn')) { dexFrom = mode; show('dex'); return; }
+    if ((e.target as HTMLElement).closest('#install-btn') && installEvt) {
+      installEvt.prompt().catch(() => {});
+      installEvt = null;
+      show('menu');
+      return;
+    }
     const t = (e.target as HTMLElement).closest('button.ar') as HTMLElement | null;
     if (t && entering) bump(Number(t.dataset.i), Number(t.dataset.d));
   });
@@ -132,6 +188,8 @@ async function boot(): Promise<void> {
         '</table>' +
         '<p class="tip">Shoot the flashing lights. Crack the CORE, lock 3 balls for MULTIBALL, and release the plunger in the green for a SKILL&nbsp;SHOT.</p>' +
         (best ? `<p class="best">BEST&nbsp;${best}</p>` : '') +
+        rankPanel() +
+        (installEvt ? '<button class="mini" id="install-btn">INSTALL · PLAY OFFLINE</button>' : '') +
         '<p class="kbd">Keys: ← → / A D · Space · ↑ nudge · P&nbsp;pause</p>';
       btn.textContent = 'LAUNCH';
     } else if (m === 'over') {
@@ -143,7 +201,7 @@ async function boot(): Promise<void> {
         slot = 0;
         bar.textContent = 'HIGH_SCORE.EXE';
         title.textContent = table.score > best ? 'NEW HIGH SCORE!' : 'TOP 5 SCORE!';
-        sub.innerHTML = `SCORE ${table.score}<p class="tip">Enter your initials</p><div id="init"></div><p class="kbd">Tap ▲▼ or type letters · Enter to save</p>`;
+        sub.innerHTML = `SCORE ${table.score}${summaryHtml()}<p class="tip">Enter your initials</p><div id="init"></div><p class="kbd">Tap ▲▼ or type letters · Enter to save</p>`;
         renderInitials();
         btn.textContent = 'SAVE';
       } else {
@@ -152,9 +210,14 @@ async function boot(): Promise<void> {
         title.textContent = 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
-        sub.innerHTML = `SCORE ${table.score}` + (rows ? `<table class="board">${rows}</table>` : '');
+        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel();
         btn.textContent = 'RESTART';
       }
+    } else if (m === 'dex') {
+      bar.textContent = 'EXPLOITS.DB';
+      title.textContent = `EXPLOITS ${career.foundCount}/${EXPLOITS.length}`;
+      sub.innerHTML = dexList();
+      btn.textContent = 'BACK';
     } else {
       bar.textContent = 'PAUSED.EXE';
       title.textContent = 'PAUSED';
@@ -172,7 +235,11 @@ async function boot(): Promise<void> {
   };
 
   table.onPhase = (p: Phase) => {
-    if (p === 'over') show('over');
+    if (p === 'over') {
+      summary = career.endGame(careerStats(true));
+      announce.length = 0;
+      show('over');
+    }
     else if (p === 'menu') show('menu');
     else if (!paused) show('none');
   };
@@ -186,9 +253,12 @@ async function boot(): Promise<void> {
     lastActivate = now;
     audio.unlock();
     if (mode === 'paused') { setPaused(false); return; }
+    if (mode === 'dex') { show(dexFrom); return; }
     if (mode === 'over' && entering) { saveScore(); return; }
     audio.play('launch');
     saved = false;
+    summary = null;
+    career.beginGame();
     table.start();
   };
   btn.addEventListener('click', activate);
@@ -235,6 +305,21 @@ async function boot(): Promise<void> {
     const live = !paused && (table.phase === 'play' || table.phase === 'serve');
     audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
     audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
+    // career: look for new exploits / the daily mission / promotions a few times a second, announce them one by one
+    if (!paused && ['serve', 'play', 'drained', 'warp'].includes(table.phase)) {
+      careerT -= dt;
+      if (careerT <= 0) {
+        careerT = 0.25;
+        announce.push(...career.check(careerStats()));
+      }
+      const a = table.alert;
+      if (announce.length && !table.anim && (!a || a.kind === 'sysop' || a.t > a.dur * 0.7)) {
+        const ev = announce.shift()!;
+        const text = ev.rep && ev.kind === 'exploit' ? `${ev.text}  +${ev.rep} REP` : ev.text;
+        table.showAlert(text, ev.kind === 'rank' ? 'jackpot' : 'good', Math.max(2.4, quipDuration(text)), 6, text.length * 6 > 106);
+        sfx('unlock');
+      }
+    }
     const hint = table.phase === 'serve' && !paused ? 'HOLD LANE / SPACE\nRELEASE IN THE GREEN' : '';
     renderer.draw(table, paused ? 0 : dt, input, hint);
     ambient.draw(table, paused ? 0 : dt);
@@ -251,3 +336,8 @@ async function boot(): Promise<void> {
 }
 
 boot();
+
+// Zero-friction access: installable and playable offline (production builds only; the dev server must stay live)
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => { /* offline play is a bonus */ }); });
+}

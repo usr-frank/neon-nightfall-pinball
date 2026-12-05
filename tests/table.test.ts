@@ -2,6 +2,8 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Table } from '../src/table';
 import { FrameGovernor, GOVERNOR } from '../src/governor';
+import { Career, EXPLOITS, MISSIONS, RANKS, DAILY_REP } from '../src/career';
+import { emptyStats } from '../src/table';
 import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN, PHYS, FLIPPER, BUMPER } from '../src/constants';
 await RAPIER.init();
 let fails = 0;
@@ -242,6 +244,48 @@ console.log('# frame governor');
   const capped = new FrameGovernor(); // 30 Hz low-power mode: long frame intervals, little work
   for (let i = 0; i < 300; i++) capped.sample(5, 1 / 30);
   ok(capped.level === 0, 'a 30 Hz-capped phone is not mistaken for a slow one'); }
+
+// ---------- career: ranks, exploits, daily mission ----------
+console.log('# career');
+{ let disk: string | null = null; let day = '2026-12-05';
+  const mkc = () => new Career(() => disk, (x) => { disk = x; }, () => day);
+  const st = (o: Partial<ReturnType<typeof emptyStats> & { score: number; over: boolean }> = {}) => ({ ...emptyStats(), score: 0, over: false, ...o });
+  const c = mkc();
+  ok(c.rank.name === 'LURKER' && c.foundCount === 0 && RANKS.length === 9, 'a new career starts as LURKER with an empty EXPLOITS.DB (9 ranks)');
+  c.beginGame();
+  const ev = c.check(st({ skills: 1 }));
+  ok(ev.length === 1 && ev[0].kind === 'exploit' && c.data.found.skill === day, 'a first skill shot is announced and saved as an exploit');
+  ok(c.check(st({ skills: 2 })).length === 0, 'an exploit is only found once');
+  const sum = c.endGame(st({ skills: 1, score: 42500 }));
+  ok(sum.scoreRep === 42 && c.data.games === 1 && sum.found.includes('over'), 'game over banks score as REP (1 per 1,000) and finds CARRIER LOST');
+  const c2 = mkc();
+  ok(c2.data.rep === c.data.rep && c2.foundCount === 2, 'the career survives a reload');
+  disk = '{not json'; ok(mkc().data.rep === 0, 'a corrupt save starts a fresh career instead of crashing');
+  disk = JSON.stringify({ v: 1, rep: 'x', found: { skill: 5, warp: '2026-01-01', bogus: '2026-01-01' } });
+  const c3 = mkc(); ok(c3.data.rep === 0 && c3.foundCount === 1, 'unknown or malformed saved entries are ignored');
+  // promotions mid-game
+  disk = null; const p = mkc(); p.data.rep = RANKS[1].rep - 10; p.beginGame();
+  const pe = p.check(st({ warps: 1 }));
+  ok(pe.some((e) => e.kind === 'rank' && e.text.includes(RANKS[1].name)), 'crossing a rank threshold mid-game announces the promotion');
+  // daily mission: same per date, rotates, streaks
+  const m1 = p.mission.id; day = '2026-12-06'; const m2 = p.mission.id; day = '2026-12-05';
+  ok(m1 !== m2 && MISSIONS.some((m) => m.id === m1), 'the daily mission depends only on the date and changes day to day');
+  const seen = new Set<string>(); for (let i = 0; i < MISSIONS.length; i++) { day = `2027-01-${String(i + 1).padStart(2, '0')}`; seen.add(p.mission.id); }
+  ok(seen.size === MISSIONS.length, 'every mission comes round within one cycle');
+  disk = null; day = '2026-12-05'; const d = mkc(); d.beginGame();
+  const all = { maxChain: 9, warps: 3, score: 600000, breaches: 3, bumpers: 99, skills: 1, multiballs: 1, wwwSets: 3, cacheJackpots: 1, overclocks: 2, maxStreak: 8, locks: 3 };
+  const r0 = d.data.rep; const de = d.check(st(all));
+  ok(de.some((e) => e.kind === 'daily') && d.dailyDoneToday && d.streak === 1 && d.data.rep > r0 + DAILY_REP, 'completing the daily mission pays REP and starts a streak');
+  ok(!d.check(st(all)).some((e) => e.kind === 'daily'), 'the daily mission pays once per day');
+  day = '2026-12-06'; d.check(st(all)); ok(d.streak === 2, 'the next day extends the streak');
+  day = '2026-12-09'; ok(d.streak === 0, 'missing a day breaks the streak');
+  d.check(st(all)); ok(d.streak === 1, 'and the next mission starts it again');
+  ok(EXPLOITS.length === new Set(EXPLOITS.map((e) => e.id)).size, 'exploit ids are unique'); }
+// the table counts what the career needs
+{ const { t } = mk(); go(t); run(t, 1); T(t).phase = 'play';
+  T(t).awardSkill(); T(t).awardReplay();
+  ok(t.stats.skills === 1 && t.stats.replays === 1, 'the table counts skill shots and replays for the career');
+  t.start(); ok(t.stats.skills === 0 && t.stats.replays === 0, 'a new game resets the counters'); }
 
 console.log('# soak');
 function soak(seed: number, seconds: number) {

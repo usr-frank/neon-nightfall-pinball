@@ -48,6 +48,16 @@ export interface Ball {
   heldDur: number;
 }
 export interface TableInput { left: boolean; right: boolean; plunger: boolean }
+/** Per-game counters for the career layer (ranks, exploits, daily missions). Reset by start(). Never read by rules. */
+export interface GameStats {
+  warps: number; skills: number; locks: number; multiballs: number; mbJackpots: number; supers: number;
+  cacheJackpots: number; breaches: number; roots: number; replays: number; overclocks: number;
+  wwwSets: number; maxChain: number; maxStreak: number; bumpers: number; tilts: number;
+}
+export const emptyStats = (): GameStats => ({
+  warps: 0, skills: 0, locks: 0, multiballs: 0, mbJackpots: 0, supers: 0, cacheJackpots: 0, breaches: 0, roots: 0,
+  replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0,
+});
 
 /** Max distance a ball can cover in one 120 Hz step at the speed cap is ~1.9u: anything further is a teleport. */
 const TELEPORT = 8;
@@ -61,6 +71,7 @@ export class Table {
   bumperHits = 0;
   charge = 0;
   plungerPull = 0;
+  stats: GameStats = emptyStats();
   leftAngle = FLIPPER.restAngle;
   rightAngle = Math.PI - FLIPPER.restAngle;
   /**
@@ -428,6 +439,7 @@ export class Table {
 
   start(): void {
     this.score = 0;
+    this.stats = emptyStats();
     this.ballsLeft = GAME.balls;
     this.popups = [];
     this.alert = null;
@@ -569,6 +581,7 @@ export class Table {
     this.tilt += NUDGE.tiltPer;
     if (this.tilt >= NUDGE.tiltAt) {
       this.tilted = true;
+      this.stats.tilts++;
       this.showAlert('SYSTEM TILT', 'warn', 3, 4);
       this.say('tilt', 4, true);
       this.sfx('tilt');
@@ -897,6 +910,7 @@ export class Table {
     if (armed && hd < WARP.hole.r) {
       this.warpLit = false;
       this.warpsThisBall++;
+      this.stats.warps++;
       this.warpCharge = 0;
       b.body.setTranslation({ x: WARP.hole.x, y: WARP.hole.y }, true); // sucked into the portal
       this.shake(0, -1, 2);
@@ -941,6 +955,7 @@ export class Table {
       this.addScore(JACKPOT.value, JACKPOT.x, JACKPOT.y - 8, '#b6ff00'); // paid at the current multiplier...
       this.zoneMult = JACKPOT.zoneMultAfter; // ...then the zone steps up to 3x
       this.zoneJackpots++;
+      this.stats.cacheJackpots++;
       this.showAlert('JACKPOT', 'jackpot', 2.4, 3);
       this.pushFx({ kind: 'jackpot', x: JACKPOT.x, y: JACKPOT.y, nx: 0, ny: -1, color: ZONES[1].palette.accent });
       this.sfx('jackpot');
@@ -1030,6 +1045,7 @@ export class Table {
     this.lastHit = this.clock;
     if (this.combo >= COMBO.overclockAt && !this.overclock) {
       this.overclockUntil = this.clock + COMBO.overclockTime;
+      this.stats.overclocks++;
       this.showAlert('DIAL-UP OVERCLOCK', 'good', 2.6, 2);
       this.sfx('overclock');
     }
@@ -1062,6 +1078,8 @@ export class Table {
       this.shake(dx, dy, 0.9 + sp / 150);
       this.bumperHits++;
       if (this.bumperHits % BUMPER.hitsPerMultiplier === 0 && this.multiplier < BUMPER.maxMultiplier) this.multiplier++;
+      this.stats.bumpers++;
+      this.stats.maxStreak = Math.max(this.stats.maxStreak, this.multiplier);
       this.addScore(BUMPER.score, bu.x, bu.y - bu.r - 2, bu.color);
       this.sfx('bumper', combo);
       if (this.multi === 'root') this.rootT = Math.min(ROOT.duration, this.rootT + ROOT.bumperBonus);
@@ -1141,6 +1159,7 @@ export class Table {
     if (this.coreProgress >= CORE.hitsPerLock) {
       this.lockLit = true;
       this.breaches++;
+      this.stats.breaches++;
       this.showAlert('CORE BREACHED! LOCK IS LIT', 'jackpot', 2.4, 3, true);
       this.playAnim('breach', 1.6);
       this.sfx('breach');
@@ -1163,6 +1182,7 @@ export class Table {
         if (id === 'CORE') this.superJackpot(x, y);
       } else if (!this.mbDone[idx]) {
         this.mbDone[idx] = true;
+        this.stats.mbJackpots++;
         const val = this.jackpotValue;
         this.addScore(val, x, y, '#ffe95c');
         this.showAlert(`JACKPOT ${val * this.totalMult}`, 'jackpot', 2, 4);
@@ -1186,6 +1206,7 @@ export class Table {
     if (this.chainT <= 0) this.chain = 0;
     if (id === this.litShot) {
       this.chain++;
+      this.stats.maxChain = Math.max(this.stats.maxChain, this.chain);
       this.litShot = SHOT_ORDER[(idx + 1) % SHOT_ORDER.length];
       this.chainT = CHAIN.window;
       const step = Math.min(this.chain, CHAIN.maxStep);
@@ -1200,6 +1221,7 @@ export class Table {
 
   private superJackpot(x: number, y: number): void {
     this.mbSuper = false;
+    this.stats.supers++;
     this.mbDone = [false, false, false];
     const val = MULTI.superJackpot + MULTI.jackpotStep * this.mbLevel * 2;
     this.mbLevel++;
@@ -1222,12 +1244,14 @@ export class Table {
     if (this.skillArmed) this.awardSkill();
     if (this.lanes.every(Boolean)) {
       this.laneResetAt = this.clock + 0.9;
+      this.stats.wwwSets++;
       this.addScore(1000, 40, SKILL.laneY + 8, '#ffe95c');
     }
   }
 
   private awardSkill(): void {
     this.skillArmed = false;
+    this.stats.skills++;
     this.skillFlash = 1;
     this.addScore(SKILL.score, 40, SKILL.laneY + 12, '#ffe95c');
     this.showAlert('SKILL SHOT', 'jackpot', 2.2, 4);
@@ -1258,6 +1282,7 @@ export class Table {
 
   private finishHold(b: Ball): void {
     this.locks++;
+    this.stats.locks++;
     this.lockLit = false;
     this.coreProgress = 0;
     this.addScore(LOCK.score, LOCK.x - 6, LOCK.y - 4, ZONES[0].palette.accent);
@@ -1284,6 +1309,7 @@ export class Table {
     this.mbDone = [false, false, false];
     this.mbSuper = false;
     this.mbPlayed++;
+    this.stats.multiballs++;
     this.mbSaveUntil = this.clock + MULTI.saveTime;
     this.addFeedBall();
     this.queue = LOCK.banks - 1;
@@ -1314,6 +1340,7 @@ export class Table {
     this.multi = 'root';
     this.rootT = ROOT.duration;
     this.rootRuns++;
+    this.stats.roots++;
     this.rootStartScore = this.score;
     this.mbPlayed = 0; // the three keys are spent
     this.breaches = 0;
@@ -1364,6 +1391,7 @@ export class Table {
   private awardReplay(): void {
     this.ballsLeft++;
     this.extraBalls++;
+    this.stats.replays++;
     this.showAlert('REPLAY! EXTRA BALL', 'jackpot', 3, 5);
     this.playAnim('knock', 2.4);
     this.sfx('knock');
