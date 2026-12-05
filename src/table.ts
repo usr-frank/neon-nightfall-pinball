@@ -1485,7 +1485,7 @@ export class Table {
     }
     if (this.tilted && this.ballsLeft === 1) {
       this.busted = true;
-      this.say('busted', 3, true);
+      this.say('busted', 5, true); // the last word of the game: above jackpot / skill / tilt alerts (4)
     } else this.say(this.clock - this.launchedAt < 6 ? 'drainFast' : 'drain', 2, true);
     this.ballsLeft--;
     this.timer = GAME.respawnDelay;

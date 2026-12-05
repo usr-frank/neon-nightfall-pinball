@@ -358,6 +358,7 @@ function soak(seed: number, seconds: number) {
 { const { t } = mk(); go(t); run(t, 3); (t as any).ballsLeft = 1; (t as any).tilted = true; put(t, 40, 159); run(t, 0.1);
   ok(t.busted && t.phase === 'drained', 'tilt drain on the last ball is BUSTED');
   const line = t.alert?.text ?? '';
+  ok(t.alert?.kind === 'sysop' && line.length > 0, 'the busted line shows even over a SKILL SHOT / jackpot alert');
   run(t, 3);
   ok(t.phase === 'over' && !!line && t.alert?.text === line, 'the busted line keeps scrolling after game over (not replaced by the over quip)');
   t.start(); ok(!t.busted, 'start() clears BUSTED'); }
