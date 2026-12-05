@@ -40,12 +40,17 @@ export interface Ball {
   trail: TrailPoint[];
   x: number; y: number; vx: number; vy: number; // refreshed every update
   px: number; // previous x (lane rollover crossings)
+  ox: number; oy: number; // position before the latest physics step (render interpolation)
+  rx: number; ry: number; // where to DRAW the ball this frame: lerp(o, x, Table.alpha)
   still: number;
   cradling: boolean;
   held: number; // > 0: held in the lock scoop (suspense), seconds left
   heldDur: number;
 }
 export interface TableInput { left: boolean; right: boolean; plunger: boolean }
+
+/** Max distance a ball can cover in one 120 Hz step at the speed cap is ~1.9u: anything further is a teleport. */
+const TELEPORT = 8;
 
 /** Physics + game rules. DOM-free so it can run headless. */
 export class Table {
@@ -58,6 +63,16 @@ export class Table {
   plungerPull = 0;
   leftAngle = FLIPPER.restAngle;
   rightAngle = Math.PI - FLIPPER.restAngle;
+  /**
+   * Fixed-tick simulation + interpolated rendering (how remasters decouple frame rate from game logic): physics
+   * always runs at 120 Hz, and the renderer draws each moving part between its last two physics states, `alpha`
+   * of the way along. Without it, 90/144 Hz displays alternate 1 and 2 steps per frame and the ball judders.
+   */
+  alpha = 0;
+  leftDraw = FLIPPER.restAngle;
+  rightDraw = Math.PI - FLIPPER.restAngle;
+  private prevLeft = FLIPPER.restAngle;
+  private prevRight = Math.PI - FLIPPER.restAngle;
   bumpers: BumperState[] = [];
   slings: SlingState[] = [];
   popups: Popup[] = [];
@@ -307,7 +322,7 @@ export class Table {
     );
     const b: Ball = {
       id: this.nextId++, body, collider, trail: [], x: p.x, y: p.y, vx: 0, vy: 0, px: p.x,
-      still: 0, cradling: false, held: 0, heldDur: 0,
+      ox: p.x, oy: p.y, rx: p.x, ry: p.y, still: 0, cradling: false, held: 0, heldDur: 0,
     };
     this.byHandle.set(collider.handle, b);
     this.balls.push(b);
@@ -569,25 +584,30 @@ export class Table {
     if (this.phase === 'warp') {
       this.updateWarp(frameDt);
       this.syncBalls();
+      this.interp(true);
       return;
     }
+    let snap = false;
     if (this.hitStop > 0) {
       this.hitStop -= frameDt; // freeze physics for a few ms on big moments
     } else {
       this.acc += Math.min(frameDt, 0.05);
       while (this.acc >= PHYS.dt) {
         this.acc -= PHYS.dt;
+        this.snapshot();
         this.step(PHYS.dt, input);
         // a warp or hit-stop started mid-frame: don't keep simulating the rest of this frame
         if ((this.phase as Phase) === 'warp' || this.hitStop > 0) {
           this.acc = 0;
+          snap = true;
           break;
         }
       }
     }
     this.syncBalls();
+    this.interp(snap);
     for (const b of this.balls) {
-      b.trail.push({ x: b.x, y: b.y, speed: Math.hypot(b.vx, b.vy) });
+      b.trail.push({ x: b.rx, y: b.ry, speed: Math.hypot(b.vx, b.vy) });
       if (b.trail.length > 18) b.trail.shift();
     }
 
@@ -616,6 +636,30 @@ export class Table {
         }
       }
     }
+  }
+
+  /** Remember where everything was before a physics step (the "from" end of the render interpolation). */
+  private snapshot(): void {
+    for (const b of this.balls) {
+      const p = b.body.translation();
+      b.ox = p.x; b.oy = p.y;
+    }
+    this.prevLeft = this.leftAngle;
+    this.prevRight = this.rightAngle;
+  }
+
+  /** Render positions for this frame. `snap`: no interpolation (warp, hit-stop, frozen frames). */
+  private interp(snap: boolean): void {
+    const a = snap ? 1 : Math.min(1, this.acc / PHYS.dt);
+    this.alpha = a;
+    for (const b of this.balls) {
+      // a ball that jumped (spawn, warp, lock feed) is drawn where it is, never smeared across the table
+      if (snap || Math.abs(b.x - b.ox) + Math.abs(b.y - b.oy) > TELEPORT) { b.ox = b.x; b.oy = b.y; }
+      b.rx = b.ox + (b.x - b.ox) * a;
+      b.ry = b.oy + (b.y - b.oy) * a;
+    }
+    this.leftDraw = this.prevLeft + (this.leftAngle - this.prevLeft) * a;
+    this.rightDraw = this.prevRight + (this.rightAngle - this.prevRight) * a;
   }
 
   private syncBalls(): void {

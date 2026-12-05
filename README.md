@@ -9,7 +9,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
 - **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
 - **Ball save:** drain within 6 seconds of launching and you get the ball back (once per ball; the SAVE light blinks while it's active).
-- **Settings:** Sound and Vibration (Android) toggles on the start / pause screen.
+- **Settings:** Sound, Vibration (Android) and CRT (scanlines, phosphor flicker and vignette; on by default, turn it off for a clean look) toggles on the start / pause screen. They are remembered between visits.
 - 3 balls per game. Bumpers (the "56K modem boosters") score 100 and slingshots 10, times a multiplier (+1 every 5 bumper hits, max x8) and combos: chain hits fast and the pitch climbs; at 8 you get **DIAL-UP OVERCLOCK** (2x score for 8 s).
 
 ### Net-Warp
@@ -33,6 +33,12 @@ The playfield tells you what to do: the arrow inserts chase toward the next shot
 - **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.
 - **Playfield art:** PCB traces, hazard stripes, a cyber-city skyline, backlit inserts that pulse when idle and flare when active, a vortex-style Warp Hole, chrome ball, "56K" turbine bumpers, truss-braced slingshots and rubber-edged flippers.
 - **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits, plus light bleed under the ball and active bumpers.
+
+### Smooth on any screen
+Techniques taken from how game remasters are made:
+- **Fixed physics tick with smooth rendering:** the game logic always runs at 120 steps a second, whatever your display does. Each frame draws the ball and flippers between their last two physics positions, so play is smooth on 60, 90, 120 and 144 Hz screens and the rules never depend on the frame rate.
+- **Fills wide screens without changing the table:** the table keeps its 9:16 shape everywhere, so nothing about the gameplay changes. On a wider or taller screen, the space around it shows the city the cabinet stands in: a skyline continuing the one printed on the playfield, street haze, a wet neon grid street, rain, and light spilling from the machine when the bumpers fire.
+- **Steady frame rate:** if a device can't keep up, the game lowers its rendering resolution a step at a time instead of stuttering. On the weakest devices it also stops the background rain. It raises the resolution again once things calm down. A phone capped at 30 Hz to save battery is not mistaken for a slow one.
 
 ### Built like a real machine
 The physics and feedback are modelled on how a real pinball machine works:

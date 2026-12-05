@@ -8,7 +8,7 @@ Vite 5 + TypeScript (strict) + Canvas 2D + `@dimforge/rapier2d-compat` (WASM emb
 Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (gated by `import.meta.env.DEV`).
 
 ## File layout
-- `index.html` — locked viewport (`user-scalable=no`), `touch-action: none`, fixed body, Win95-style DOM overlay (`#overlay`, Launch/Restart).
+- `index.html` — locked viewport (`user-scalable=no`), `touch-action: none`, fixed body, `#amb` surround canvas (z 0) under `#game` (z 1), Win95-style DOM overlay (`#overlay`, z 2, Launch/Restart).
 - `src/constants.ts` — world size, **all** physics/gameplay/feel tuning constants, zone configs + palettes, wall polylines.
 - `src/table.ts` — `Table`: Rapier world, colliders, flippers/plunger, **multi-ball list**, scoring, ball loop, warp + lock/multiball/root state machines, shots/chain, skill shot, replay, nudge/tilt, hit-stop, shake. DOM-free (runs headless in Node).
 - `src/input.ts` — pointer-event multi-touch + keyboard → `{left,right,plunger}` and `onNudge(dir)`.
@@ -18,6 +18,8 @@ Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (g
 - `src/art.ts` — seeded static art: PCB traces, hazard stripes, skyline/server racks.
 - `src/render.ts` — Canvas renderer: cached static neon layer per zone, rain/matrix, perspective grid floor, DMD, Win95 HUD, portal/jackpot/firewall, chrome ball + trail, touch glow, warp tunnel + dial-up dialog, CRT scanline/vignette overlay.
 - `src/dmdfont.ts` — 5x7 bitmap font for the dot-matrix display.
+- `src/ambient.ts` — `Ambient`: the Hor+ surround on the `#amb` canvas behind `#game` (skyline continuing the playfield's horizon y=86, haze, wet grid street, rain, cabinet light spill from bumper flashes/overclock, dimmed by `giDip`). CSS-pixel resolution, ≤ 30 fps, rebuilt when the stage/canvas size or zone changes; skips everything when the letterbox is < 6 px.
+- `src/governor.ts` — `FrameGovernor` (DOM-free): dynamic resolution from CPU work per frame (see Remaster tech).
 - `src/main.ts` — bootstrap, overlay (menu / game over / pause, Sound + Vibration toggles), arcade initials entry + top-5 board, haptics, rAF loop.
 - `tests/table.test.ts` + `tests/run.mjs` — headless rule tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
 
@@ -130,8 +132,14 @@ Game over with a top-5 score (`nnp-scores` JSON `[{n,s}]`, `nnp-init` last initi
 ## App shell (main.ts)
 - Overlay modes: menu / over / paused. Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
 - Pause: P / Esc, the backglass `[||]` button (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
-- Settings: Sound and Vibration checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
+- Settings: Sound, Vibration and CRT checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-crt`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
 - `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
+
+## Remaster tech (frame pacing, aspect, classic toggle)
+- **Fixed tick + interpolated rendering**: `Table.update` snapshots every ball (`ox/oy`) and both flipper angles before each 120 Hz step; after the loop `interp()` sets `alpha = acc / PHYS.dt` and the draw positions `b.rx/ry` and `leftDraw/rightDraw`. The renderer draws balls, trails and flippers from those, never from `x/y`/`leftAngle` (rules still use the physics values). `snap` (warp phase, a step that started a warp/hit-stop) and any jump > `TELEPORT` (8u, spawn / scoop feed) draw the ball where it is. Tests check alpha, the lerp, teleports and that 240 Hz vs 60 Hz frames give the same simulation.
+- **Hor+ with a gameplay cap**: the table is always 9:16 (like a remaster capping aspect so the rules can't change); extra screen area is purely decorative (`Ambient`). Input is window-level and maps through the game canvas, so taps on the surround behave as before.
+- **Frame governor** (`GOVERNOR`): EMA of update+draw CPU ms per frame (not the frame interval, so 30 Hz low-power caps don't count); > `budgetMs` 10 for 2 s → next level of `levels` [1, 0.8, 0.65, 0.5] via `Renderer.setQuality` (multiplies the capped DPR, never below 1 device px per CSS px; rebuilds the static layers); < 45% of budget for 12 s → one level back up. Level ≥ 2 sets `Ambient.lite` (no rain). Only sampled during play; reset while paused / in menus / hidden.
+- **Classic toggle**: `Renderer.crtOn` (settings checkbox `#opt-crt`, `nnp-crt`, default on) gates the CRT overlay.
 
 ## Visual / audio notes
 - **GI dip**: `Table.giDip` (0..1, decays 3.2/s) is set when a big coil fires (plunger release 0.5, breach 0.6, lock 0.7, knocker/multiball/root 1). `Renderer.drawGiDip` darkens the art with a 30 Hz shimmer *under* the inserts, which stay bright like controlled lamps.

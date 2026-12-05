@@ -32,6 +32,10 @@ export class Renderer {
   private glow = { l: 0, r: 0, p: 0 };
   private frozen = false; // paused: dt == 0
   private dt = 0;
+  /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
+  crtOn = true;
+  /** Dynamic-resolution scale from the frame governor (1 = full). */
+  private quality = 1;
   /** Lamp filament state per insert (keyed by position): incandescent bulbs light fast and glow down slowly. */
   private lamps = new Map<number, number>();
   private fx = new Fx();
@@ -63,7 +67,9 @@ export class Renderer {
     const vh = stage?.clientHeight || window.innerHeight;
     const s = Math.min(vw / W, vh / CANVAS_H);
     // 2x is visually indistinguishable from 3x for glowing lines but ~2.25x cheaper to fill
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const full = Math.min(window.devicePixelRatio || 1, 2);
+    // the governor may trade resolution for frame rate, but never below one device pixel per CSS pixel
+    const dpr = Math.max(Math.min(full, 1), full * this.quality);
     this.px = s * dpr;
     this.blurCap = 18 * dpr;
     this.canvas.style.width = `${W * s}px`;
@@ -78,6 +84,13 @@ export class Renderer {
       ov.style.height = `${CANVAS_H * s}px`;
       ov.style.fontSize = `${s * 4}px`;
     }
+  }
+
+  /** Set the dynamic-resolution scale (frame governor). Rebuilds the cached layers at the new size. */
+  setQuality(q: number): void {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.resize();
   }
 
   // ---------- helpers ----------
@@ -308,12 +321,14 @@ export class Renderer {
     c.setTransform(this.px, 0, 0, this.px, 0, 0);
     this.drawBackglass(t, pal);
 
-    // CRT overlay is screen-space (no shake)
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.save();
-    c.globalAlpha = 0.92 + 0.08 * Math.sin(this.time * 47);
-    c.drawImage(this.crt, 0, 0);
-    c.restore();
+    // CRT overlay is screen-space (no shake); the settings toggle turns it off for a clean modern look
+    if (this.crtOn) {
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.save();
+      c.globalAlpha = 0.92 + 0.08 * Math.sin(this.time * 47);
+      c.drawImage(this.crt, 0, 0);
+      c.restore();
+    }
   }
 
   private drawBackdrop(t: Table, dt: number, pal: Palette): void {
@@ -419,7 +434,7 @@ export class Renderer {
       for (const b of t.balls) {
         if (b.y > 158 && b.x < 80) continue;
         const sp = Math.min(1, Math.hypot(b.vx, b.vy) / 170);
-        this.bloom(b.x, b.y, 11, pal.primary, 0.2 + 0.2 * sp);
+        this.bloom(b.rx, b.ry, 11, pal.primary, 0.2 + 0.2 * sp);
       }
     }
   }
@@ -1051,8 +1066,8 @@ export class Renderer {
       c.stroke();
       c.restore();
     };
-    one(FLIPPER.leftPivot.x, FLIPPER.leftPivot.y, t.leftAngle, t.leftHeld, -1);
-    one(FLIPPER.rightPivot.x, FLIPPER.rightPivot.y, t.rightAngle, t.rightHeld, 1);
+    one(FLIPPER.leftPivot.x, FLIPPER.leftPivot.y, t.leftDraw, t.leftHeld, -1);
+    one(FLIPPER.rightPivot.x, FLIPPER.rightPivot.y, t.rightDraw, t.rightHeld, 1);
   }
 
   private drawPlunger(t: Table, pal: Palette): void {
@@ -1101,8 +1116,8 @@ export class Renderer {
     }
     c.restore();
 
-    const p = ball;
-    if (p.y > 158 && p.x < 80) return;
+    if (ball.y > 158 && ball.x < 80) return;
+    const p = { x: ball.rx, y: ball.ry }; // interpolated between the last two physics steps
     let br = 2.2;
     if (ball.held > 0) { // caught in the memory-bank scoop: the ball pulses with building energy
       const k = 1 - ball.held / ball.heldDur;
