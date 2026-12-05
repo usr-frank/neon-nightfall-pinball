@@ -27,12 +27,31 @@ function playfieldPath(c: CanvasRenderingContext2D): void {
   c.closePath();
 }
 
+/**
+ * The overhead "backbone" wireform: a chrome wire bridge bolted to the arch rail on both sides, hanging above the
+ * upper playfield. Purely visual (no collider): the ball rolls underneath it, and its shadow sitting well away from the
+ * wires is what sells the height. Quadratic curve p0 -> c -> p1 in plan view; height (in SHADOW multiples) rises from
+ * `h0` at the rail mounts to `h1` mid-span.
+ */
+const WIRE = { p0: { x: 0.6, y: 36 }, c: { x: 45, y: 22 }, p1: { x: 89.4, y: 36 }, h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4 };
+/** Point, unit normal and height of the wireform at t in [0, 1]. */
+function wireAt(t: number): { x: number; y: number; nx: number; ny: number; h: number } {
+  const { p0, c, p1 } = WIRE, u = 1 - t;
+  const dx = 2 * u * (c.x - p0.x) + 2 * t * (p1.x - c.x), dy = 2 * u * (c.y - p0.y) + 2 * t * (p1.y - c.y);
+  const l = Math.hypot(dx, dy) || 1;
+  return {
+    x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x, y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y,
+    nx: -dy / l, ny: dx / l, h: WIRE.h0 + (WIRE.h1 - WIRE.h0) * Math.sin(Math.PI * t),
+  };
+}
+const WIRE_STEPS = 64;
+
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
-  private statics = new Map<number, HTMLCanvasElement>(); // cached static layers: key zone * 2 + (0 surface | 1 art)
+  private statics = new Map<number, HTMLCanvasElement>(); // cached layers: key zone * 3 + (0 surface | 1 art | 2 overhead)
   private crt = document.createElement('canvas');
   private dmdCache = { text: '', cols: [] as number[] };
   private px = 1; // device px per world unit
@@ -51,6 +70,7 @@ export class Renderer {
     { x: 6.2, y: 8.6, v: 0, n: 0, t: 0, side: 0 },
     { x: 83.8, y: 8.6, v: 0, n: 0, t: 0, side: 1 },
   ];
+  private packets = 0; // data packets running along the wireform (phase 0..1)
   private frozen = false; // paused: dt == 0
   private dt = 0;
   /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
@@ -224,14 +244,18 @@ export class Renderer {
     c.fillRect(0, 0, w, h);
   }
 
-  /** Pre-rendered layers (rebuilt on resize / zone change): 0 = lacquered playfield surface, 1 = printed art, rails, shadows. */
-  private staticFor(zone: number, layer: 0 | 1): HTMLCanvasElement {
-    const key = zone * 2 + layer;
+  /**
+   * Pre-rendered layers (rebuilt on resize / zone change): 0 = lacquered playfield surface, 1 = printed art, rails,
+   * shadows, 2 = the overhead wireform (drawn above the ball).
+   */
+  private staticFor(zone: number, layer: 0 | 1 | 2): HTMLCanvasElement {
+    const key = zone * 3 + layer;
     let cv = this.statics.get(key);
     if (!cv) {
       cv = document.createElement('canvas');
       if (layer === 0) this.buildSurface(cv, ZONES[zone].palette, zone);
-      else this.buildStatic(cv, ZONES[zone].palette, zone);
+      else if (layer === 1) this.buildStatic(cv, ZONES[zone].palette, zone);
+      else this.buildOverhead(cv, ZONES[zone].palette);
       this.statics.set(key, cv);
     }
     return cv;
@@ -341,6 +365,136 @@ export class Renderer {
     c.closePath();
     c.fill();
     c.restore();
+    this.wireShadow(c);
+  }
+
+  /** The wireform's shadow: the higher the wire, the further (and softer) its shadow falls from it. */
+  private wireShadow(c: CanvasRenderingContext2D): void {
+    c.save();
+    playfieldPath(c);
+    c.clip();
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(0,0,0,0.5)';
+    c.shadowColor = 'rgba(0,0,0,0.8)';
+    c.shadowBlur = 1.2 * this.px;
+    c.lineWidth = 0.42;
+    for (const off of WIRE.rails) {
+      c.beginPath();
+      for (let i = 0; i <= WIRE_STEPS; i++) {
+        const p = wireAt(i / WIRE_STEPS);
+        const x = p.x + p.nx * off + SHADOW.x * p.h, y = p.y + p.ny * off + SHADOW.y * p.h;
+        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+      }
+      c.stroke();
+    }
+    c.lineWidth = 0.3;
+    c.beginPath();
+    for (const p of this.wireTies()) {
+      const sx = SHADOW.x * p.h, sy = SHADOW.y * p.h;
+      c.moveTo(p.x - p.nx * 1.35 + sx, p.y - p.ny * 1.35 + sy);
+      c.lineTo(p.x + p.nx * 1.35 + sx, p.y + p.ny * 1.35 + sy);
+    }
+    c.stroke();
+    c.restore();
+  }
+
+  /** Evenly spaced (by arc length) cross-tie positions along the wireform. */
+  private wireTies(): ReturnType<typeof wireAt>[] {
+    const pts: ReturnType<typeof wireAt>[] = [];
+    let prev = wireAt(0), acc = WIRE.tie * 0.5;
+    for (let i = 1; i <= 400; i++) {
+      const p = wireAt(i / 400);
+      acc += Math.hypot(p.x - prev.x, p.y - prev.y);
+      if (acc >= WIRE.tie && i < 396) { pts.push(p); acc = 0; }
+      prev = p;
+    }
+    return pts;
+  }
+
+  /** The wireform itself, baked once: chrome wires and cross-ties, a lit fibre in the centre wire, rail mounts. */
+  private buildOverhead(cv: HTMLCanvasElement, pal: Palette): void {
+    const c = cv.getContext('2d')!;
+    cv.width = Math.round(W * this.px);
+    cv.height = Math.round(H * this.px);
+    c.setTransform(this.px, 0, 0, this.px, 0, 0);
+    c.clearRect(0, 0, W, H);
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    const rail = (off: number, dx = 0, dy = 0) => {
+      c.beginPath();
+      for (let i = 0; i <= WIRE_STEPS; i++) {
+        const p = wireAt(i / WIRE_STEPS);
+        const x = p.x + p.nx * off + dx, y = p.y + p.ny * off + dy;
+        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+      }
+    };
+    const ties = this.wireTies();
+    const tie = (p: ReturnType<typeof wireAt>, half: number, dx = 0, dy = 0) => {
+      c.moveTo(p.x - p.nx * half + dx, p.y - p.ny * half + dy);
+      c.lineTo(p.x + p.nx * half + dx, p.y + p.ny * half + dy);
+    };
+    // cross-ties (under the long wires): dark edge, chrome body, a lit top edge
+    for (const [col, w, dx, dy] of [['#04050b', 0.5, 0, 0], ['#7a85a8', 0.28, 0, 0], ['rgba(255,255,255,0.55)', 0.09, -0.06, -0.08]] as const) {
+      c.beginPath();
+      for (const p of ties) tie(p, 1.35, dx, dy);
+      c.strokeStyle = col;
+      c.lineWidth = w;
+      c.stroke();
+    }
+    // the centre wire sits lowest in the channel: darker, and it carries a lit fibre (the "backbone")
+    rail(0);
+    c.strokeStyle = '#04050b';
+    c.lineWidth = 0.5;
+    c.stroke();
+    rail(0);
+    c.strokeStyle = '#4b5577';
+    c.lineWidth = 0.3;
+    c.stroke();
+    rail(0);
+    this.neon(c, pal.primary, 0.12, 1.6);
+    // the two side wires: bright polished chrome
+    for (const off of [WIRE.rails[0], WIRE.rails[2]]) {
+      rail(off);
+      c.strokeStyle = '#04050b';
+      c.lineWidth = 0.56;
+      c.stroke();
+      rail(off);
+      c.strokeStyle = '#9aa6c8';
+      c.lineWidth = 0.36;
+      c.stroke();
+      rail(off, -0.07, -0.1);
+      c.strokeStyle = 'rgba(255,255,255,0.8)';
+      c.lineWidth = 0.1;
+      c.stroke();
+    }
+    // mounts: chrome brackets clamped onto the arch rail, two screws each
+    for (const t of [0, 1]) {
+      const p = wireAt(t);
+      const a = Math.atan2(p.ny, p.nx);
+      c.save();
+      c.translate(p.x, p.y);
+      c.rotate(a);
+      const g = c.createLinearGradient(-1.8, -1, 1.8, 1);
+      g.addColorStop(0, '#e8eeff');
+      g.addColorStop(0.5, '#5a6488');
+      g.addColorStop(1, '#c9d2ee');
+      c.fillStyle = '#04050b';
+      c.fillRect(-2, -1.25, 4, 2.5);
+      c.fillStyle = g;
+      c.fillRect(-1.8, -1.05, 3.6, 2.1);
+      for (const sx of [-1.15, 1.15]) {
+        c.fillStyle = '#1a1f33';
+        c.beginPath();
+        c.arc(sx, 0, 0.42, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#dfe6ff';
+        c.beginPath();
+        c.arc(sx - 0.1, -0.1, 0.2, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
   }
 
   /** Raised guide rails: soft cast shadow, dark gunmetal body, lit top bevel, a neon light strip set into the rail. */
@@ -502,6 +656,7 @@ export class Renderer {
     this.drawFlippers(t, pal);
     this.drawSave(t);
     this.drawBall(t, pal);
+    this.drawWireform(t, pal);
     this.drawFlashers(pal);
     this.fx.draw(c);
     this.drawPopups(t, pal);
@@ -582,6 +737,33 @@ export class Renderer {
       c.moveTo(0, y);
       c.lineTo(W, y);
       c.stroke();
+    }
+    c.restore();
+  }
+
+  /**
+   * The overhead wireform above the ball: the baked chrome layer, data packets running along its fibre (faster while
+   * the combo builds), and the flashers glinting off the chrome.
+   */
+  private drawWireform(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    const layer = this.staticFor(t.zone, 2);
+    c.drawImage(layer, 0, 0, W, H);
+    const glint = Math.max(this.flashers[0].v, this.flashers[1].v);
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    if (glint > 0.05) {
+      c.globalAlpha = 0.6 * glint;
+      c.drawImage(layer, 0, 0, W, H);
+    }
+    this.packets = (this.packets + this.dt * (0.09 + Math.min(t.combo, 8) * 0.03)) % 1;
+    c.fillStyle = pal.primary;
+    for (let i = 0; i < 4; i++) {
+      const p = wireAt((this.packets + i / 4) % 1);
+      c.globalAlpha = 0.35;
+      c.fillRect(p.x - 0.8, p.y - 0.8, 1.6, 1.6);
+      c.globalAlpha = 0.9;
+      c.fillRect(p.x - 0.3, p.y - 0.3, 0.6, 0.6);
     }
     c.restore();
   }
@@ -987,7 +1169,61 @@ export class Renderer {
       c.stroke();
       c.restore();
 
-      // chrome corner posts
+      // raised printed plastic cap screwed onto the posts: it stands higher than the rubber, so its shadow falls
+      // further, and the kicker lights it from underneath
+      const k = 0.13;
+      const cp = [p0, p1, p2].map((p) => ({ x: p.x + (cx - p.x) * k, y: p.y + (cy - p.y) * k }));
+      const cap = (dx = 0, dy = 0) => {
+        c.beginPath();
+        cp.forEach((p, i) => (i ? c.lineTo(p.x + dx, p.y + dy) : c.moveTo(p.x + dx, p.y + dy)));
+        c.closePath();
+      };
+      c.save();
+      c.lineJoin = 'round';
+      cap(SHADOW.x * 1.5, SHADOW.y * 1.5);
+      c.fillStyle = 'rgba(0,0,0,0.4)';
+      c.fill();
+      cap();
+      c.fillStyle = 'rgba(14,10,30,0.82)';
+      c.fill();
+      c.fillStyle = pal.secondary;
+      c.globalAlpha = 0.16 + f * 0.55;
+      c.fill();
+      // printed art: racing stripes running parallel to the rubber face
+      c.save();
+      cap();
+      c.clip();
+      c.lineWidth = 0.38;
+      [0.3, 0.42, 0.54].forEach((u, i) => {
+        c.strokeStyle = i === 1 ? pal.accent : pal.primary;
+        c.globalAlpha = (i === 1 ? 0.7 : 0.45) + f * 0.3;
+        c.beginPath();
+        c.moveTo(s.a.x + (cx - s.a.x) * u * 2 - (s.b.x - s.a.x) * 0.3, s.a.y + (cy - s.a.y) * u * 2 - (s.b.y - s.a.y) * 0.3);
+        c.lineTo(s.b.x + (cx - s.b.x) * u * 2 + (s.b.x - s.a.x) * 0.3, s.b.y + (cy - s.b.y) * u * 2 + (s.b.y - s.a.y) * 0.3);
+        c.stroke();
+      });
+      c.restore();
+      // moulded edge: dark lip below, lit bevel above
+      c.globalAlpha = 1;
+      cap(0.08, 0.12);
+      c.strokeStyle = 'rgba(0,0,0,0.7)';
+      c.lineWidth = 0.4;
+      c.stroke();
+      cap(-0.06, -0.09);
+      c.strokeStyle = f > 0.1 ? '#ffffff' : 'rgba(215,225,255,0.75)';
+      c.lineWidth = 0.22;
+      c.stroke();
+      // glossy plastic: the overhead light reflected across the top of the cap
+      cap();
+      const gl = c.createLinearGradient(cp[0].x, cp[0].y - 4, cx, cy + 4);
+      gl.addColorStop(0, 'rgba(255,255,255,0.16)');
+      gl.addColorStop(0.5, 'rgba(255,255,255,0.03)');
+      gl.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = gl;
+      c.fill();
+      c.restore();
+
+      // chrome corner posts (their nuts hold the cap down)
       for (const p of [p0, p1, p2]) this.post(p.x, p.y, 0.95);
     }
   }
