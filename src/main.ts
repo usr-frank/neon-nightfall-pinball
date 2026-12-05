@@ -5,6 +5,7 @@ import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
 import { createRenderer, preferredRenderer } from './render/factory';
+import { PerfGuard } from './render/perfGuard';
 import { SnapshotBuilder } from './render/snapshot';
 import type { PinballRenderer } from './render/types';
 import { visualConfig } from './render/visualConfig';
@@ -56,6 +57,7 @@ async function boot(): Promise<void> {
   const optSound = document.getElementById('opt-sound') as HTMLInputElement;
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
+  const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
 
   const audio = new AudioSynth();
   const input = new Input(canvas, () => audio.unlock());
@@ -75,7 +77,9 @@ async function boot(): Promise<void> {
   const table = new Table(RAPIER, sfx);
   // Rendering goes through the PinballRenderer contract: the game builds a read-only RenderSnapshot every frame
   // and the backend (Canvas 2D today) draws it. The simulation never sees the renderer.
-  visualConfig.lowPowerMode = new URLSearchParams(location.search).has('lowpower');
+  const params = new URLSearchParams(location.search);
+  visualConfig.lowPowerMode = params.has('lowpower') || store.get('nnp-lowpower') === '1';
+  visualConfig.pixi.showFps = params.has('fps');
   visualConfig.crt.enabled = store.get('nnp-crt') !== '0';
   const stage = canvas.parentElement as HTMLElement;
   // PixiJS (WebGL) by default; Canvas 2D when WebGL fails or `?renderer=canvas` asks for it
@@ -96,6 +100,17 @@ async function boot(): Promise<void> {
   window.visualViewport?.addEventListener('resize', fit);
   window.addEventListener('orientationchange', () => setTimeout(fit, 100));
   const governor = new FrameGovernor();
+  // performance guard: a frame interval over 22 ms for 2 s of play switches low-power mode on (once per session;
+  // never after the player picked the setting by hand). Not saved, so a one-off slow moment doesn't stick.
+  const perfGuard = new PerfGuard(visualConfig.pixi.perfGuard.frameMs, visualConfig.pixi.perfGuard.holdS);
+  optLow.checked = visualConfig.lowPowerMode;
+  if (visualConfig.lowPowerMode) perfGuard.enabled = false;
+  optLow.addEventListener('change', () => {
+    visualConfig.lowPowerMode = optLow.checked;
+    perfGuard.enabled = false;
+    store.set('nnp-lowpower', optLow.checked ? '1' : '0');
+    renderer.setQuality(governor.scale, governor.lite);
+  });
   optCrt.checked = visualConfig.crt.enabled;
   optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
   if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots }); // debug hooks (dev server only)
@@ -352,7 +367,8 @@ async function boot(): Promise<void> {
 
   let last = performance.now();
   const frame = (now: number): void => {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const frameMs = now - last;
+    const dt = Math.min(0.05, frameMs / 1000);
     last = now;
     const t0 = performance.now();
     if (!paused) table.update(dt, input);
@@ -385,6 +401,13 @@ async function boot(): Promise<void> {
         renderer.setQuality(governor.scale, governor.lite);
       }
     } else governor.reset();
+    const playing = !paused && !document.hidden && (table.phase === 'play' || table.phase === 'serve');
+    if (perfGuard.sample(frameMs, playing)) {
+      visualConfig.lowPowerMode = true;
+      optLow.checked = true;
+      renderer.setQuality(governor.scale, governor.lite);
+      console.info(`[perf] frame interval ~${perfGuard.ema.toFixed(1)} ms: low-power mode on`);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

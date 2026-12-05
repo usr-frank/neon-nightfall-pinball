@@ -10,7 +10,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
 - **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
 - **Ball save:** drain within 6 seconds of launching and you get the ball back (once per ball; the SAVE light blinks while it's active).
-- **Settings:** Sound, Vibration (Android) and CRT (scanlines, phosphor flicker and vignette; on by default, turn it off for a clean look) toggles on the start / pause screen. They are remembered between visits.
+- **Settings:** Sound, Vibration (Android), CRT (scanlines, phosphor flicker and vignette; on by default, turn it off for a clean look) and Low power toggles on the start / pause screen. They are remembered between visits. Low power drops the CRT filter and softens the bloom; it also switches itself on for the session if the game runs slower than about 45 fps for 2 seconds of play (unless you have set it yourself).
 - 3 balls per game. Bumpers (the "56K modem boosters") score 100 and slingshots 10, times a multiplier (+1 every 5 bumper hits, max x8) and combos: chain hits fast and the pitch climbs; at 8 you get **DIAL-UP OVERCLOCK** (2x score for 8 s).
 
 ### Net-Warp
@@ -89,15 +89,22 @@ npm run preview
 The game and the picture are separated by a small contract in `src/render/`. The game draws with **PixiJS v8 (WebGL)** and falls back to the original Canvas 2D renderer:
 - `types.ts`: `RenderSnapshot`, a read-only description of one frame (balls, flippers, bumpers, slings, targets, lamps, score and feedback, DMD, warp), `TableStaticLayout` (walls and parts, built once) and the `PinballRenderer` interface (`init`, `render(snapshot, dt)`, `resize(w, h)`, `setQuality`, `destroy`).
 - `snapshot.ts`: `SnapshotBuilder` turns the live table into a snapshot each frame. It never touches physics; hit times (`lastHitMs`) come from the parts' flash levels.
-- `visualConfig.ts`: palette, glow, CRT, trail length, wireform shape, the Pixi bloom / CRT filter settings and pool sizes, and `lowPowerMode`, all in one place.
+- `visualConfig.ts`: palette, glow, CRT, trail, wireform shape, and the Pixi settings (bloom / CRT filters, pool sizes, impacts, light pools, light show, ducking, performance guard) plus `lowPowerMode`, all in one place.
+- `perfGuard.ts`: the auto-downgrade. A smoothed frame interval above 22 ms for 2 s of play turns Low power on once per session.
 - `PixiPinballRenderer.ts`: the WebGL renderer. It reads only the snapshot and draws six layers: the baked playfield with shadows; the under-glass LED inserts; the rails, slings, flippers, bumpers and a see-through upper ramp; the neon (tubes, bumper rings, flashes, shockwaves, sparks, bloomed with `AdvancedBloomFilter`); the balls with a tapered neon trail; and the glass sheen, vignette, popups and the backglass DMD/score. A `CRTFilter` covers the whole cabinet. Shake and the lock zoom move the table, but never the backglass. Sparks, shockwaves, trail segments and popups come from pools created at start-up.
+  - **Impacts:** a bumper or sling kick fires a shockwave ring and 8–14 sparks (more the faster the ball), flashes that cap white-hot for about 0.1 s and gives the table a small damped recoil in the direction of the hit (skipped under *reduce motion*).
+  - **Trail:** a ribbon about 22 units long, violet to magenta. Above 70% of top speed it stretches to about 40 units, gets wider and brighter, and turns electric cyan, then white.
+  - **Light pools:** faint additive light on the playfield under the ball, the bumpers and every lit insert.
+  - **Light show:** a multiplier step, multiball, ROOT ACCESS, a jackpot or a replay sends an LED wave across the inserts and briefly pulses the bloom. The menu and game-over screens run the waves as an attract mode.
+  - **Ball contrast:** a dark rim, rim light and specular glint keep the ball the highest-contrast object, and the neon dims slightly in busy moments (multiball, overclock). Measured in a full multiball + overclock + jackpot frame: the ball's contrast against its surroundings is about 5:1, against at most about 3.3:1 for the bumpers.
 - `canvas2d.ts`: the original Canvas 2D renderer behind the same interface, unchanged.
 - `factory.ts`: picks the backend. If WebGL is missing or Pixi fails to start, the game runs on Canvas 2D (a fresh `#game` canvas replaces the one WebGL claimed). Pixi is a separate chunk, so the Canvas path never downloads it.
 - `textures.ts`: paints the Pixi textures once at startup on offscreen canvases, with no image files: the playfield surface, chrome ball, glow, spark, bumper caps, trail ribbon, shockwave ring and vignette. This takes about 65 ms on a CPU slowed 6x to stand in for a low-end phone (budget 150 ms). `destroyTextures()` frees them.
 
 URL switches:
 - `?renderer=canvas` or `?renderer=pixi` forces a backend and remembers the choice (`nnp-renderer` in localStorage). `?renderer=auto` forgets it.
-- `?lowpower` starts at a reduced resolution without the surround rain. On Pixi it also turns off the bloom and CRT filters.
+- `?lowpower` turns the Low power setting on: a reduced resolution, no surround rain and, on Pixi, no CRT filter and a cheaper bloom (quality 2).
+- `?fps` shows a small FPS / quality / LOW PWR readout under the backglass (Pixi).
 
 The CRT setting toggles the CRT filter on Pixi and the scanline overlay on Canvas.
 

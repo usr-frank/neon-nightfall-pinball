@@ -19,7 +19,7 @@
  */
 import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from 'pixi.js';
 import { AdvancedBloomFilter, CRTFilter } from 'pixi-filters';
-import { COMBO, ROOT, type Palette } from '../constants';
+import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
 import { MARQUEE_SPEED } from '../sysop';
 import { Ambient, type AmbientState } from '../ambient';
@@ -77,11 +77,20 @@ function sprite(tex: Texture, parent: Container, opts: { add?: boolean; anchor?:
   return s;
 }
 
+/** Shared result object of waveAt() (no per-lamp allocation). */
+const WAVE_OUT = { lv: 0, color: 0xffffff };
+/** Attract-mode wave origins: bottom centre, top left, top right, centre. */
+const ATTRACT_FROM = [{ x: 40, y: 160 }, { x: 0, y: 0 }, { x: 90, y: 0 }, { x: 40, y: 80 }];
+
 interface Spark { s: Sprite; vx: number; vy: number; life: number; max: number; len: number }
 interface Ring { s: Sprite; life: number; max: number; r0: number; r1: number; a: number }
+/** Light-show wave: an LED ring chasing out from (x, y). */
+interface Wave { x: number; y: number; t: number; color: number; on: boolean }
+/** Renderer-side ball trail (one sample per drawn frame), a ring buffer per ball slot. */
+interface TrailHist { id: number; n: number; head: number; xs: Float32Array; ys: Float32Array; sp: Float32Array; fast: number }
 interface LampView {
   group: LampSnapshot['group'];
-  parts: { off: Graphics; on: Graphics; glow: Sprite; lv: number }[];
+  parts: { off: Graphics; on: Graphics; glow: Sprite; pool: Sprite; x: number; y: number; lv: number }[];
   label: Text | null;
   labelText: string;
 }
@@ -119,7 +128,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
-  private bumpers: { shadow: Sprite; capOff: Sprite; capOn: Sprite; glow: Sprite; ring: Graphics; label: Text }[] = [];
+  private bumpers: { shadow: Sprite; capOff: Sprite; capOn: Sprite; glow: Sprite; ring: Graphics; label: Text; hot: Sprite; pool: Sprite }[] = [];
   private slings: { face: Graphics; band: Graphics; flash: Graphics; glow: Sprite; stripes: Graphics }[] = [];
   private flippers: { shadow: Graphics; body: Graphics; ring: Graphics; glow: Sprite }[] = [];
   private core!: { body: Graphics; cracks: Graphics[]; leds: Graphics[]; outline: Graphics; glow: Sprite };
@@ -136,7 +145,21 @@ export class PixiPinballRenderer implements PinballRenderer {
   private sparks: Spark[] = [];
   private rings: Ring[] = [];
   private trails: Sprite[][] = [];
-  private balls: { shadow: Sprite; ball: Sprite; glow: Sprite }[] = [];
+  private balls: { shadow: Sprite; ball: Sprite; glow: Sprite; halo: Sprite; pool: Sprite; rim: Graphics; spec: Sprite }[] = [];
+  private hist: TrailHist[] = [];
+  private poolLayer = new Container(); // additive light pools on the playfield (bg layer, under the inserts)
+  private capHot: number[] = []; // white-hot cap flash per bumper slot (1 -> 0)
+  private slingHot: number[] = [];
+  private micro = { x: 0, y: 0, vx: 0, vy: 0 }; // damped directional micro-shake (renderer only)
+  private reducedMotion = false;
+  private waves: Wave[] = [];
+  private attractT = 0;
+  private attractN = 0;
+  private bloomPulse = 0;
+  private lastMult = -1;
+  private lastMode = '';
+  private multPos: { x: number; y: number }[] = [];
+  private fps = { text: null as Text | null, acc: 0, n: 0, t: 0, last: 0, val: '' };
   private lamps = new Map<string, LampView>();
   private multRing: Graphics[] = [];
   private root!: { keysLabel: Text; root: Container; label: Text; bar: Graphics; time: Text; timeVal: string; glow: Sprite };
@@ -208,6 +231,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       vignetting: cf.vignetting, vignettingAlpha: cf.vignettingAlpha,
     });
     this.applyFilters();
+    this.reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    for (let i = 0; i < 4; i++) this.waves.push({ x: 0, y: 0, t: 0, color: 0xffffff, on: false });
     this.ambient = new Ambient(this.surround, this.gameCanvas);
     this.setupDmd();
     if (visualConfig.lowPowerMode) this.setQuality(0.8, true);
@@ -230,6 +255,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (this.crt) this.crt.time += dt * visualConfig.pixi.crtFilter.timeSpeed * 60;
 
     this.camera(s);
+    this.lightShow(s, pal);
     this.events(s, pal);
     this.updateBg(s);
     this.updateInserts(s, pal);
@@ -238,6 +264,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateBalls(s);
     this.updateOverlay(s, pal);
     this.updateHud(s, pal);
+    this.updateFps();
     this.app.render();
 
     const a = this.ambientState;
@@ -295,9 +322,18 @@ export class PixiPinballRenderer implements PinballRenderer {
   // =============================================================================================================
 
   private applyFilters(): void {
-    const low = visualConfig.lowPowerMode;
-    const wantBloom = !low && visualConfig.pixi.bloom.enabled && !!this.bloom;
+    const low = visualConfig.lowPowerMode, pc = visualConfig.pixi;
+    const wantBloom = pc.bloom.enabled && !!this.bloom;
     const wantCrt = !low && visualConfig.crt.enabled && !!this.crt;
+    if (this.bloom) {
+      const q = low ? pc.lowPower.bloomQuality : pc.bloom.quality;
+      if (this.bloom.quality !== q) this.bloom.quality = q;
+      // light-show pulse: bloomScale jumps and eases back
+      this.bloomPulse *= Math.exp(-this.dt * pc.lightShow.bloomDecay);
+      if (this.bloomPulse < 0.002) this.bloomPulse = 0;
+      this.bloom.bloomScale = pc.bloom.bloomScale * (1 + pc.lightShow.bloomPulse * this.bloomPulse);
+      this.bloom.brightness = pc.bloom.brightness * (1 + 0.15 * this.bloomPulse);
+    }
     const em = this.layers.emissive;
     if (wantBloom !== (em.filters != null && (em.filters as readonly unknown[]).length > 0)) em.filters = wantBloom ? [this.bloom!] : null;
     const st = this.app.stage;
@@ -332,6 +368,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     // plunger lane floor, slightly recessed
     ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
     bg.addChild(ao);
+    bg.addChild(this.poolLayer); // light pools sit on the lacquer, under the bumper shadows and the GI dip
     for (let i = 0; i < 4; i++) {
       const sh = sprite(T.glowSprite, bg);
       sh.tint = 0x000000;
@@ -364,6 +401,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     for (let i = 0; i < N; i++) {
       const a0 = (i / N) * Math.PI * 2 - Math.PI / 2 + 0.07, a1 = ((i + 1) / N) * Math.PI * 2 - Math.PI / 2 - 0.07;
       const g = new Graphics().arc(mx, my, R, a0, a1).stroke({ width: 1.1, color: 0xffffff, cap: 'butt' });
+      const am = (a0 + a1) / 2;
+      this.multPos.push({ x: mx + Math.cos(am) * R, y: my + Math.sin(am) * R });
       insert.addChild(g);
       this.multRing.push(g);
     }
@@ -414,6 +453,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       glow.position.set((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2);
       glow.setSize(16, 16);
       this.slings.push({ face: body, band, flash, glow, stripes });
+      this.slingHot.push(0);
     }
 
     // bumpers (pooled x4; positioned per frame because zones swap sets)
@@ -426,6 +466,9 @@ export class PixiPinballRenderer implements PinballRenderer {
       b.glow = sprite(T.glowSprite, emissive, { add: true });
       b.ring = new Graphics().circle(0, 0, 4.6).stroke({ width: 0.55, color: 0xffffff });
       emissive.addChild(b.ring);
+      b.hot = sprite(T.glowSprite, emissive, { add: true, visible: false }); // white-hot cap flash on a kick
+      b.pool = sprite(T.glowSprite, this.poolLayer, { add: true, visible: false });
+      this.capHot.push(0);
     }
 
     // core tower: gunmetal hull, crack stages, LED column
@@ -641,18 +684,30 @@ export class PixiPinballRenderer implements PinballRenderer {
     // pools: shockwaves + sparks (emissive), trails + balls (ball layer)
     for (let i = 0; i < P.shockwaves; i++) this.rings.push({ s: sprite(T.shockRing, emissive, { add: true, visible: false }), life: 0, max: 1, r0: 0, r1: 0, a: 0 });
     for (let i = 0; i < P.sparks; i++) this.sparks.push({ s: sprite(T.sparkParticle, emissive, { add: true, visible: false }), vx: 0, vy: 0, life: 0, max: 1, len: 1 });
-    const trailLen = visualConfig.trail.length;
+    const TR = visualConfig.pixi.trail;
     for (let b = 0; b < P.trailBalls; b++) {
       const segs: Sprite[] = [];
-      for (let i = 0; i < trailLen - 1; i++) segs.push(sprite(T.ribbon, ball, { add: true, visible: false }));
+      for (let i = 0; i < TR.max - 1; i++) segs.push(sprite(T.ribbon, ball, { add: true, visible: false }));
       this.trails.push(segs);
+      this.hist.push({ id: -1, n: 0, head: 0, xs: new Float32Array(TR.max), ys: new Float32Array(TR.max), sp: new Float32Array(TR.max), fast: 0 });
     }
     for (let b = 0; b < P.trailBalls; b++) {
+      const pool = sprite(T.glowSprite, this.poolLayer, { add: true, visible: false });
       const shadow = sprite(T.glowSprite, ball, { visible: false });
       shadow.tint = 0x000000;
+      // dark rim right around the ball: keeps it the highest-contrast object over bloom, sparks and flashes
+      const halo = sprite(T.glowSprite, ball, { visible: false });
+      halo.tint = 0x000000;
       const glow = sprite(T.glowSprite, ball, { add: true, visible: false });
       const bs = sprite(T.chromeBall, ball, { visible: false });
-      this.balls.push({ shadow, ball: bs, glow });
+      // rim light: a crisp cool edge, brightest toward the key light (top left), drawn at radius 1 and scaled
+      const rim = new Graphics()
+        .circle(0, 0, 0.97).stroke({ width: 0.07, color: 0xdff4ff, alpha: 0.45 })
+        .arc(0, 0, 0.93, Math.PI * 0.95, Math.PI * 1.65).stroke({ width: 0.1, color: 0xffffff, alpha: 0.95, cap: 'round' });
+      rim.visible = false;
+      ball.addChild(rim);
+      const spec = sprite(T.glowSprite, ball, { add: true, visible: false }); // specular glint toward the key light
+      this.balls.push({ shadow, ball: bs, glow, halo, pool, rim, spec });
     }
 
     this.buildOverlay(L);
@@ -779,6 +834,12 @@ export class PixiPinballRenderer implements PinballRenderer {
     const pb = L.pauseButton;
     h.addChild(bevel(new Graphics(), pb.x, pb.y, pb.w, pb.h, 0xc0c0c0, true));
     const pt = text('[||]', 3, '#101018'); pt.position.set(pb.x + pb.w / 2, pb.y + pb.h / 2 + 0.1); h.addChild(pt);
+    if (visualConfig.pixi.showFps) {
+      const t = text('', 1.2, '#9fb0d8', 1);
+      t.position.set(88.6, 26.1);
+      h.addChild(t);
+      this.fps.text = t;
+    }
     // DMD: bezel + a small canvas texture redrawn only when its content changes
     h.addChild(bevel(new Graphics(), DMD_BOX.x, DMD_BOX.y, DMD_BOX.w, DMD_BOX.h, 0x07090f, false));
     const dmd = new Sprite(this.dmdTex);
@@ -825,24 +886,109 @@ export class PixiPinballRenderer implements PinballRenderer {
     const zs = 1 + Math.min(1.2, f.zoom.amount) * 0.06;
     const world = this.layers.world;
     world.scale.set(zs);
-    world.position.set(sx + (1 - zs) * this.zf.x, s.layout.header + sy + (1 - zs) * this.zf.y);
+    this.stepMicro();
+    world.position.set(sx + this.micro.x + (1 - zs) * this.zf.x, s.layout.header + sy + this.micro.y + (1 - zs) * this.zf.y);
     // the backglass is not part of the table: undo the camera for the hud so it never shakes or zooms
     this.hud.scale.set(1 / zs);
     this.hud.position.set(-world.position.x / zs, -world.position.y / zs);
   }
 
+  /** Damped spring for the impact micro-shake (substepped so long frames stay stable). */
+  private stepMicro(): void {
+    const S = visualConfig.pixi.impact.shake, m = this.micro;
+    const w = S.freq, c = 2 * S.zeta * w;
+    let left = this.dt;
+    while (left > 1e-6) {
+      const h = Math.min(left, 1 / 240);
+      m.vx += (-w * w * m.x - c * m.vx) * h;
+      m.vy += (-w * w * m.y - c * m.vy) * h;
+      m.x += m.vx * h;
+      m.y += m.vy * h;
+      left -= h;
+    }
+    const d = Math.hypot(m.x, m.y);
+    if (d > S.max) { m.x *= S.max / d; m.y *= S.max / d; }
+    if (d < 1e-4 && Math.hypot(m.vx, m.vy) < 1e-3) m.x = m.y = m.vx = m.vy = 0;
+  }
+
+  /** The table recoils along the ball's travel into the part (opposite the outward normal). */
+  private kickMicro(nx: number, ny: number, amp: number): void {
+    if (this.reducedMotion) return;
+    const w = visualConfig.pixi.impact.shake.freq;
+    this.micro.vx -= nx * amp * w;
+    this.micro.vy -= ny * amp * w;
+  }
+
+  /** Start an LED wave across the inserts (and pulse the bloom). */
+  private wave(x: number, y: number, color: number, pulse: number): void {
+    const w = this.waves.find((q) => !q.on) ?? this.waves.reduce((a, b) => (a.t > b.t ? a : b));
+    w.x = x; w.y = y; w.t = 0; w.color = color; w.on = true;
+    this.bloomPulse = Math.min(1, Math.max(this.bloomPulse, pulse));
+  }
+
+  /** Brightness the light-show waves add at (x, y), and their colour. */
+  private waveAt(x: number, y: number): { lv: number; color: number } {
+    const L = visualConfig.pixi.lightShow;
+    let lv = 0, color = 0xffffff;
+    for (const w of this.waves) {
+      if (!w.on) continue;
+      const r = w.t * L.speed, d = Math.hypot(x - w.x, y - w.y);
+      const k = Math.exp(-(((d - r) / L.width) ** 2)) * (1 - w.t / L.life);
+      if (k > lv) { lv = k; color = w.color; }
+    }
+    WAVE_OUT.lv = lv; WAVE_OUT.color = color;
+    return WAVE_OUT;
+  }
+
+  /** Triggers for the light show: multiplier steps, multiball / ROOT start, jackpots; attract waves in menus. */
+  private lightShow(s: RenderSnapshot, pal: Palette): void {
+    const L = visualConfig.pixi.lightShow, f = s.feedback;
+    for (const w of this.waves) if (w.on && (w.t += this.dt) >= L.life) w.on = false;
+    const live = s.phase === 'play' || s.phase === 'serve';
+    if (this.lastMult >= 0 && live && f.multiplier > this.lastMult) this.wave(40, 96, hex(pal.primary), 0.55);
+    this.lastMult = f.multiplier;
+    if (this.lastMode && f.mode !== this.lastMode) {
+      if (f.mode === 'mb') this.wave(s.layout.lock.x, s.layout.lock.y, hex(pal.accent), 1);
+      if (f.mode === 'root') this.wave(40, 19, hex(visualConfig.palette.shot.root), 1);
+    }
+    this.lastMode = f.mode;
+    for (const e of f.recentHitEvents) {
+      if (e.kind === 'jackpot' || e.kind === 'knock') this.wave(e.x, e.y, hex(e.kind === 'knock' ? '#ffffff' : visualConfig.palette.gold), 1);
+    }
+    // attract mode: waves from alternating corners in the zone colours
+    if (s.phase === 'menu' || s.phase === 'over') {
+      this.attractT -= this.dt;
+      if (this.attractT <= 0) {
+        this.attractT = L.attractEvery;
+        const o = ATTRACT_FROM[this.attractN % ATTRACT_FROM.length];
+        const cols = [pal.primary, pal.secondary, pal.accent];
+        this.wave(o.x, o.y, hex(cols[this.attractN % 3]), 0.3);
+        this.attractN++;
+      }
+    } else this.attractT = 0.4;
+  }
+
   /** Hit events -> sparks, shockwaves, flasher strobes, police lights. */
   private events(s: RenderSnapshot, pal: Palette): void {
     const B = visualConfig.bloom;
+    const IM = visualConfig.pixi.impact;
     for (const e of s.feedback.recentHitEvents) {
-      const n = SPARKS_PER[e.kind] ?? 0;
-      const base = Math.atan2(e.ny, e.nx);
-      const spread = e.kind === 'bumper' || e.kind === 'sling' ? 1.1 : Math.PI;
+      const impact = e.kind === 'bumper' || e.kind === 'sling';
+      // how hard the ball hit: speed of the nearest ball (0..1 of the speed cap)
+      let hard = 0.5;
+      if (impact) {
+        let best = Infinity;
+        for (const b of s.balls) { const d = Math.hypot(b.x - e.x, b.y - e.y); if (d < best) { best = d; hard = Math.min(1, b.speed / (PHYS.maxSpeed * 0.7)); } }
+        this.impact(s, e, hard);
+      }
+      const n = impact ? Math.round(IM.sparksMin + (IM.sparksMax - IM.sparksMin) * hard) : SPARKS_PER[e.kind] ?? 0;
+      const base = Math.atan2(e.ny, e.nx); // outward: sparks fly away from the surface, against the impact
+      const spread = impact ? IM.sparkSpread : Math.PI;
       for (let i = 0; i < n; i++) {
         const sp = this.sparks.find((p) => p.life <= 0);
         if (!sp) break;
         const a = base + (Math.random() - 0.5) * spread * 2;
-        const v = 30 + Math.random() * 70 * (0.6 + e.intensity);
+        const v = impact ? 45 + Math.random() * 75 * (0.5 + hard) : 30 + Math.random() * 70 * (0.6 + e.intensity);
         sp.vx = Math.cos(a) * v; sp.vy = Math.sin(a) * v;
         sp.max = sp.life = 0.25 + Math.random() * 0.3;
         sp.len = 1.4 + Math.random() * 1.4;
@@ -888,6 +1034,9 @@ export class PixiPinballRenderer implements PinballRenderer {
       p.s.setSize(p.len * (0.5 + k), 0.5 * (0.4 + 0.6 * k));
       p.s.alpha = Math.min(1, k * 1.6);
     }
+    const hotDecay = dt / visualConfig.pixi.impact.capFlash;
+    for (let i = 0; i < this.capHot.length; i++) this.capHot[i] = Math.max(0, this.capHot[i] - hotDecay);
+    for (let i = 0; i < this.slingHot.length; i++) this.slingHot[i] = Math.max(0, this.slingHot[i] - hotDecay);
     for (const r of this.rings) {
       if (r.life <= 0) continue;
       r.life -= dt;
@@ -896,6 +1045,25 @@ export class PixiPinballRenderer implements PinballRenderer {
       const d = (r.r0 + (r.r1 - r.r0) * e) * 2;
       r.s.setSize(d, d);
       r.s.alpha = r.a * (1 - k);
+    }
+  }
+
+  /** Bumper / sling kick: white-hot flash on that part and the table's micro-recoil. */
+  private impact(s: RenderSnapshot, e: HitEvent, hard: number): void {
+    const S = visualConfig.pixi.impact.shake;
+    if (e.kind === 'bumper') {
+      let bi = -1, best = Infinity;
+      s.bumpers.forEach((b, i) => { const d = Math.hypot(b.x - (e.cx ?? e.x), b.y - (e.cy ?? e.y)); if (d < best) { best = d; bi = i; } });
+      if (bi >= 0 && bi < this.capHot.length) this.capHot[bi] = 1;
+      this.kickMicro(e.nx, e.ny, S.bumper * (0.5 + 0.5 * hard));
+    } else {
+      let si = -1, best = Infinity;
+      s.slings.forEach((sl, i) => {
+        const d = Math.hypot((sl.face[0].x + sl.face[1].x) / 2 - e.x, (sl.face[0].y + sl.face[1].y) / 2 - e.y);
+        if (d < best) { best = d; si = i; }
+      });
+      if (si >= 0 && si < this.slingHot.length) this.slingHot[si] = 1;
+      this.kickMicro(e.nx, e.ny, S.sling * (0.5 + 0.5 * hard));
     }
   }
 
@@ -928,7 +1096,8 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   private updateInserts(s: RenderSnapshot, pal: Palette): void {
     const dt = this.dt;
-    for (const v of this.lamps.values()) for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = false;
+    for (const v of this.lamps.values()) for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = p.pool.visible = false;
+    const poolA = visualConfig.pixi.lightPools.insert;
     for (const l of s.lamps) {
       const v = this.lamps.get(l.id) ?? this.addLamp(l, s);
       const col = hex(l.color);
@@ -941,11 +1110,16 @@ export class PixiPinballRenderer implements PinballRenderer {
           if (l.id === 'shot-RO' && l.state === 'off') target = i < Math.min(4, Math.floor(s.feedback.combo / 2)) ? 0.9 : 0;
         }
         p.lv = lampEase(p.lv, target, dt);
+        const w = this.waveAt(p.x, p.y);
+        const lv = Math.max(p.lv, w.lv);
+        const c = w.lv > p.lv ? mix(col, w.color, Math.min(1, (w.lv - p.lv) * 1.5)) : col;
         p.off.visible = p.on.visible = p.glow.visible = true;
         p.off.tint = col;
-        p.on.tint = p.glow.tint = col;
-        p.on.alpha = p.lv;
-        p.glow.alpha = p.lv * 0.55;
+        p.on.tint = p.glow.tint = p.pool.tint = c;
+        p.on.alpha = lv;
+        p.glow.alpha = lv * 0.55;
+        p.pool.visible = lv > 0.02;
+        p.pool.alpha = lv * poolA;
       });
       if (v.label) v.label.tint = v.parts[0].lv > 0.5 ? 0x06130a : hex(l.state === 'off' ? visualConfig.palette.dim : l.color);
       if (v.label) v.label.visible = true;
@@ -958,7 +1132,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     R.keysLabel.visible = !rootOn;
     for (const id of ['rootkey-L', 'rootkey-C', 'rootkey-M']) {
       const v = this.lamps.get(id);
-      if (v && rootOn) { for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = false; if (v.label) v.label.visible = false; }
+      if (v && rootOn) { for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = p.pool.visible = false; if (v.label) v.label.visible = false; }
     }
     if (rootOn) {
       const k = Math.max(0, f.root.timeLeft / ROOT.duration);
@@ -980,7 +1154,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.multRing.forEach((g, i) => {
       let lv = i < litN ? 1 : 0;
       if (f.overclock) lv = 0.5 + 0.5 * Math.sin(this.time * 9 - i * 0.7);
-      g.tint = lv > 0.05 ? ringCol : hex(pal.primary);
+      const w = this.waveAt(this.multPos[i].x, this.multPos[i].y);
+      if (w.lv > lv) { lv = w.lv; g.tint = mix(hex(pal.primary), w.color, Math.min(1, w.lv * 1.5)); }
+      else g.tint = lv > 0.05 ? ringCol : hex(pal.primary);
       g.alpha = lv > 0.05 ? 0.4 + 0.6 * lv : 0.14 + 0.08 * Math.sin(this.time * 2.4 + i * 0.3);
     });
     const m = `x${f.multiplier}`;
@@ -1002,7 +1178,10 @@ export class PixiPinballRenderer implements PinballRenderer {
       const glow = sprite(T.glowSprite, emissive, { add: true });
       glow.position.set(gx, gy);
       glow.setSize(gr * 5, gr * 5);
-      v.parts.push({ off, on, glow, lv: 0 });
+      const pool = sprite(T.glowSprite, this.poolLayer, { add: true, visible: false });
+      pool.position.set(gx, gy);
+      pool.setSize(gr * 8, gr * 8);
+      v.parts.push({ off, on, glow, pool, x: gx, y: gy, lv: 0 });
     };
     const arrow = (x: number, y: number, sz: number) => (g: Graphics) =>
       g.poly([x, y - sz * 0.62, x - sz * 0.58, y + sz * 0.5, x + sz * 0.58, y + sz * 0.5]);
@@ -1065,7 +1244,9 @@ export class PixiPinballRenderer implements PinballRenderer {
       const d = L.zones[0] ? (b.r * 2 * 1.02) : b.r * 2;
       const pull = 1 - 0.07 * b.coil;
       for (const sp of [v.capOff, v.capOn]) { sp.visible = true; sp.position.set(b.x, b.y); sp.setSize(d * pull, d * pull); }
-      v.capOn.alpha = Math.min(1, b.flash * 1.4);
+      const hot = this.capHot[i] ?? 0;
+      v.capOn.alpha = Math.min(1, Math.max(b.flash * 1.4, hot));
+      v.capOn.tint = hot > 0 ? mix(0xffffff, hex(b.color), 1 - hot) : 0xffffff;
       v.label.visible = true;
       v.label.position.set(b.x, b.y + 0.1);
     });
@@ -1127,6 +1308,10 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   private updateEmissive(s: RenderSnapshot, pal: Palette): void {
     const f = s.feedback;
+    // ducking: in busy moments (multiball, overclock, a light-show pulse) the neon backs off a little so the
+    // chrome ball stays the highest-contrast thing on screen (measured in the Playwright contrast check)
+    const busy = Math.min(1, Math.max(0, s.balls.length - 1) * 0.45 + (f.overclock ? 0.4 : 0) + this.bloomPulse * 0.5);
+    this.layers.emissive.alpha = 1 - visualConfig.pixi.duck * busy;
     this.tubes.alpha = (0.9 + 0.1 * Math.sin(this.time * 1.7)) * (1 - 0.5 * f.giDip);
     this.tubeCore.alpha = 0.85 * (1 - 0.5 * f.giDip);
     // bumper rings + glow
@@ -1144,14 +1329,36 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.glow.alpha = 0.4 + 0.6 * b.flash;
       const gs = b.r * (3.2 + 1.2 * b.flash);
       v.glow.setSize(gs, gs);
+      // white-hot cap flash right after a kick
+      const hot = this.capHot[i] ?? 0;
+      v.hot.visible = hot > 0.01;
+      if (v.hot.visible) {
+        v.hot.position.set(b.x, b.y);
+        const hs = b.r * 2 * (1.05 + 0.25 * hot);
+        v.hot.setSize(hs, hs);
+        v.hot.alpha = hot;
+        v.ring.tint = mix(c, 0xffffff, hot);
+      }
+      // light pool on the playfield under the bumper
+      const lit = Math.max(b.flash, hot);
+      v.pool.visible = true;
+      v.pool.position.set(b.x, b.y + 1);
+      v.pool.tint = c;
+      v.pool.alpha = visualConfig.pixi.lightPools.bumper * (0.35 + 0.65 * lit);
+      v.pool.setSize(b.r * 5.5, b.r * 5.5);
     });
-    for (let i = s.bumpers.length; i < this.bumpers.length; i++) this.bumpers[i].ring.visible = this.bumpers[i].glow.visible = false;
+    for (let i = s.bumpers.length; i < this.bumpers.length; i++) {
+      const v = this.bumpers[i];
+      v.ring.visible = v.glow.visible = v.hot.visible = v.pool.visible = false;
+    }
     // sling face flash
     s.slings.forEach((sl, i) => {
       const v = this.slings[i];
-      v.flash.tint = v.glow.tint = v.stripes.tint = hex(sl.color);
-      v.stripes.alpha = 0.45 + 0.55 * sl.flash;
-      v.flash.alpha = 0.35 + 0.65 * sl.flash;
+      const hot = this.slingHot[i] ?? 0, sc = hex(sl.color);
+      v.glow.tint = v.stripes.tint = sc;
+      v.flash.tint = hot > 0 ? mix(sc, 0xffffff, hot) : sc;
+      v.stripes.alpha = 0.45 + 0.55 * Math.max(sl.flash, hot);
+      v.flash.alpha = Math.min(1, 0.35 + 0.65 * sl.flash + hot);
       v.flash.position.set(-sl.normal.x * sl.flash * 0.7, -sl.normal.y * sl.flash * 0.7);
       v.glow.alpha = 0.5 * sl.flash;
     });
@@ -1206,15 +1413,17 @@ export class PixiPinballRenderer implements PinballRenderer {
   }
 
   private updateBalls(s: RenderSnapshot): void {
-    const cyan = 0x19f0ff, magenta = 0xff2bd6;
-    const T = this.tex;
+    const T = this.tex, TR = visualConfig.pixi.trail, LP = visualConfig.pixi.lightPools;
+    const slow0 = hex(TR.slow[0]), slow1 = hex(TR.slow[1]), fast0 = hex(TR.fast[0]), fast1 = hex(TR.fast[1]);
     const warping = s.warp.active && !s.warp.swapped;
+    const cap = PHYS.maxSpeed;
     this.balls.forEach((v, bi) => {
       const b = s.balls[bi];
-      const segs = this.trails[bi];
+      const segs = this.trails[bi], h = this.hist[bi];
       if (!b) {
-        v.ball.visible = v.shadow.visible = v.glow.visible = false;
+        v.ball.visible = v.shadow.visible = v.glow.visible = v.halo.visible = v.pool.visible = v.rim.visible = v.spec.visible = false;
         for (const seg of segs) seg.visible = false;
+        h.n = 0; h.id = -1;
         return;
       }
       let scale = 1;
@@ -1227,30 +1436,85 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.shadow.position.set(b.x + SHADOW.x * 0.8, b.y + SHADOW.y * 0.8);
       v.shadow.setSize(b.radius * 3.2, b.radius * 3.2);
       v.shadow.alpha = 0.55;
-      // a faint cool halo so the ball separates from any neon behind it
+      // tight dark rim: whatever blooms behind it, the ball's silhouette stays crisp
+      v.halo.visible = v.ball.visible;
+      v.halo.position.set(b.x, b.y);
+      v.halo.setSize(b.radius * 3.8 * scale, b.radius * 3.8 * scale);
+      v.halo.alpha = 1;
+      v.rim.visible = v.ball.visible;
+      v.rim.position.set(b.x, b.y);
+      v.rim.scale.set(b.radius * scale);
+      v.spec.visible = v.ball.visible;
+      v.spec.position.set(b.x - b.radius * 0.36 * scale, b.y - b.radius * 0.42 * scale);
+      v.spec.setSize(b.radius * 0.95 * scale, b.radius * 0.95 * scale);
+      v.spec.alpha = 0.9;
+      // a faint cool sheen so the ball separates from any neon behind it
       v.glow.visible = v.ball.visible;
       v.glow.position.set(b.x, b.y);
       v.glow.setSize(b.radius * 4.2 * scale, b.radius * 4.2 * scale);
       v.glow.tint = 0xbfe6ff;
-      v.glow.alpha = 0.18;
-      // tapered neon ribbon: newest segment widest; colour + opacity follow speed
-      const tr = b.trail, n = tr.length;
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i];
-        const a = tr[i], c = tr[i + 1];
-        if (!a || !c || warping || b.held > 0) { seg.visible = false; continue; }
-        const dx = c.x - a.x, dy = c.y - a.y, len = Math.hypot(dx, dy);
-        if (len < 0.05 || len > 8) { seg.visible = false; continue; }
-        const k = (i + 1) / (n - 1); // 0 oldest .. 1 newest
-        const sp = Math.min(1, c.speed / 200);
+      v.glow.alpha = 0.14;
+      // the chrome throws light on the dark metal it rolls over
+      v.pool.visible = v.ball.visible && !warping;
+      v.pool.position.set(b.x, b.y + 0.6);
+      v.pool.setSize(b.radius * 7.5, b.radius * 7.5);
+      v.pool.tint = 0xcfeaff;
+      v.pool.alpha = LP.ball;
+
+      // ---- renderer-side trail history (one sample per drawn frame; reset on a new ball or a teleport)
+      const N = TR.max;
+      const last = h.n ? (h.head + N - 1) % N : -1;
+      if (h.id !== b.id || b.held > 0 || warping || (last >= 0 && Math.hypot(b.x - h.xs[last], b.y - h.ys[last]) > 8)) { h.n = 0; h.id = b.id; }
+      if (this.dt > 0 && !(b.held > 0) && !warping) {
+        h.xs[h.head] = b.x; h.ys[h.head] = b.y; h.sp[h.head] = b.speed;
+        h.head = (h.head + 1) % N;
+        h.n = Math.min(N, h.n + 1);
+      }
+      // above fastAt x the speed cap the ribbon grows longer, wider and brighter (eased so it never snaps)
+      const fastT = Math.max(0, Math.min(1, (b.speed / cap - TR.fastAt) / (1 - TR.fastAt)));
+      h.fast += (fastT - h.fast) * (1 - Math.exp(-this.dt * (fastT > h.fast ? 14 : 4)));
+      const maxLen = TR.length + (TR.fastLength - TR.length) * h.fast; // world units
+      let acc = 0;
+      for (let j = 0; j < segs.length; j++) {
+        const seg = segs[j];
+        if (j >= h.n - 1 || acc >= maxLen) { seg.visible = false; continue; }
+        const i0 = (h.head - 1 - j + 2 * N) % N, i1 = (h.head - 2 - j + 2 * N) % N; // newer, older
+        const x0 = h.xs[i0], y0 = h.ys[i0];
+        let x1 = h.xs[i1], y1 = h.ys[i1];
+        let dx = x0 - x1, dy = y0 - y1, sl = Math.hypot(dx, dy);
+        if (sl < 0.05) { seg.visible = false; continue; }
+        if (acc + sl > maxLen) { // cut the last segment at the length limit
+          const f = (maxLen - acc) / sl;
+          x1 = x0 - dx * f; y1 = y0 - dy * f; dx *= f; dy *= f; sl *= f;
+        }
+        const k = 1 - (acc + sl * 0.5) / maxLen; // taper by distance: 1 at the ball .. 0 at the tail
+        acc += sl;
+        const sp = Math.min(1, h.sp[i0] / cap);
         seg.visible = true;
-        seg.position.set((a.x + c.x) / 2, (a.y + c.y) / 2);
+        seg.position.set((x0 + x1) / 2, (y0 + y1) / 2);
         seg.rotation = Math.atan2(dy, dx);
-        seg.setSize(len + 0.35, b.radius * 2 * (0.15 + 0.75 * k) * (0.55 + 0.6 * sp));
-        seg.tint = sp > 0.8 ? mix(magenta, 0xffffff, (sp - 0.8) * 5) : mix(cyan, magenta, sp / 0.8);
-        seg.alpha = k * (0.15 + 0.65 * sp);
+        seg.setSize(sl + 0.08, b.radius * 2 * (0.12 + 0.78 * k) * (0.55 + 0.6 * sp) * (1 + 0.3 * h.fast));
+        // violet -> magenta while slow, magenta -> electric cyan through ~0.6-0.75, cyan -> white near the cap
+        seg.tint = sp < 0.6 ? mix(slow0, slow1, sp / 0.6)
+          : sp < 0.75 ? mix(slow1, fast0, (sp - 0.6) / 0.15)
+            : mix(fast0, fast1, ((sp - 0.75) / 0.25) ** 2);
+        seg.alpha = Math.min(1, k * (0.15 + 0.6 * sp) * (1 + 0.5 * h.fast));
       }
     });
+  }
+
+  /** `?fps`: frames per second, quality scale and low-power state, twice a second. */
+  private updateFps(): void {
+    const F = this.fps;
+    if (!F.text) return;
+    const now = performance.now();
+    if (F.last) { F.acc += now - F.last; F.n++; }
+    F.last = now;
+    if (F.acc >= 500) {
+      const v = `${Math.round((1000 * F.n) / F.acc)} FPS  Q${this.quality.toFixed(2)}${visualConfig.lowPowerMode ? '  LOW PWR' : ''}`;
+      F.acc = 0; F.n = 0;
+      if (v !== F.val) { F.val = v; F.text.text = v; }
+    }
   }
 
   private updateOverlay(s: RenderSnapshot, pal: Palette): void {

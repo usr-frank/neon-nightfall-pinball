@@ -65,13 +65,43 @@ export const visualConfig = {
     bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
     /** CRTFilter on the whole cabinet. curvature stays 0 so touch positions never skew. Also gated by `crt.enabled`. */
     crtFilter: { curvature: 0, lineWidth: 1, lineContrast: 0.12, noise: 0.03, vignetting: 0.25, vignettingAlpha: 0.6, timeSpeed: 0.5 },
-    /** Pool sizes (allocated once at init). */
+    /** Pool sizes (allocated once at init). Trail segments per ball = `trail.max - 1`. */
     pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
+    /**
+     * Bumper / sling impacts: sparks (count scales with the ball's speed at the hit), the white-hot cap flash
+     * (seconds) and a damped directional micro-shake of the table (world units; spring `freq` rad/s, damping `zeta`).
+     */
+    impact: {
+      sparksMin: 8, sparksMax: 14, sparkSpread: 0.85, capFlash: 0.11,
+      shake: { bumper: 0.3, sling: 0.2, max: 0.7, freq: 34, zeta: 0.3 },
+    },
+    /**
+     * Ball trail kept by the renderer (one sample per drawn frame, at most `max`), cut to a world-unit length so it
+     * looks the same at any frame rate: `length` normally, growing to `fastLength` (and wider, brighter) once the
+     * ball is above `fastAt` x PHYS.maxSpeed. Colour by speed: violet -> magenta, then electric cyan -> white.
+     */
+    trail: { max: 30, length: 22, fastLength: 40, fastAt: 0.7, slow: ['#7a3cff', '#ff2bd6'], fast: ['#5ff8ff', '#ffffff'] },
+    /** Additive light pools on the playfield under the ball, the bumpers and lit inserts (peak alpha). */
+    lightPools: { ball: 0.22, bumper: 0.26, insert: 0.2 },
+    /**
+     * Light show: an LED wave chasing across the inserts (radius grows at `speed` u/s, ring `width` u) on a
+     * multiplier step, multiball, ROOT, jackpot or replay, with a bloomScale pulse (x `1 + bloomPulse`) that
+     * eases back at `bloomDecay`/s. In the menu / game-over attract mode a wave runs every `attractEvery` s.
+     */
+    lightShow: { speed: 120, width: 8, life: 1.6, bloomPulse: 0.8, bloomDecay: 3, attractEvery: 1.9 },
+    /** How far the emissive layer dims in busy moments (multiball, overclock, light show) to keep the ball on top. */
+    duck: 0.22,
+    /** lowPowerMode on Pixi: CRT filter off and bloom blur quality down to this. */
+    lowPower: { bloomQuality: 2 },
+    /** Auto downgrade: average frame interval above `frameMs` for `holdS` seconds of play -> lowPowerMode. */
+    perfGuard: { frameMs: 22, holdS: 2 },
+    /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
+    showFps: false,
   },
 
   /**
    * Mobile low-power mode: the renderer starts at a reduced resolution and skips decorative animation
-   * (Canvas: governor level 1 + no surround rain; Pixi: also no post-process filters). Off by default; the
+   * (Canvas: governor level 1 + no surround rain; Pixi: no CRT filter, bloom quality 2). Off by default; the
    * frame governor still steps quality down on its own when a device struggles. `?lowpower` in the URL turns it on.
    */
   lowPowerMode: false,
