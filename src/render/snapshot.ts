@@ -11,6 +11,7 @@ import {
 } from '../constants';
 import type { FxEvent, ShotState, Table, TableInput } from '../table';
 import { visualConfig } from './visualConfig';
+import { FaceDirector } from '../face';
 import type {
   BallSnapshot, BumperSnapshot, HitEvent, HitKind, LampSnapshot, LampState, RenderSnapshot, SlingSnapshot,
   TableStaticLayout, Vec2,
@@ -132,6 +133,8 @@ export class SnapshotBuilder {
   private prevCore = 0;
   private coreHit = -Infinity;
   private lastNow = 0;
+  /** The player's status face (presentation only; never calls Math.random). */
+  readonly face = new FaceDirector();
 
   constructor(table: Table) {
     this.layout = buildStaticLayout(table);
@@ -265,7 +268,13 @@ export class SnapshotBuilder {
       popups: t.popups.map((p) => ({ x: p.x, y: p.y, text: p.text, color: p.color, age: p.t })),
       controls: { left: controls.left, right: controls.right, plunger: controls.plunger },
       hint: opts.hint ?? '',
+      face: null,
     };
+    (snap as { face: RenderSnapshot['face'] }).face = this.face.update({
+      timeMs: now, phase: t.phase, player: t.player, balls, ballsLeft: t.ballsLeft, tilted: t.tilted,
+      tiltWarning: snap.feedback.tiltWarning, tiltLevel: t.tilt, overclock: t.overclock, mode: t.multi,
+      ballSave: saveLeft > 0, events: fx,
+    });
     return snap;
   }
 

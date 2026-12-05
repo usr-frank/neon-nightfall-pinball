@@ -34,6 +34,7 @@ export class Canvas2DRenderer implements PinballRenderer {
     const r = this.renderer, a = this.ambient;
     if (!r || !a) return;
     r.crtOn = visualConfig.crt.enabled && !visualConfig.lowPowerMode; // low power drops the CRT on both backends
+    r.face = snapshot.face;
     r.draw(this.legacy, dt, snapshot.controls, snapshot.hint, snapshot.feedback.recentHitEvents);
     a.draw(this.legacy, dt);
   }

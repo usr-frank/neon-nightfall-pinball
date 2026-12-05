@@ -13,6 +13,7 @@ import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
 import { profile } from './characters';
 import { SelectScreen } from './select';
+import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
 const store = {
@@ -58,6 +59,7 @@ async function boot(): Promise<void> {
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
   const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
+  const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
 
   const audio = new AudioSynth();
   const input = new Input(canvas, () => audio.unlock());
@@ -69,8 +71,14 @@ async function boot(): Promise<void> {
   optSound.addEventListener('change', () => { audio.setMuted(!optSound.checked); store.set('nnp-sound', optSound.checked ? '1' : '0'); });
   optVibe.addEventListener('change', () => { vibe = optVibe.checked; store.set('nnp-vibe', vibe ? '1' : '0'); });
 
+  // instant replay: the best moments of each game, recorded from the render snapshots (see src/replay.ts)
+  const recorder = new ReplayRecorder();
+  let reel: ReplayPlayer | null = null;
+  let clips: Moment[] = [];
+  let reelDelay = -1;
   const sfx = (s: Sfx, n?: number): void => {
     audio.play(s, n);
+    recorder.sfx(s, n);
     const h = s === 'plunger' ? 10 + (n ?? 0) * 5 : HAPTICS[s];
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
   };
@@ -112,9 +120,14 @@ async function boot(): Promise<void> {
     store.set('nnp-lowpower', optLow.checked ? '1' : '0');
     renderer.setQuality(governor.scale, governor.lite);
   });
+  // replays need the snapshot-only renderer (the Canvas fallback draws the live Table)
+  const canReplay = choice.kind === 'pixi';
+  optReplay.checked = store.get('nnp-replay') !== '0';
+  if (!canReplay) (optReplay.parentElement as HTMLElement).style.display = 'none';
+  optReplay.addEventListener('change', () => store.set('nnp-replay', optReplay.checked ? '1' : '0'));
   optCrt.checked = visualConfig.crt.enabled;
   optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots }); // debug hooks (dev server only)
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
@@ -165,7 +178,7 @@ async function boot(): Promise<void> {
   let scores = loadScores();
   let best = Math.max(Number(store.get('nnp-best') ?? 0) || 0, scores[0]?.s ?? 0);
   let paused = false;
-  type Mode = 'menu' | 'over' | 'paused' | 'dex' | 'select' | 'none';
+  type Mode = 'menu' | 'over' | 'paused' | 'dex' | 'select' | 'replay' | 'none';
   let dexFrom: Mode = 'menu';
   let selectFrom: Mode = 'menu';
   let mode: Mode = 'none';
@@ -198,6 +211,7 @@ async function boot(): Promise<void> {
   sub.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).closest('#dex-btn')) { dexFrom = mode; show('dex'); return; }
     if ((e.target as HTMLElement).closest('#chg-btn')) { audio.unlock(); show('select'); return; }
+    if ((e.target as HTMLElement).closest('#replay-btn')) { audio.unlock(); startReel(); return; }
     if ((e.target as HTMLElement).closest('#install-btn') && installEvt) {
       installEvt.prompt().catch(() => {});
       installEvt = null;
@@ -220,6 +234,7 @@ async function boot(): Promise<void> {
       saved = false;
       summary = null;
       career.beginGame();
+      recorder.reset();
       table.start();
     },
   });
@@ -277,7 +292,9 @@ async function boot(): Promise<void> {
         title.innerHTML = table.busted ? '<img class="busted" src="./art/alley-heat.webp" alt="" onerror="this.remove()"><span>BUSTED</span>' : 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
-        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +
+        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() +
+          (canReplay && clips.length ? `<button class="mini" id="replay-btn">▶ WATCH REPLAY (${clips.length})</button>` : '') +
+          (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +
           '<button class="mini" id="chg-btn">CHANGE PLAYER</button>';
         btn.textContent = 'RESTART';
       }
@@ -295,6 +312,24 @@ async function boot(): Promise<void> {
     btn.focus({ preventScroll: true });
   };
 
+  // the highlight reel: overlay hidden, game input off; a tap / key skips a clip, Esc stops it
+  const startReel = (): void => {
+    if (!canReplay || !clips.length) return;
+    reelDelay = -1;
+    reel = new ReplayPlayer(clips);
+    select.hide();
+    mode = 'replay';
+    input.blocked = true;
+    input.reset();
+    overlay.classList.add('hidden');
+  };
+  const endReel = (): void => {
+    reel = null;
+    reelDelay = -1;
+    if (mode === 'replay') show('over');
+  };
+  window.addEventListener('pointerdown', () => { if (mode === 'replay') reel?.skip(); });
+
   const setPaused = (p: boolean): void => {
     if (p === paused) return;
     if (p && !['serve', 'play', 'drained', 'warp'].includes(table.phase)) return;
@@ -306,7 +341,11 @@ async function boot(): Promise<void> {
     if (p === 'over') {
       summary = career.endGame(careerStats(true));
       announce.length = 0;
-      show('over');
+      recorder.finish();
+      clips = recorder.moments;
+      // let the game-over moment land (dead face, last quip), then roll the highlights
+      if (canReplay && clips.length && optReplay.checked) { mode = 'replay'; input.blocked = true; reelDelay = 1.2; }
+      else show('over');
     }
     else if (p === 'menu') show('menu');
     else if (!paused) show('none');
@@ -328,11 +367,18 @@ async function boot(): Promise<void> {
     saved = false;
     summary = null;
     career.beginGame();
+    recorder.reset();
     table.start();
   };
   btn.addEventListener('click', activate);
   window.addEventListener('keydown', (e) => {
     if (mode === 'select') { audio.unlock(); select.handleKey(e); return; }
+    if (mode === 'replay') {
+      if (e.repeat) return;
+      e.preventDefault();
+      if (e.code === 'Escape') { reel?.stop(); endReel(); } else reel?.skip();
+      return;
+    }
     if (mode === 'over' && entering) {
       if (e.code === 'ArrowUp') { e.preventDefault(); bump(slot, 1); return; }
       if (e.code === 'ArrowDown') { e.preventDefault(); bump(slot, -1); return; }
@@ -395,7 +441,19 @@ async function boot(): Promise<void> {
     const hint = table.phase === 'serve' && !paused ? `${input.touchUI ? 'HOLD THE LANE' : 'HOLD SPACE'}\nRELEASE IN THE GREEN` : '';
     const snapshot = snapshots.build(table, input, { hint, paused });
     if (import.meta.env.DEV) (window as any).__nnpLast = snapshot;
-    renderer.render(snapshot, paused ? 0 : dt);
+    if (!paused && ['serve', 'play', 'drained', 'warp'].includes(table.phase)) {
+      recorder.record(snapshot, dt, table.stats as unknown as Record<string, number>);
+    }
+    if (reelDelay >= 0 && !reel) {
+      reelDelay -= dt;
+      if (reelDelay < 0) { if (mode === 'replay') startReel(); else reelDelay = -1; }
+    }
+    const replayed = reel ? reel.step(dt) : null;
+    if (reel && !replayed) endReel();
+    if (replayed) {
+      renderer.render(replayed.snap, dt);
+      for (const c of replayed.sfx) audio.play(c.s as Sfx, c.n);
+    } else renderer.render(snapshot, paused ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {

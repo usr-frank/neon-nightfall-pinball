@@ -10,6 +10,8 @@ import { art } from './assets';
 import type { AlertKind, Ball, FxEvent, ShotState, Table, TableInput } from './table';
 import { visualConfig } from './render/visualConfig';
 import { sizeDomOverlays, stageScale } from './render/stage';
+import type { FaceSnapshot } from './face';
+import { FACE_H, FACE_W, faceKey, paintFace } from './faceArt';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
@@ -88,6 +90,10 @@ export class Renderer {
   private dt = 0;
   /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
   crtOn = true;
+  /** The player's status face this frame (from the snapshot; set by Canvas2DRenderer before draw). */
+  face: FaceSnapshot | null = null;
+  private faceCv: HTMLCanvasElement | null = null;
+  private faceKeyNow = '-';
   /** Dynamic-resolution scale from the frame governor (1 = full). */
   private quality = 1;
   /** Lamp filament state per insert (keyed by position): incandescent bulbs light fast and glow down slowly. */
@@ -264,7 +270,7 @@ export class Renderer {
     // vignette
     const g = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.72);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, `rgba(0,0,0,${CRT.vignetteAlpha})`);
+    g.addColorStop(1, `rgba(0,0,0,${CRT.vignetteAlpha * visualConfig.lighting.vignette})`);
     c.fillStyle = g;
     c.fillRect(0, 0, w, h);
   }
@@ -303,14 +309,15 @@ export class Renderer {
     playfieldPath(c);
     c.clip();
     const base = c.createLinearGradient(0, 0, 0, H);
+    // a lit lacquer, not a black void (visualConfig.lighting)
     if (zone === 0) {
-      base.addColorStop(0, '#0d0f24');
-      base.addColorStop(0.45, '#0a0c1c');
-      base.addColorStop(1, '#05060f');
+      base.addColorStop(0, '#1b1f42');
+      base.addColorStop(0.45, '#151933');
+      base.addColorStop(1, '#0e1124');
     } else {
-      base.addColorStop(0, '#08180f');
-      base.addColorStop(0.45, '#06120b');
-      base.addColorStop(1, '#030805');
+      base.addColorStop(0, '#11301e');
+      base.addColorStop(0.45, '#0d2517');
+      base.addColorStop(1, '#08180f');
     }
     c.fillStyle = base;
     c.fillRect(0, 0, W, H);
@@ -320,10 +327,11 @@ export class Renderer {
       const g = c.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, col);
       g.addColorStop(1, 'rgba(0,0,0,0)');
-      c.globalAlpha = a;
+      c.globalAlpha = Math.min(1, a * visualConfig.lighting.gi);
       c.fillStyle = g;
       c.fillRect(x - r, y - r, r * 2, r * 2);
     };
+    pool(40, 40, 46, '#c8d6ff', 0.06); // key light from the backglass end
     pool(40, 46, 38, pal.violet, 0.16);
     pool(40, 78, 22, pal.primary, 0.08);
     pool(14, 112, 20, pal.secondary, 0.08);
@@ -355,7 +363,7 @@ export class Renderer {
     for (const line of WALLS) {
       c.beginPath();
       line.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
-      c.strokeStyle = 'rgba(0,0,0,0.55)';
+      c.strokeStyle = 'rgba(0,0,0,0.4)';
       c.lineWidth = 5;
       c.shadowColor = '#000';
       c.shadowBlur = 3 * this.px;
@@ -687,6 +695,7 @@ export class Renderer {
     }
     this.drawPlunger(t, pal);
     this.drawSkillGauge(t, pal);
+    this.drawApron(t, pal);
     this.drawFlippers(t, pal);
     this.drawSave(t);
     this.drawBall(t, pal);
@@ -1600,6 +1609,76 @@ export class Renderer {
     const rate = left < 2 ? 10 : 4;
     const on = left > 0 && Math.floor(this.time * rate) % 2 === 0;
     this.decal('SAVE', 40, 146.5, 1.6, '#ffe95c', on ? 1 : 0);
+  }
+
+  /** The apron status bar (same layout as the Pixi one, see visualConfig.apron): face window + BALL / MULT / P1 / keys / tilt. */
+  private drawApron(t: Table, pal: Palette): void {
+    const c = this.ctx, A = visualConfig.apron, b = A.bar, f = A.face;
+    c.save();
+    c.beginPath();
+    c.roundRect(b.x, b.y, b.w, b.h, 0.8);
+    c.fillStyle = '#2a3150';
+    c.fill();
+    c.lineWidth = 0.3;
+    c.strokeStyle = 'rgba(140,150,192,0.9)';
+    c.stroke();
+    const cy = b.y + 0.7, ch = b.h - 1.3;
+    const cell = (x: number, w: number): void => {
+      c.fillStyle = '#0b0d18';
+      c.fillRect(x, cy, w, ch);
+      c.lineWidth = 0.22;
+      c.strokeStyle = '#05060c';
+      c.beginPath(); c.moveTo(x, cy + ch); c.lineTo(x, cy); c.lineTo(x + w, cy); c.stroke();
+      c.strokeStyle = '#7d86a8';
+      c.beginPath(); c.moveTo(x + w, cy); c.lineTo(x + w, cy + ch); c.lineTo(x, cy + ch); c.stroke();
+    };
+    cell(3, 10.5); cell(14.5, 9.5); cell(25, 8.6); cell(46.4, 14.6); cell(62, 15);
+    for (const [s, x] of [['BALL', 8.25], ['MULT', 19.25], ['P1', 29.3], ['ROOT KEYS', 53.7], ['TILT', 69.5]] as const) {
+      this.text(s, x, b.y + 1.55, 1.15, '#8f9ac4', 'center', false);
+    }
+    this.text(String(Math.max(0, t.ballsLeft)), 8.25, b.y + 4.25, 3.6, A.ballColor, 'center', false);
+    this.text(`x${t.totalMult}`, 19.25, b.y + 4.25, 2.8, '#ffe95c', 'center', false);
+    this.text(t.player?.tag ?? '---', 29.3, b.y + 4.25, 2.4, t.player?.color ?? '#ffffff', 'center', false);
+    const k = t.rootKeys, have = [k.lock, k.core, k.mainframe];
+    'LCM'.split('').forEach((ch2, i) => {
+      const x = 48.4 + i * 4.3;
+      c.fillStyle = have[i] ? '#ffe95c' : '#3a4060';
+      c.beginPath(); c.roundRect(x, b.y + 2.4, 3, 3.1, 0.35); c.fill();
+      this.text(ch2, x + 1.5, b.y + 4.35, 1.5, '#05060c', 'center', false);
+    });
+    const lit = Math.min(6, Math.round(t.tilt * 6));
+    for (let i = 0; i < 6; i++) {
+      c.fillStyle = i < lit ? (t.tilted || i >= 4 ? '#ff3b30' : '#ffb400') : '#2a3150';
+      c.fillRect(63.4 + i * 2.2, b.y + 2.5, 1.6, 2.9);
+    }
+    // face window
+    const face = this.face, col = face?.color ?? '#5f6a90';
+    this.bloom(f.x + f.w / 2, f.y + f.h / 2, 9, face?.expr === 'god' ? '#ffe95c' : face?.expr === 'dead' ? '#ff2a2a' : col, face ? 0.22 : 0.06);
+    c.beginPath(); c.roundRect(f.x - 0.35, f.y - 0.35, f.w + 0.7, f.h + 0.7, 0.9);
+    c.fillStyle = '#1a1f36'; c.fill();
+    c.lineWidth = 0.35; c.strokeStyle = col; c.stroke();
+    c.beginPath(); c.roundRect(f.x, f.y, f.w, f.h, 0.6);
+    c.fillStyle = '#070912'; c.fill();
+    if (face) {
+      const key = faceKey(face);
+      if (!this.faceCv) { this.faceCv = document.createElement('canvas'); this.faceCv.width = FACE_W; this.faceCv.height = FACE_H; }
+      if (key !== this.faceKeyNow) {
+        this.faceKeyNow = key;
+        const fc = this.faceCv.getContext('2d')!;
+        const img = fc.createImageData(FACE_W, FACE_H);
+        paintFace(img.data, face);
+        fc.putImageData(img, 0, 0);
+      }
+      const s = Math.min((f.w - 1) / FACE_W, (f.h - 1) / FACE_H);
+      c.imageSmoothingEnabled = false;
+      c.drawImage(this.faceCv, f.x + (f.w - FACE_W * s) / 2, f.y + f.h - 0.5 - FACE_H * s, FACE_W * s, FACE_H * s);
+      c.imageSmoothingEnabled = true;
+    } else {
+      this.text('NO', f.x + f.w / 2, f.y + f.h / 2 - 0.9, 1.3, '#5f6a90', 'center', false);
+      this.text('CARRIER', f.x + f.w / 2, f.y + f.h / 2 + 0.9, 1.3, '#5f6a90', 'center', false);
+    }
+    c.restore();
+    void pal;
   }
 
   private drawJackpot(t: Table, pal: Palette): void {

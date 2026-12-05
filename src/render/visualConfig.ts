@@ -47,6 +47,25 @@ export const visualConfig = {
     flickerHz: 47,
   },
 
+  /**
+   * Table illumination, shared by both backends. The playfield lacquer is a lit deep blue rather than black;
+   * `gi` scales the general-illumination light pools baked into the playfield and `vignette` scales every
+   * edge darkening (playfield texture, glass overlay, CRT vignette). Raise `gi` / lower `vignette` for a brighter
+   * cabinet; re-check the ball contrast (see CLAUDE.md) after making anything brighter.
+   */
+  lighting: { gi: 1.8, vignette: 0.5 },
+
+  /**
+   * The status bar on the apron below the flippers (world units): the player's pixel face in a window between the
+   * flipper tips (src/face.ts, src/faceArt.ts), BALL / MULT / player tag on the left, the ROOT key cards and the
+   * tilt bob on the right. Everything here is drawn under the balls, so a draining ball stays visible.
+   */
+  apron: {
+    bar: { x: 1.5, y: 153.6, w: 77, h: 6.1 },
+    face: { x: 35.2, y: 148.3, w: 9.6, h: 11.6 },
+    ballColor: '#ff3b30',
+  },
+
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },
 
