@@ -108,8 +108,8 @@ export const visualConfig = {
      * eases back at `bloomDecay`/s. In the menu / game-over attract mode a wave runs every `attractEvery` s.
      */
     lightShow: { speed: 120, width: 8, life: 1.6, bloomPulse: 0.8, bloomDecay: 3, attractEvery: 1.9 },
-    /** How far the emissive layer dims in busy moments (multiball, overclock, light show) to keep the ball on top. */
-    duck: 0.22,
+    /** How far the emissive layer dims in busy moments (multiball, overclock, light show) to keep the ball on top (0.34 since the brighter playfield). */
+    duck: 0.34,
     /** lowPowerMode on Pixi: CRT filter off and bloom blur quality down to this. */
     lowPower: { bloomQuality: 2 },
     /** Auto downgrade: average frame interval above `frameMs` for `holdS` seconds of play -> lowPowerMode. */
