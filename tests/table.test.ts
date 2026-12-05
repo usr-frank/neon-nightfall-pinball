@@ -312,13 +312,17 @@ console.log('# character select');
     t.update(1 / 60, inp);
     T(t).clock += 10; for (let i = 0; i < COMBO.overclockAt; i++) T(t).registerHit();
     ok(t.alert?.text === c.callouts.combo, 'combo callout replaces DIAL-UP OVERCLOCK'); }
-  { const { t } = mk(); T(t).player = profile(CHARACTERS[1], 'CSM'); go(t); run(t, 1);
-    for (let i = 0; i < 4 && !T(t).warned; i++) { t.nudge(1); run(t, 0.3); }
-    ok(T(t).warned && t.alert?.text === CHARACTERS[1].callouts.tilt, 'tilt warning callout'); }
+  { const { t } = mk(); T(t).player = profile(CHARACTERS[1], 'CSM'); go(t); run(t, 3); T(t).alert = null; put(t, 40, 30); // let the skill-shot alert pass, keep the ball up
+    let at = ''; for (let i = 0; i < 4 && !T(t).warned; i++) { t.nudge(1); if (T(t).warned) at = t.alert?.text ?? ''; run(t, 0.3); } // check the instant it fires
+    ok(at === CHARACTERS[1].callouts.tilt, 'tilt warning callout (' + at + ')'); }
   { const { t } = mk(); t.start(); ok(t.alert?.kind === 'sysop' && t.alert.color === undefined, 'no player: the SysOp greets as before'); }
   // cosmetic only: the same ball physics with either player
-  { const sim = (id: string) => { const { t } = mk(); T(t).player = profile(characterById(id), 'AAA'); go(t, 0.7); run(t, 4); return t.score + ':' + t.ballPos.x.toFixed(2); };
-    ok(sim('marco') === sim('claire'), 'characters do not change the simulation'); }
+  { const real = Math.random;
+    const sim = (id: string) => { // the table uses Math.random in a few places: seed it so only the player differs
+      let a = 7; Math.random = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
+      const { t } = mk(); T(t).player = profile(characterById(id), 'AAA'); go(t, 0.7); run(t, 4); return t.score + ':' + t.ballPos.x.toFixed(2) + ':' + t.ballPos.y.toFixed(2); };
+    const r1 = sim('marco'), r2 = sim('claire'), r3 = sim('marco'); Math.random = real;
+    ok(r1 === r3 && r1 === r2, 'characters do not change the simulation'); }
 }
 
 console.log('# soak');
