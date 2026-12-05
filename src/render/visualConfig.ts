@@ -125,6 +125,11 @@ export const visualConfig = {
      */
     fx: { enabled: true, bumperEmbers: 7, slingEmbers: 4, emberMinHard: 0.35, arcMinHard: 0.45, emberGravity: 26, emberDrag: 2.2, smokeAlpha: 0.85 },
     /**
+     * Hero parts (litParts.ts, `hero-color` / `hero-maps` / `hero-glow` from assets/blender/build_hero.py): core tower
+     * (4 damage stages), scoop + turbine, plunger tip, lit per pixel by the live lights from their normal + gloss maps.
+     */
+    hero: { enabled: true, diffuse: 0.75, specular: 1.1 },
+    /**
      * Playfield glass (glassSurface.ts): dust / swirl scratches / smudges lit only by lights under them (`glass-dust`,
      * one tile per `dustTile` world units), the arcade room mirrored faintly (`room`, `glass-room`), lens flares on
      * the flasher domes (`flare` gain). `lampGain`: how much lit inserts light the dust.

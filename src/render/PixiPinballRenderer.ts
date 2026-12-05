@@ -29,6 +29,7 @@ import { BallShading } from './ballShader';
 import { GlassSurface } from './glassSurface';
 import { HitGrade } from './hitGrade';
 import { FxParticles } from './particles';
+import { HERO_ATLAS, LitParts, atlasFrame, type LitPart } from './litParts';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -156,6 +157,11 @@ export class PixiPinballRenderer implements PinballRenderer {
   /** Blender-rendered embers / smoke / arcs (particles.ts), built once `fx-sheet` decodes; sparks swap to its filaments. */
   private fxp: FxParticles | null = null;
   private smokeLayer = new Container(); // top of the structure layer: over the parts, under the glow and the balls
+  /** Blender-rendered hero parts (litParts.ts) lit by the live lights; the drawn shapes until `hero-*` decode. */
+  private hero: LitParts | null = null;
+  private heroParts: { core: LitPart; scoop: LitPart; turbine: LitPart; plunger: LitPart } | null = null;
+  private heroGlow: { core: Sprite; coreFrames: Texture[]; plunger: Sprite } | null = null;
+  private heroStage = -1;
   private sparkVar = 0;
   private giDip!: Graphics;
   private tubes!: Graphics;
@@ -166,7 +172,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   /** Rendered part sprites from public/art (Blender: assets/blender/build_parts.py); drawn shapes until they decode. */
   private artTex = new Map<string, Texture>();
   private core!: { body: Graphics; cracks: Graphics[]; leds: Graphics[]; outline: Graphics; glow: Sprite };
-  private lock!: { turbine: Graphics; glow: Sprite; ring: Graphics };
+  private lock!: { body: Graphics; turbine: Graphics; glow: Sprite; ring: Graphics };
   private portal!: { root: Container; swirl: Graphics; glow: Sprite; core: Graphics; label: Text };
   private jackpot!: { root: Container; lit: Graphics; glow: Sprite };
   private hazard!: { body: Graphics; glow: Sprite; core: Graphics };
@@ -321,6 +327,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateDoor(s);
     this.updateStructure(s, pal);
     this.updateEmissive(s, pal);
+    this.updateHero(s, pal);
     this.updateBalls(s);
     this.updateOverlay(s, pal);
     this.updateHud(s, pal);
@@ -395,6 +402,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.dmdTex?.destroy(true);
     this.faceTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
+    this.destroyHero();
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     this.surface = null; // destroyed with the stage
     this.fxp?.destroy(); this.fxp = null; // its sprites + atlas frames (the atlas source goes with artTex)
@@ -696,7 +704,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     const lockGlow = sprite(T.glowSprite, emissive, { add: true });
     lockGlow.position.set(lk.x, lk.y);
     lockGlow.setSize(30, 30);
-    this.lock = { turbine, glow: lockGlow, ring: lockRing };
+    this.lock = { body: scoop, turbine, glow: lockGlow, ring: lockRing };
 
     // warp portal (zone 0)
     const po = L.portal;
@@ -935,6 +943,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.applyBallArt();
     this.applyGlassArt();
     this.applyFxArt();
+    this.applyHeroArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
@@ -986,6 +995,109 @@ export class PixiPinballRenderer implements PinballRenderer {
     } catch (e) {
       console.warn('[nnp] glass shader unavailable, keeping the flat sheen', e);
     }
+  }
+
+  /** Swap the drawn core tower, scoop, turbine and plunger tip for the lit Blender parts once `hero-*` decode. */
+  private applyHeroArt(): void {
+    const H = visualConfig.pixi.hero;
+    if (this.hero || !H.enabled) return;
+    const cImg = art('hero-color'), mImg = art('hero-maps'), gImg = art('hero-glow');
+    if (!cImg || !mImg || !gImg) return;
+    const mk = (img: HTMLImageElement, name: string): Texture => {
+      const t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+      return t;
+    };
+    const color = mk(cImg, 'hero-color'), maps = mk(mImg, 'hero-maps'), glow = mk(gImg, 'hero-glow');
+    try {
+      const lp = new LitParts(color, maps, H), A = HERO_ATLAS, st = this.layers.structure;
+      const after = (g: Container, part: LitPart): LitPart => { st.addChildAt(part.mesh, st.getChildIndex(g) + 1); g.visible = false; return part; };
+      this.heroParts = {
+        core: after(this.core.body, lp.part(A.core[0])),
+        scoop: after(this.lock.body, lp.part(A.scoop)),
+        turbine: after(this.lock.turbine, lp.part(A.turbine)),
+        plunger: after(this.plunger.rod, lp.part(A.plunger)),
+      };
+      const gs = (t: Texture, w: number, h: number): Sprite => {
+        const g = new Sprite(t);
+        g.anchor.set(0.5);
+        g.blendMode = 'add';
+        g.setSize(w, h);
+        this.layers.emissive.addChild(g);
+        return g;
+      };
+      const coreFrames = A.core.map((f, i) => atlasFrame(glow, f, `nnp.hero.coreGlow${i}`));
+      this.heroGlow = {
+        core: gs(coreFrames[0], 12, 12),
+        coreFrames,
+        plunger: gs(atlasFrame(glow, A.plunger, 'nnp.hero.plungerGlow'), 10, 6),
+      };
+      this.hero = lp;
+      this.heroStage = -1;
+    } catch (e) {
+      console.warn('[nnp] lit part shader unavailable, keeping the drawn parts', e);
+      this.destroyHero();
+    }
+  }
+
+  private destroyHero(): void {
+    const parts = this.heroParts;
+    if (parts) {
+      this.core.body.visible = this.lock.body.visible = this.lock.turbine.visible = this.plunger.rod.visible = true;
+    }
+    if (this.heroGlow) {
+      for (const t of this.heroGlow.coreFrames) t.destroy(false);
+      this.heroGlow.plunger.texture.destroy(false);
+      this.heroGlow.core.destroy(); this.heroGlow.plunger.destroy();
+    }
+    this.hero?.destroy();
+    this.hero = null; this.heroParts = null; this.heroGlow = null;
+  }
+
+  /** Place the hero parts, pick the core's damage stage and light them with this frame's live lights. */
+  private updateHero(s: RenderSnapshot, pal: Palette): void {
+    const hp = this.heroParts, hg = this.heroGlow, lp = this.hero;
+    if (!hp || !hg || !lp) return;
+    const L = s.layout, c = s.targets.core, lk = s.targets.lock, pg = s.targets.plunger, pl = L.plunger;
+    // breached (progress at hitsPerLock) shows the blown-open bay until the lock resets the core
+    const stage = Math.max(0, Math.min(3, c.progress >= c.hitsPerLock ? 3 : c.progress));
+    if (stage !== this.heroStage) {
+      this.heroStage = stage;
+      hp.core.frame(HERO_ATLAS.core[stage]);
+      hg.core.texture = hg.coreFrames[stage];
+      hg.core.setSize(12, 12);
+    }
+    hp.core.set(L.core.x, L.core.y, 0);
+    hp.scoop.set(L.lock.x, L.lock.y, 0);
+    hp.turbine.set(L.lock.x, L.lock.y, this.lock.turbine.rotation);
+    const top = pl.restTop + pg.pull;
+    hp.plunger.set(pl.x, top + pl.halfH, 0);
+    const flicker = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
+    hg.core.position.set(L.core.x, L.core.y);
+    hg.core.visible = stage > 0;
+    hg.core.tint = stage >= 3 ? mix(0xff3b1f, 0xffd07a, 0.35 + 0.35 * Math.sin(this.time * 6)) : 0xff3b5c;
+    hg.core.alpha = Math.min(1, (stage >= 3 ? 0.9 : 0.45 + 0.15 * stage) * flicker + 0.6 * c.flash);
+    hg.plunger.position.set(pl.x, top + pl.halfH);
+    hg.plunger.tint = hex(pal.secondary);
+    hg.plunger.alpha = 0.2 + 0.8 * pg.charge;
+
+    lp.begin();
+    this.flashers.forEach((fl, i) => {
+      if (fl.v > 0.02) lp.add(FLASHERS[i].x, FLASHERS[i].y, 45, 1.3 * fl.v, fl.lit.tint as number, 14);
+    });
+    s.bumpers.forEach((b, i) => {
+      const hot = this.capHot[i] ?? 0, lit = Math.max(b.flash, hot);
+      lp.add(b.x, b.y, 11, 0.3 + 2.2 * lit, hot > 0.3 ? mix(hex(b.color), 0xffffff, hot * 0.6) : hex(b.color), 4);
+    });
+    if (c.flash > 0.05) lp.add(L.core.x, L.core.y - 2, 9, 1.2 * c.flash, 0xffffff, 6);
+    if (stage >= 3) lp.add(L.core.x, L.core.y + 1, 7, 0.8 * flicker, 0xff5a2a, 2.5);
+    s.slings.forEach((sl, i) => {
+      const lit = Math.max(sl.flash, this.slingHot[i] ?? 0);
+      if (lit > 0.05) lp.add((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2, 14, 1.1 * lit, hex(sl.color), 4);
+    });
+    if (lk.lit || lk.holding) lp.add(L.lock.x, L.lock.y, 8, 0.5 + 0.5 * this.lock.ring.alpha, this.lock.ring.tint as number, 3);
+    if (pg.charge > 0.02) lp.add(pl.x, top - 1, 7, 1.2 * pg.charge, hex(pal.secondary), 2);
+    lp.commit();
   }
 
   /** Particle atlas: build the ember / smoke / arc pools and give every spark one of the rendered filaments. */
@@ -1971,7 +2083,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     });
     // core tower
     const c = s.targets.core;
-    this.core.cracks.forEach((g, i) => { g.visible = c.progress > i; });
+    this.core.cracks.forEach((g, i) => { g.visible = !this.heroParts && c.progress > i; }); // the rendered tower has its own
     const ledCol = hex(c.progress >= 2 ? '#ff3b5c' : c.progress >= 1 ? '#ffb000' : pal.accent);
     this.core.leds.forEach((g, i) => { g.tint = ledCol; g.alpha = 0.35 + 0.65 * Number(i < c.progress || Math.sin(this.time * 4 + i) > 0.6); });
     // scoop turbine
