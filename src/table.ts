@@ -4,6 +4,7 @@ import {
   SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId,
 } from './constants';
 import type { Sfx } from './audio';
+import type { PlayerProfile } from './characters';
 import { pick, quipDuration, type SysopKey } from './sysop';
 
 type Rapier = typeof RAPIERType;
@@ -24,7 +25,7 @@ export interface SlingState {
 }
 export interface Popup { x: number; y: number; text: string; color: string; t: number }
 export interface TrailPoint { x: number; y: number; speed: number }
-export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number; scroll: boolean }
+export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number; scroll: boolean; color?: string }
 /** Visual-only event feed (sparks, ripples). Never read by game logic. */
 export interface FxEvent {
   kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock';
@@ -148,6 +149,8 @@ export class Table {
   tilt = 0;
   tilted = false;
   alert: Alert | null = null;
+  /** Who is playing (select screen). Only changes DMD text and the HUD; rules, physics and scoring are identical for everyone. */
+  player: PlayerProfile | null = null;
   shakeAmp = 0;
   shakeDx = 0;
   shakeDy = -1;
@@ -464,7 +467,17 @@ export class Table {
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
-    this.say('start', 2, true);
+    if (!this.callout('launch', 'info', 2)) this.say('start', 2, true);
+  }
+
+  /** The player's own DMD line (launch / combo / tilt warning), in their colour. False when nobody is selected. */
+  private callout(key: 'launch' | 'combo' | 'tilt', kind: AlertKind, prio: number, dur = 0): boolean {
+    const p = this.player;
+    if (!p) return false;
+    const text = p.callouts[key].toUpperCase();
+    this.showAlert(text, kind, Math.max(dur, quipDuration(text)), prio, text.length * 6 > 106);
+    if (this.alert?.text === text) this.alert.color = p.color;
+    return true;
   }
 
   /** Per-ball reset (new ball or new game). */
@@ -587,7 +600,7 @@ export class Table {
       this.sfx('tilt');
     } else if (this.tilt >= NUDGE.warnAt && !this.warned) {
       this.warned = true;
-      this.showAlert('TILT WARNING', 'warn', 1.6, 3);
+      if (!this.callout('tilt', 'warn', 3, 1.6)) this.showAlert('TILT WARNING', 'warn', 1.6, 3);
       this.sfx('warn');
     } else if (Math.random() < 0.35) this.say('nudge', 1);
   }
@@ -1046,7 +1059,7 @@ export class Table {
     if (this.combo >= COMBO.overclockAt && !this.overclock) {
       this.overclockUntil = this.clock + COMBO.overclockTime;
       this.stats.overclocks++;
-      this.showAlert('DIAL-UP OVERCLOCK', 'good', 2.6, 2);
+      if (!this.callout('combo', 'good', 2, 2.6)) this.showAlert('DIAL-UP OVERCLOCK', 'good', 2.6, 2);
       this.sfx('overclock');
     }
     return this.combo;

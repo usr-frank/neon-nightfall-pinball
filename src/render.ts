@@ -122,8 +122,9 @@ export class Renderer {
     this.statics.clear();
     this.sprites.clear();
     this.buildCrt();
-    const ov = document.getElementById('overlay');
-    if (ov) {
+    for (const id of ['overlay', 'select']) { // DOM dialogs share the table's size; 1em = 4 world units
+      const ov = document.getElementById(id);
+      if (!ov) continue;
       ov.style.width = `${W * s}px`;
       ov.style.height = `${CANVAS_H * s}px`;
       ov.style.fontSize = `${s * 4}px`;
@@ -2195,11 +2196,11 @@ export class Renderer {
   }
 
   // ---------- backglass header ----------
-  private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean; scrollT: number } {
+  private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean; scrollT: number; color?: string } {
     const name: Record<ShotId, string> = { LO: 'LEFT ORBIT', RO: 'RIGHT ORBIT', CORE: 'THE CORE' };
     if (t.alert) {
       const flash = t.alert.kind !== 'info' && t.alert.kind !== 'sysop' && t.alert.t < Math.min(1.6, t.alert.dur);
-      return { text: t.alert.text, kind: t.alert.kind, flash, scrollT: t.alert.scroll ? t.alert.t : -1 };
+      return { text: t.alert.text, kind: t.alert.kind, flash, scrollT: t.alert.scroll ? t.alert.t : -1, color: t.alert.color };
     }
     const o = (text: string, kind: AlertKind | 'idle', flash = false) => ({ text, kind, flash, scrollT: -1 });
     if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
@@ -2363,7 +2364,7 @@ export class Renderer {
     this.dmdLayers.clear();
     if (t.anim) this.dmdAnim(t, pal);
     else {
-      const { text, kind, flash, scrollT } = this.dmdText(t);
+      const { text, kind, flash, scrollT, color: own } = this.dmdText(t);
       const color: Record<string, string> = {
         idle: pal.secondary, info: pal.primary, good: pal.primary, jackpot: pal.accent, warn: '#ff3b5c', warp: pal.accent,
         sysop: '#39ff6a',
@@ -2381,7 +2382,7 @@ export class Renderer {
         for (let i = 0; i < DMD_COLS; i++) {
           const m = cols[i - off];
           if (!m) continue;
-          for (let j = 0; j < 7; j++) if (m & (1 << j)) this.dp(i, j + 1, color[kind]);
+          for (let j = 0; j < 7; j++) if (m & (1 << j)) this.dp(i, j + 1, own ?? color[kind]);
         }
       }
     }
@@ -2427,6 +2428,9 @@ export class Renderer {
     c.fillStyle = tg;
     c.fillRect(x + 0.5, y + 0.5, w - 1, 2.8);
     this.text('NET-LINK.EXE', x + 1.4, y + 1.95, 1.9, '#ffffff', 'left', false);
+    if (t.player) { // who is playing: P1 chip in the character's signature colour
+      this.text(`P1 ${t.player.handle}`, x + 17.5, y + 1.95, 1.6, t.player.color, 'left', false);
+    }
     this.text(ZONES[t.zone].name, x + w - 1.4, y + 1.95, 1.6, '#bfe4ff', 'right', false);
     // sunken black LCD body
     const bx = x + 0.9, by = y + 3.6, bw = w - 1.8, bh = h - 4.5;

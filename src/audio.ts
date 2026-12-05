@@ -1,6 +1,7 @@
 export type Sfx =
   | 'flip' | 'bumper' | 'sling' | 'plunger' | 'drain' | 'launch' | 'over'
   | 'warp' | 'warpback' | 'ready' | 'jackpot' | 'overclock' | 'nudge' | 'tilt' | 'warn'
+  | 'select' | 'confirm' | 'bio'
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
   | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock';
 
@@ -176,6 +177,19 @@ export class AudioSynth {
         break;
       case 'over':
         [440, 330, 247, 165].forEach((f, i) => this.tone('square', f, f * 0.98, 0.25, 0.3, i * 0.22));
+        break;
+      case 'select': // player-select cursor: a short two-step blip
+        this.tone('square', 740, 980, 0.05, 0.14);
+        this.tone('triangle', 1480, 1480, 0.07, 0.1, 0.04);
+        break;
+      case 'confirm': // quarter drops, the coin door clunks, the cabinet powers up
+        this.tone('sine', 1568, 1568, 0.22, 0.2);
+        this.tone('sine', 2093, 2093, 0.34, 0.16, 0.07);
+        this.tone('square', 95, 48, 0.2, 0.32, 0.16);
+        [392, 523, 659, 784].forEach((f, i) => this.tone('square', f, f, 0.09, 0.14, 0.3 + i * 0.07));
+        break;
+      case 'bio': // pager beeps
+        [0, 0.11].forEach((d) => this.tone('square', 2000, 2000, 0.06, 0.12, d));
         break;
       case 'ready':
         [523, 659, 784, 1047].forEach((f, i) => this.tone('square', f, f, 0.1, 0.25, i * 0.07));

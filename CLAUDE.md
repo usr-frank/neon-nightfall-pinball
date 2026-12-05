@@ -13,6 +13,8 @@ Dev server only: `window.__nnp` exposes the `Table` and `window.__nnpR` the `Ren
 - `src/table.ts` — `Table`: Rapier world, colliders, flippers/plunger, **multi-ball list**, scoring, ball loop, warp + lock/multiball/root state machines, shots/chain, skill shot, replay, nudge/tilt, hit-stop, shake. DOM-free (runs headless in Node).
 - `src/input.ts` — pointer-event multi-touch + keyboard → `{left,right,plunger}` and `onNudge(dir)`.
 - `src/audio.ts` — `AudioSynth`, oscillator + filtered-noise SFX (sub-bass thuds, solenoid/crack transients layered under every mechanical event, combo pitch escalation, modem-handshake warp, lock tension riser, REPLAY knocker), unlocked on first gesture.
+- `src/characters.ts` — `CHARACTERS` (Marco "Dialtone" Reyes, Claire "Static" Moreau): data (tag, colours, intro, bio, flavor stats, DMD `callouts`) + inline SVG portraits `art.svg(uid, view?)` (ids namespaced by `uid`, `view` = crop for the card avatars; set `art.png` to use an image instead), `SETTING` blurb, `cleanTag`, `profile()` → `PlayerProfile`. DOM-free.
+- `src/select.ts` — `SelectScreen`: DOM controller for the `#select` overlay (hero, cards, TAG input, bio drawer, VS / READY slam, keyboard via `handleKey`). `src/tavern.ts` — `Tavern`: its animated 2D-canvas backdrop (≤ 30 fps, only while visible; accent + motif ease per highlighted character; static single frame under `prefers-reduced-motion`).
 - `src/sysop.ts` — the machine's attitude: SysOp / hacker one-liners per event (`pick(key)`), plus DMD marquee timing shared with the renderer.
 - `src/fx.ts` — `Fx` particle system (sparks, pixel confetti, ripples) fed by the visual-only `Table.fx` event queue (`FxEvent`, cap 48); never affects physics.
 - `src/art.ts` — seeded static art: PCB traces, hazard stripes, skyline/server racks.
@@ -132,8 +134,15 @@ Game over with a top-5 score (`nnp-scores` JSON `[{n,s}]`, `nnp-init` last initi
 - **Nudge**: swipe up (≥ max(60px, 12% of table height), <350ms, mostly vertical), tap top 10% of the table (left/centre/right third → push direction), keys ↑/W/N (Shift-L/R sideways). Ball gets Δv (±12, −18); cooldown 0.25s; `tilt += 0.4`, decays 0.15/s; warning at 0.7, TILT at 1.0 (flippers dead until the ball drains).
 - **Touch feedback**: edge glow on pressed flipper zones and the lane; flippers flash white while held.
 
+## Character select
+- Flow: menu button → `show('select')` (mode `'select'`, `selectFrom` remembers menu / over for BACK) → DROP QUARTER → `SelectScreen` plays the 1 s VS slam, then `onConfirm(c, tag)` sets `table.player = profile(c, tag)`, `career.beginGame()`, `table.start()`. Game over: RESTART keeps `table.player`; `#chg-btn` (CHANGE PLAYER) re-opens the select.
+- `Table.player` (`PlayerProfile | null`) only affects text: `callout('launch'|'combo'|'tilt')` replaces the start SysOp greeting, the DIAL-UP OVERCLOCK alert text and the TILT WARNING text, with `Alert.color` = the player's colour (the renderer's DMD uses `own ?? kind colour`). Backglass title bar shows `P1 HANDLE`. **Stats are cosmetic**: a test asserts identical simulation for both players. Keep it that way, the leaderboard and career REP share one scale.
+- Storage: `nnp-char` (last confirmed id), `nnp-tag-<id>` (3 letters A–Z; shorter input falls back to the default tag). The initials entry on game over defaults to `table.player.tag`.
+- DOM: `#select` is a sibling of `#overlay` in `#stage`, sized by `Renderer.resize` (same width / height / `font-size = 4 world units` rule). Accent comes from the CSS vars `--a` / `--b` set per character. The bio drawer scrolls (`.bio-body` is exempt from the touchmove guard in `input.ts`). The tag `<input>` re-enables `user-select` (the body disables it, which stops iOS typing). New sfx: `select`, `confirm`, `bio` (+ haptics). The DMD font has a `·` glyph for the callouts.
+- Adding a character: append to `CHARACTERS` (the cards, hero and tests pick it up; the backdrop motif alternates by index parity).
+
 ## App shell (main.ts)
-- Overlay modes: menu / over / paused. Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
+- Overlay modes: menu / over / paused / dex (+ the separate `select` screen, see Character select). Enter or Space activates the dialog button (debounced: the focused button can also fire a native click). While a dialog is up `Input.blocked` ignores game keys.
 - Pause: P / Esc, the backglass `[||]` button (`PAUSE_HOTSPOT`, consumed via `Input.onTap`), and automatically on `visibilitychange` (app switch / phone call).
 - Settings: Sound, Vibration and CRT checkboxes, persisted in localStorage (`nnp-sound`, `nnp-vibe`, `nnp-crt`, `nnp-best`) through a try/catch wrapper (private-mode Safari can throw). Haptics map in `HAPTICS` (Android only; iOS Safari has no Vibration API).
 - `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
