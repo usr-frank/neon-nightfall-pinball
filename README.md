@@ -41,8 +41,11 @@ The game is an installable web app. Use *Add to Home Screen* on iOS, or the **IN
 
 ### Look & feel
 - **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.
-- **Playfield art:** PCB traces, hazard stripes, a cyber-city skyline, backlit inserts that pulse when idle and flare when active, a vortex-style Warp Hole, chrome ball, "56K" turbine bumpers, truss-braced slingshots and rubber-edged flippers.
-- **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits, plus light bleed under the ball and active bumpers.
+- **A physical cabinet, not a wireframe:** the playfield is a dark glossy clearcoat surface with soft lamp light pooling under the plastics. The street grid and rain show as reflections in the finish, with the PCB traces, cyber-city skyline and hazard stripes printed on top. Guide rails are raised gunmetal with a neon strip set into them, and everything raised (rails, bumpers, slingshots, the CORE tower, flippers) casts a soft shadow from the same overhead light.
+- **Parts:** "56K" turbine bumpers with chrome rings and glass domes, and smoked-acrylic slingshots that light up from inside when they kick. The flippers are solid pearl-white bats with a neon rubber ring that glows white-hot while held. The polished steel ball is the brightest thing on the table, with a dark edge so it stays readable at speed.
+- **Light that hits the table:** bumpers, slingshots, the CORE, lit inserts and the ball throw coloured light onto the playfield, brightening on every hit.
+- **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits.
+- **Launch hint:** shows your own controls ("HOLD THE LANE" on a touch screen, "HOLD SPACE" on a keyboard), sits above the flippers, and fades out as soon as you start pulling the plunger.
 
 ### Smooth on any screen
 Techniques taken from how game remasters are made:

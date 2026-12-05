@@ -75,7 +75,7 @@ async function boot(): Promise<void> {
   renderer.crtOn = store.get('nnp-crt') !== '0';
   optCrt.checked = renderer.crtOn;
   optCrt.addEventListener('change', () => { renderer.crtOn = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
-  if (import.meta.env.DEV) (window as any).__nnp = table; // debug hook (dev server only)
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: renderer }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
@@ -320,7 +320,8 @@ async function boot(): Promise<void> {
         sfx('unlock');
       }
     }
-    const hint = table.phase === 'serve' && !paused ? 'HOLD LANE / SPACE\nRELEASE IN THE GREEN' : '';
+    // launch hint in the player's own controls (no "SPACE" on a phone)
+    const hint = table.phase === 'serve' && !paused ? `${input.touchUI ? 'HOLD THE LANE' : 'HOLD SPACE'}\nRELEASE IN THE GREEN` : '';
     renderer.draw(table, paused ? 0 : dt, input, hint);
     ambient.draw(table, paused ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost

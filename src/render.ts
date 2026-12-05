@@ -1,5 +1,5 @@
 import {
-  CANVAS_H, CHAIN, COMBO, CORE, FLIPPER, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, NUDGE, PAUSE_BTN, PLUNGER, ROOT, SKILL, W, WALLS, WARP,
+  BUMPER, CANVAS_H, CHAIN, COMBO, CORE, FLIPPER, MIRROR_X, SLING, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, NUDGE, PAUSE_BTN, PLUNGER, ROOT, SKILL, W, WALLS, WARP,
   ZONES, type Palette, type ShotId,
 } from './constants';
 import { MARQUEE_SPEED } from './sysop';
@@ -14,13 +14,25 @@ const DMD_ROWS = 9;
 const DMD_PITCH = 0.72;
 const DMD_BOX = { x: 2, y: 15.8, w: 86, h: 9.2 }; // backglass header coordinates
 const DIM = '#58607a';
+/** One overhead light rig for the whole cabinet: every raised part casts its shadow this way (down and a bit right). */
+const SHADOW = { x: 0.55, y: 0.95 };
+
+/** The playfield outline (arch + straight sides incl. the plunger lane). */
+function playfieldPath(c: CanvasRenderingContext2D): void {
+  c.beginPath();
+  c.moveTo(0, H);
+  c.lineTo(0, 45);
+  c.arc(45, 45, 45, Math.PI, Math.PI * 2);
+  c.lineTo(90, H);
+  c.closePath();
+}
 
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
-  private statics = new Map<number, HTMLCanvasElement>(); // cached static layer per zone
+  private statics = new Map<number, HTMLCanvasElement>(); // cached static layers: key zone * 2 + (0 surface | 1 art)
   private crt = document.createElement('canvas');
   private dmdCache = { text: '', cols: [] as number[] };
   private px = 1; // device px per world unit
@@ -30,6 +42,7 @@ export class Renderer {
   private stars: { x: number; y: number; p: number }[] = [];
   private time = 0;
   private glow = { l: 0, r: 0, p: 0 };
+  private hint = { text: '', a: 0, wait: 0 };
   private frozen = false; // paused: dt == 0
   private dt = 0;
   /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
@@ -101,6 +114,31 @@ export class Renderer {
   }
 
   /** Layered neon stroke: wide soft glow + colored line + white-hot core. */
+  /**
+   * Blur-free neon for parts drawn every frame: stacked translucent strokes fake the halo. `shadowBlur` on the live
+   * canvas is the single most expensive call on mobile Safari; the baked layers keep using the real thing.
+   */
+  private neonLite(c: CanvasRenderingContext2D, color: string, width: number, glow = 1): void {
+    c.save();
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    c.strokeStyle = color;
+    c.globalAlpha = 0.12 * glow;
+    c.lineWidth = width * 5;
+    c.stroke();
+    c.globalAlpha = 0.3 * glow;
+    c.lineWidth = width * 2.4;
+    c.stroke();
+    c.globalAlpha = 1;
+    c.lineWidth = width;
+    c.stroke();
+    c.strokeStyle = '#ffffff';
+    c.globalAlpha = 0.75;
+    c.lineWidth = width * 0.32;
+    c.stroke();
+    c.restore();
+  }
+
   private neon(c: CanvasRenderingContext2D, color: string, width: number, glow = 6): void {
     c.save();
     c.lineCap = 'round';
@@ -178,14 +216,158 @@ export class Renderer {
     c.fillRect(0, 0, w, h);
   }
 
-  private staticFor(zone: number): HTMLCanvasElement {
-    let cv = this.statics.get(zone);
+  /** Pre-rendered layers (rebuilt on resize / zone change): 0 = lacquered playfield surface, 1 = printed art, rails, shadows. */
+  private staticFor(zone: number, layer: 0 | 1): HTMLCanvasElement {
+    const key = zone * 2 + layer;
+    let cv = this.statics.get(key);
     if (!cv) {
       cv = document.createElement('canvas');
-      this.buildStatic(cv, ZONES[zone].palette, zone);
-      this.statics.set(zone, cv);
+      if (layer === 0) this.buildSurface(cv, ZONES[zone].palette, zone);
+      else this.buildStatic(cv, ZONES[zone].palette, zone);
+      this.statics.set(key, cv);
     }
     return cv;
+  }
+
+  /**
+   * The playfield itself: dark clearcoat over printed wood. Deep lacquer base, general-illumination pools from the
+   * lamps under the plastics, a glossy sheen band, fine grain, and the cabinet's dark sides outside the playfield.
+   * Everything here is baked once, so it costs one drawImage per frame.
+   */
+  private buildSurface(cv: HTMLCanvasElement, pal: Palette, zone: number): void {
+    const c = cv.getContext('2d')!;
+    cv.width = Math.round(W * this.px);
+    cv.height = Math.round(H * this.px);
+    c.setTransform(this.px, 0, 0, this.px, 0, 0);
+    // cabinet interior outside the playfield (top corners above the arch)
+    c.fillStyle = '#020207';
+    c.fillRect(0, 0, W, H);
+    c.save();
+    playfieldPath(c);
+    c.clip();
+    const base = c.createLinearGradient(0, 0, 0, H);
+    if (zone === 0) {
+      base.addColorStop(0, '#0d0f24');
+      base.addColorStop(0.45, '#0a0c1c');
+      base.addColorStop(1, '#05060f');
+    } else {
+      base.addColorStop(0, '#08180f');
+      base.addColorStop(0.45, '#06120b');
+      base.addColorStop(1, '#030805');
+    }
+    c.fillStyle = base;
+    c.fillRect(0, 0, W, H);
+    // general illumination: soft pools where the lamps under the plastics light the wood
+    c.globalCompositeOperation = 'lighter';
+    const pool = (x: number, y: number, r: number, col: string, a: number) => {
+      const g = c.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c.globalAlpha = a;
+      c.fillStyle = g;
+      c.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    pool(40, 46, 38, pal.violet, 0.16);
+    pool(40, 78, 22, pal.primary, 0.08);
+    pool(14, 112, 20, pal.secondary, 0.08);
+    pool(66, 112, 20, pal.secondary, 0.08);
+    pool(40, 140, 26, pal.primary, 0.07);
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+    // clearcoat sheen: a broad diagonal reflection of the cabinet lights across the glossy finish
+    const sh = c.createLinearGradient(10, 0, 70, 160);
+    sh.addColorStop(0, 'rgba(255,255,255,0)');
+    sh.addColorStop(0.36, 'rgba(255,255,255,0)');
+    sh.addColorStop(0.43, 'rgba(200,225,255,0.045)');
+    sh.addColorStop(0.5, 'rgba(255,255,255,0)');
+    sh.addColorStop(0.62, 'rgba(200,225,255,0.025)');
+    sh.addColorStop(0.68, 'rgba(255,255,255,0)');
+    c.fillStyle = sh;
+    c.fillRect(0, 0, W, H);
+    // fine grain so the large dark areas read as a printed surface, not an empty void
+    let seed = 1234 + zone;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    c.fillStyle = '#ffffff';
+    for (let i = 0; i < 2600; i++) {
+      c.globalAlpha = 0.015 + rnd() * 0.03;
+      c.fillRect(rnd() * W, rnd() * H, 0.22, 0.22);
+    }
+    c.globalAlpha = 1;
+    // the rails shade the wood next to them: soft inner edge darkening
+    c.lineJoin = 'round';
+    for (const line of WALLS) {
+      c.beginPath();
+      line.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+      c.strokeStyle = 'rgba(0,0,0,0.55)';
+      c.lineWidth = 5;
+      c.shadowColor = '#000';
+      c.shadowBlur = 3 * this.px;
+      c.stroke();
+    }
+    c.restore();
+  }
+
+  /** Every raised part's soft drop shadow, baked under the live-drawn parts (light from above, see SHADOW). */
+  private bakeShadows(c: CanvasRenderingContext2D, zone: number): void {
+    c.save();
+    c.translate(SHADOW.x, SHADOW.y);
+    c.fillStyle = 'rgba(0,0,0,0.6)';
+    c.shadowColor = 'rgba(0,0,0,0.9)';
+    c.shadowBlur = 1.4 * this.px;
+    for (const b of ZONES[zone].bumpers) {
+      c.beginPath();
+      c.arc(b.x, b.y, BUMPER.radius, 0, Math.PI * 2);
+      c.fill();
+    }
+    for (const mirror of [false, true]) {
+      c.beginPath();
+      SLING.left.forEach((p, i) => {
+        const x = mirror ? MIRROR_X - p.x : p.x;
+        if (i) c.lineTo(x, p.y); else c.moveTo(x, p.y);
+      });
+      c.closePath();
+      c.fill();
+    }
+    c.beginPath();
+    CORE.hull.forEach((p, i) => (i ? c.lineTo(CORE.x + p.x, CORE.y + p.y) : c.moveTo(CORE.x + p.x, CORE.y + p.y)));
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  /** Raised guide rails: soft cast shadow, dark gunmetal body, lit top bevel, a neon light strip set into the rail. */
+  private rails(c: CanvasRenderingContext2D, pal: Palette): void {
+    const path = (line: [number, number][], dx = 0, dy = 0) => {
+      c.beginPath();
+      line.forEach(([x, y], i) => (i ? c.lineTo(x + dx, y + dy) : c.moveTo(x + dx, y + dy)));
+    };
+    c.save();
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    for (const line of WALLS) {
+      path(line, SHADOW.x, SHADOW.y);
+      c.strokeStyle = 'rgba(0,0,0,0.75)';
+      c.lineWidth = 1.8;
+      c.shadowColor = '#000';
+      c.shadowBlur = 1.6 * this.px;
+      c.stroke();
+      c.shadowBlur = 0;
+      path(line);
+      c.strokeStyle = '#06070f';
+      c.lineWidth = 1.75;
+      c.stroke();
+      path(line);
+      c.strokeStyle = '#2b3352';
+      c.lineWidth = 1.3;
+      c.stroke();
+      path(line, -0.22, -0.3);
+      c.strokeStyle = 'rgba(190,205,240,0.55)';
+      c.lineWidth = 0.28;
+      c.stroke();
+      path(line);
+      this.neon(c, pal.wall, 0.34, 3.5);
+    }
+    c.restore();
   }
 
   private buildStatic(cv: HTMLCanvasElement, pal: Palette, zone: number): void {
@@ -195,22 +377,14 @@ export class Renderer {
     c.setTransform(this.px, 0, 0, this.px, 0, 0);
     c.clearRect(0, 0, W, H);
 
-    const g = c.createLinearGradient(0, H * 0.6, 0, H);
-    g.addColorStop(0, 'rgba(25,240,255,0)');
-    g.addColorStop(1, zone === 0 ? 'rgba(155,77,255,0.12)' : 'rgba(182,255,0,0.1)');
-    c.fillStyle = g;
-    c.fillRect(0, 0, W, H);
-
     // printed playfield art: skyline on the grid horizon, PCB traces, hazard-striped aprons
     drawSkyline(c, pal, zone);
     drawTraces(c, pal, zone);
     drawHazardStripes(c, pal);
 
-    for (const line of WALLS) {
-      c.beginPath();
-      line.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
-      this.neon(c, pal.wall, 0.9, 5);
-    }
+    // everything raised casts a shadow onto the print, then the rails sit on top
+    this.bakeShadows(c, zone);
+    this.rails(c, pal);
     // Inner arch echo
     c.beginPath();
     c.arc(45, 45, 41.5, Math.PI * 1.02, Math.PI * 1.98);
@@ -288,8 +462,10 @@ export class Renderer {
     c.rect(-4, 0, W + 8, H);
     c.clip();
 
-    this.drawBackdrop(t, dt, pal);
-    c.drawImage(this.staticFor(t.zone), 0, 0, W, H);
+    c.drawImage(this.staticFor(t.zone, 0), 0, 0, W, H);
+    // the street grid and rain read as reflections in the clearcoat, so they sit between the surface and the print
+    this.drawBackdrop(t, dt, pal, 0.6);
+    c.drawImage(this.staticFor(t.zone, 1), 0, 0, W, H);
     this.drawBleed(t, pal);
     this.drawGiDip(t);
     this.drawInserts(t, pal);
@@ -311,7 +487,7 @@ export class Renderer {
     this.drawBall(t, pal);
     this.fx.draw(c);
     this.drawPopups(t, pal);
-    if (hint) hint.split('\n').forEach((line, i) => this.textCrisp(line, 40, 123 + i * 4.2, 2.6, '#ffe95c'));
+    this.drawHint(hint, input);
     this.drawTouchGlow(pal);
     this.drawTension(t, pal);
     if (t.phase === 'warp') this.drawWarp(t, pal);
@@ -331,12 +507,13 @@ export class Renderer {
     }
   }
 
-  private drawBackdrop(t: Table, dt: number, pal: Palette): void {
+  private drawBackdrop(t: Table, dt: number, pal: Palette, fade = 1): void {
     const c = this.ctx;
     // Rain (zone 1: green matrix glyphs, zone 2 uses same system)
     c.save();
     if (t.zone === 0) {
       c.strokeStyle = pal.rain;
+      c.globalAlpha = fade;
       c.lineWidth = 0.18;
       c.beginPath();
       for (const d of this.drops) {
@@ -354,13 +531,13 @@ export class Renderer {
       for (const d of this.drops) {
         d.y += d.v * 0.5 * dt;
         if (d.y > H) Object.assign(d, this.newDrop(false));
-        c.globalAlpha = 0.25 + 0.5 * ((d.x * 7) % 1);
+        c.globalAlpha = (0.25 + 0.5 * ((d.x * 7) % 1)) * fade;
         c.fillText(d.ch, d.x % W, d.y);
       }
       // starfield blink
       c.fillStyle = '#fff';
       for (const s of this.stars) {
-        c.globalAlpha = 0.15 + 0.35 * Math.abs(Math.sin(this.time * 2 + s.p));
+        c.globalAlpha = (0.15 + 0.35 * Math.abs(Math.sin(this.time * 2 + s.p))) * fade;
         c.fillRect(s.x, s.y, 0.5, 0.5);
       }
     }
@@ -376,18 +553,49 @@ export class Renderer {
       c.moveTo(40, yh);
       c.lineTo(40 + i * 13, H + 4);
     }
-    c.globalAlpha = 0.16;
+    c.globalAlpha = (0.16) * fade;
     c.stroke();
     const N = 9;
     for (let k = 0; k < N; k++) {
       const z = ((k + (this.time * 0.5) % 1) / N);
       const y = yh + (H + 4 - yh) * z * z;
-      c.globalAlpha = 0.06 + 0.2 * z;
+      c.globalAlpha = (0.06 + 0.2 * z) * fade;
       c.beginPath();
       c.moveTo(0, y);
       c.lineTo(W, y);
       c.stroke();
     }
+    c.restore();
+  }
+
+  /**
+   * Launch hint: a small dark pill above the flipper zone (below the 1-2-3 inserts), fading in a moment after the ball
+   * reaches the plunger and fading out as soon as the player starts pulling, so it never covers live play.
+   */
+  private drawHint(text: string, input: TableInput): void {
+    const h = this.hint;
+    if (text) {
+      if (!h.text) h.wait = 0.45;
+      h.text = text;
+    }
+    h.wait = Math.max(0, h.wait - this.dt);
+    const target = text && !input.plunger && h.wait <= 0 ? 1 : 0;
+    h.a += (target - h.a) * (1 - Math.exp(-this.dt * (target ? 6 : 16)));
+    if (!text && h.a < 0.02) { h.text = ''; h.a = 0; }
+    if (h.a < 0.02 || !h.text) return;
+    const c = this.ctx;
+    const lines = h.text.split('\n');
+    const y0 = 117.4;
+    c.save();
+    c.globalAlpha = h.a;
+    c.fillStyle = 'rgba(4,5,12,0.78)';
+    c.strokeStyle = 'rgba(255,233,92,0.45)';
+    c.lineWidth = 0.2;
+    c.beginPath();
+    c.roundRect(40 - 17, y0 - 2.6, 34, 3.4 * lines.length + 1.8, 1.6);
+    c.fill();
+    c.stroke();
+    lines.forEach((line, i) => this.textCrisp(line, 40, y0 + i * 3.4, 2.3, i ? '#ffe95c' : '#ffffff'));
     c.restore();
   }
 
@@ -427,6 +635,11 @@ export class Renderer {
   /** Light spilling onto the playfield floor from the ball, active bumpers and lit targets. */
   private drawBleed(t: Table, pal: Palette): void {
     for (const b of t.bumpers) this.bloom(b.x, b.y, b.r * 3.4, b.color, 0.1 + 0.4 * b.flash);
+    for (const s of t.slings) {
+      if (s.flash < 0.02) continue; // the kicker lamp under the plastic lights the wood around it
+      const [p0, p1, p2] = s.pts;
+      this.bloom((p0.x + p1.x + p2.x) / 3 + s.nx * 3, (p0.y + p1.y + p2.y) / 3 + s.ny * 3, 16, pal.secondary, 0.5 * s.flash);
+    }
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 4);
     if (t.zone === 0 && t.warpLit) this.bloom(WARP.hole.x, WARP.hole.y, 16, pal.accent, 0.22 + 0.12 * pulse);
     if (t.zone === 1 && t.jackpotLit) this.bloom(JACKPOT.x, JACKPOT.y, 14, pal.accent, 0.2 + 0.12 * pulse);
@@ -604,22 +817,27 @@ export class Renderer {
       c.lineTo(p1.x, p1.y);
       c.lineTo(p2.x, p2.y);
       c.closePath();
+      // smoked acrylic plastic: solid and dark, lit from inside only when the kicker fires
       const g = c.createLinearGradient(p1.x, p1.y, s.a.x + s.nx * 6, s.a.y + s.ny * 6);
-      g.addColorStop(0, 'rgba(6,8,18,0.9)');
-      g.addColorStop(1, 'rgba(20,10,30,0.55)');
+      g.addColorStop(0, '#0b0d1c');
+      g.addColorStop(1, '#1a1030');
       c.fillStyle = g;
       c.fill();
       c.save();
       c.fillStyle = pal.secondary;
-      c.globalAlpha = 0.1 + f * 0.45;
+      c.globalAlpha = 0.06 + f * 0.4;
       c.fill();
+      // bevelled plastic edge catching the overhead light
+      c.strokeStyle = 'rgba(200,210,255,0.22)';
+      c.lineWidth = 0.25;
+      c.stroke();
       c.restore();
 
       // internal truss bracing: inset triangle + struts to the corners + a diagonal cross-brace
       c.save();
       c.strokeStyle = pal.secondary;
-      c.globalAlpha = 0.38 + f * 0.4;
-      c.lineWidth = 0.2;
+      c.globalAlpha = 0.22 + f * 0.5;
+      c.lineWidth = 0.18;
       c.beginPath();
       c.moveTo(q0.x, q0.y); c.lineTo(q1.x, q1.y); c.lineTo(q2.x, q2.y); c.closePath();
       c.moveTo(p0.x, p0.y); c.lineTo(q0.x, q0.y);
@@ -635,7 +853,7 @@ export class Renderer {
       c.moveTo(p0.x, p0.y);
       c.lineTo(p1.x, p1.y);
       c.lineTo(p2.x, p2.y);
-      this.neon(c, f > 0.1 ? '#ffffff' : pal.secondary, 0.7, 4 + f * 6);
+      this.neonLite(c, f > 0.1 ? '#ffffff' : pal.secondary, 0.42, 0.45 + f * 1.2);
 
       // rubber band on the playfield face: compresses then rebounds after a hit
       const bulge = -1.5 * f * Math.cos((1 - f) * Math.PI * 2.6);
@@ -654,11 +872,8 @@ export class Renderer {
       c.stroke();
       band();
       c.strokeStyle = f > 0.1 ? '#ffffff' : pal.secondary;
-      c.shadowColor = pal.secondary;
-      c.shadowBlur = this.blur(c, 4 + f * 8);
       c.lineWidth = 0.55;
       c.stroke();
-      c.shadowBlur = 0;
       c.setLineDash([0.5, 0.9]); // rubber ridges
       c.strokeStyle = 'rgba(255,255,255,0.4)';
       c.lineWidth = 0.2;
@@ -745,7 +960,7 @@ export class Renderer {
       // neon ring just inside the chrome
       c.beginPath();
       c.arc(x, y, r - 1.45, 0, Math.PI * 2);
-      this.neon(c, hot ? '#ffffff' : b.color, 0.55, 5 + f * 12);
+      this.neonLite(c, hot ? '#ffffff' : b.color, 0.55, 0.8 + f * 1.2);
 
       // spinning turbine blades (speed up on impact)
       const spin = this.time * (1.2 + f * 14) * (b.x < 40 ? 1 : -1);
@@ -990,66 +1205,80 @@ export class Renderer {
   }
 
   /** Mechanical flippers: tapered metal body, dark rubber hitting surface, neon edge trim, chrome pivot pin. */
+  /**
+   * Flippers: solid pearl-white bats with a neon rubber ring, so they are the highest-contrast thing at the bottom of
+   * the table. A cast shadow (same light as everything else) lifts them off the playfield; holding one lights the
+   * rubber white-hot and throws light on the wood. No shadowBlur: the glow is a cheap additive light pool.
+   */
   private drawFlippers(t: Table, pal: Palette): void {
     const c = this.ctx;
+    const r = FLIPPER.radius;
+    const tipR = r * 0.6;
+    const tip = FLIPPER.length - tipR; // tip cap centre: the tapered tip ends exactly at FLIPPER.length
+    const body = (grow = 0) => {
+      c.beginPath();
+      c.moveTo(0, -r - grow);
+      c.lineTo(tip, -tipR - grow);
+      c.arc(tip, 0, tipR + grow, -Math.PI / 2, Math.PI / 2);
+      c.lineTo(0, r + grow);
+      c.arc(0, 0, r + grow, Math.PI / 2, -Math.PI / 2);
+      c.closePath();
+    };
     const one = (px: number, py: number, ang: number, held: boolean, side: number) => {
       // side: local-y sign of the TOP (ball-hitting) face: left flipper = -1, right flipper = +1
+      const midX = px + Math.cos(ang) * FLIPPER.length * 0.5, midY = py + Math.sin(ang) * FLIPPER.length * 0.5;
+      if (held) this.bloom(midX, midY, 13, pal.primary, 0.32);
+      // cast shadow: hard core + soft fringe
+      c.save();
+      c.translate(px + SHADOW.x, py + SHADOW.y);
+      c.rotate(ang);
+      body(0.35);
+      c.fillStyle = 'rgba(0,0,0,0.28)';
+      c.fill();
+      body();
+      c.fillStyle = 'rgba(0,0,0,0.5)';
+      c.fill();
+      c.restore();
+
       c.save();
       c.translate(px, py);
       c.rotate(ang);
-      const r = FLIPPER.radius;
-      const tipR = r * 0.6;
-      const tip = FLIPPER.length - tipR; // tip cap centre: the tapered tip ends exactly at FLIPPER.length
-      const body = () => {
-        c.beginPath();
-        c.moveTo(0, -r);
-        c.lineTo(tip, -tipR);
-        c.arc(tip, 0, tipR, -Math.PI / 2, Math.PI / 2);
-        c.lineTo(0, r);
-        c.arc(0, 0, r, Math.PI / 2, -Math.PI / 2);
-        c.closePath();
-      };
-      // brushed-metal body, lit from the hitting side
+      // pearl plastic bat, lit from above: bright on the top face, shading toward the underside
       const g = c.createLinearGradient(0, side * r, 0, -side * r);
-      g.addColorStop(0, '#56658a');
-      g.addColorStop(0.4, '#232b47');
-      g.addColorStop(1, '#0a0d1b');
-      body();
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.6, '#eef2fb');
+      g.addColorStop(1, '#aab4cf');
+      // the bat is drawn a hair wider than its collider so it reads as a solid paddle at phone size
+      body(0.2);
+      c.fillStyle = '#05060c';
+      c.fill();
+      body(0.05);
+      c.fillStyle = held ? '#ffffff' : pal.primary; // coloured rubber ring (the part that actually hits the ball)
+      c.fill();
+      body(-0.32);
       c.fillStyle = g;
       c.fill();
-      if (held) {
-        body();
-        c.fillStyle = 'rgba(255,255,255,0.22)';
-        c.fill();
-      }
-      // dark rubberised hitting surface with ridges
-      c.save();
-      c.lineCap = 'round';
+      // rubber sheen on the hitting face
       c.beginPath();
-      c.moveTo(r * 0.6, side * r * 0.74);
-      c.lineTo(tip, side * tipR * 0.72);
-      c.strokeStyle = '#05060b';
-      c.lineWidth = 0.62;
+      c.moveTo(r * 0.8, side * (r - 0.12));
+      c.lineTo(tip, side * (tipR - 0.12));
+      c.strokeStyle = 'rgba(255,255,255,0.6)';
+      c.lineWidth = 0.12;
       c.stroke();
-      c.setLineDash([0.35, 0.8]);
-      c.strokeStyle = 'rgba(255,255,255,0.28)';
-      c.lineWidth = 0.14;
+      // moulded logo groove + specular streak on the plastic
       c.beginPath();
-      c.moveTo(r * 0.6, side * r * 0.74);
-      c.lineTo(tip, side * tipR * 0.72);
+      c.moveTo(r * 1.4, 0);
+      c.lineTo(tip - 1, 0);
+      c.strokeStyle = 'rgba(40,50,80,0.35)';
+      c.lineWidth = 0.22;
       c.stroke();
-      c.restore();
-      // gloss line
       c.beginPath();
-      c.moveTo(r * 1.6, -side * r * 0.1);
-      c.lineTo(tip * 0.85, -side * tipR * 0.15);
-      c.strokeStyle = 'rgba(255,255,255,0.2)';
-      c.lineWidth = 0.16;
+      c.moveTo(r * 1.3, side * r * 0.35);
+      c.lineTo(tip * 0.8, side * tipR * 0.3);
+      c.strokeStyle = 'rgba(255,255,255,0.9)';
+      c.lineWidth = 0.2;
       c.stroke();
-      // glowing neon edge trim
-      body();
-      this.neon(c, held ? '#ffffff' : pal.primary, 0.5, held ? 10 : 5);
-      // metallic pivot pin
+      // chrome pivot cap
       const pin = c.createRadialGradient(-0.3, -0.35, 0.05, 0, 0, 1.0);
       pin.addColorStop(0, '#ffffff');
       pin.addColorStop(0.45, '#aab4d0');
@@ -1141,20 +1370,18 @@ export class Renderer {
     c.fill();
 
     c.save();
-    c.shadowColor = pal.primary;
-    c.shadowBlur = this.blur(c, 7);
+    // polished steel: the brightest object on the table (no shadowBlur; the floor light pool is the glow)
     const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.42, br * 0.05, p.x, p.y, br * 1.05);
     g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.14, '#f1f6ff');
-    g.addColorStop(0.38, '#b4c0d8');
-    g.addColorStop(0.62, '#5a688a');
-    g.addColorStop(0.83, '#222945');
-    g.addColorStop(1, '#0a0d1c');
+    g.addColorStop(0.2, '#ffffff');
+    g.addColorStop(0.42, '#d3dbee');
+    g.addColorStop(0.66, '#7d8bad');
+    g.addColorStop(0.86, '#353e5e');
+    g.addColorStop(1, '#151a30');
     c.fillStyle = g;
     c.beginPath();
     c.arc(p.x, p.y, br, 0, Math.PI * 2);
     c.fill();
-    c.shadowBlur = 0;
 
     // environment reflection (clipped to the sphere): neon sign glow below, bright horizon, window glint above
     c.beginPath();
@@ -1183,7 +1410,11 @@ export class Renderer {
     c.fillStyle = '#ffffff';
     c.globalAlpha = 0.95;
     c.beginPath();
-    c.ellipse(p.x - br * 0.4, p.y - br * 0.46, br * 0.26, br * 0.15, -0.65, 0, Math.PI * 2);
+    c.ellipse(p.x - br * 0.4, p.y - br * 0.46, br * 0.32, br * 0.19, -0.65, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 0.7; // secondary glint: the second lamp in the backbox
+    c.beginPath();
+    c.arc(p.x + br * 0.34, p.y - br * 0.5, br * 0.08, 0, Math.PI * 2);
     c.fill();
     c.globalAlpha = 0.55;
     c.strokeStyle = pal.secondary;
@@ -1191,11 +1422,12 @@ export class Renderer {
     c.beginPath();
     c.arc(p.x, p.y, br * 0.9, 0.25, 1.2);
     c.stroke();
-    c.globalAlpha = 0.5;
-    c.strokeStyle = '#05060c';
-    c.lineWidth = br * 0.07;
+    // crisp dark edge: separates the ball from bright lamps and white flippers at speed
+    c.globalAlpha = 0.85;
+    c.strokeStyle = '#03040a';
+    c.lineWidth = br * 0.1;
     c.beginPath();
-    c.arc(p.x, p.y, br, 0, Math.PI * 2);
+    c.arc(p.x, p.y, br + br * 0.03, 0, Math.PI * 2);
     c.stroke();
     c.restore();
   }

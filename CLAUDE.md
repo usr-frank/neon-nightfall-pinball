@@ -5,7 +5,7 @@ Keep `README.md` up to date when behaviour, controls or setup change, and tell t
 ## Stack
 Vite 5 + TypeScript (strict) + Canvas 2D + `@dimforge/rapier2d-compat` (WASM embedded, `await RAPIER.init()`).
 `npm run build` = `tsc --noEmit && vite build`. `npm test` = headless Table tests (esbuild + Node, ~5s). Deploy: `.github/workflows/deploy.yml` (push to `main` → GitHub Pages). `vite.config.ts` has `base: './'`.
-Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (gated by `import.meta.env.DEV`).
+Dev server only: `window.__nnp` exposes the `Table` and `window.__nnpR` the `Renderer` for debugging/screenshots (gated by `import.meta.env.DEV`).
 
 ## File layout
 - `index.html` — locked viewport (`user-scalable=no`), `touch-action: none`, fixed body, `#amb` surround canvas (z 0) under `#game` (z 1), Win95-style DOM overlay (`#overlay`, z 2, Launch/Restart).
@@ -157,6 +157,14 @@ Game over with a top-5 score (`nnp-scores` JSON `[{n,s}]`, `nnp-init` last initi
 - **Hor+ with a gameplay cap**: the table is always 9:16 (like a remaster capping aspect so the rules can't change); extra screen area is purely decorative (`Ambient`). Input is window-level and maps through the game canvas, so taps on the surround behave as before.
 - **Frame governor** (`GOVERNOR`): EMA of update+draw CPU ms per frame (not the frame interval, so 30 Hz low-power caps don't count); > `budgetMs` 10 for 2 s → next level of `levels` [1, 0.8, 0.65, 0.5] via `Renderer.setQuality` (multiplies the capped DPR, never below 1 device px per CSS px; rebuilds the static layers); < 45% of budget for 12 s → one level back up. Level ≥ 2 sets `Ambient.lite` (no rain). Only sampled during play; reset while paused / in menus / hidden.
 - **Classic toggle**: `Renderer.crtOn` (settings checkbox `#opt-crt`, `nnp-crt`, default on) gates the CRT overlay.
+
+## Rendering: physical cabinet look
+- **Two baked layers per zone** (`Renderer.staticFor(zone, 0|1)`, key `zone*2+layer`, rebuilt on resize / quality change): layer 0 `buildSurface` = clearcoat playfield (lacquer gradient clipped to `playfieldPath`, GI light pools, diagonal sheen, grain, rail inner shading); layer 1 `buildStatic` = printed art (skyline, traces, hazard stripes), `bakeShadows` (bumpers from `ZONES[z].bumpers`, both slings, CORE hull) and `rails` (cast shadow, gunmetal body, lit bevel, baked neon strip). Frame order: surface → `drawBackdrop(…, fade 0.6)` (grid + rain read as reflections) → art layer → live parts.
+- **One light rig**: `SHADOW` {0.55, 0.95} is the offset every raised part's shadow uses (baked ones, the flipper shadows, the ball's contact shadow). New raised parts should use it.
+- **No live `shadowBlur` on hot paths**: use `neonLite()` (stacked translucent strokes) for anything drawn every frame; `neon()` (real blur) is for baked layers. Glows on the live canvas are `bloom()` light pools. Slings, flippers, bumper rings and the ball are blur-free; inserts, portal, core, lock still use capped blur (candidates for the next perf pass).
+- **Flippers**: pearl bat drawn 0.2u wider than its collider (`body(grow)`), `pal.primary` rubber ring (white while held + a bloom), specular streak, chrome pivot, two-layer cast shadow.
+- **Launch hint** (`Renderer.drawHint`): dark pill at y≈117 (below the 1-2-3 inserts, above the flipper zone), fades in 0.45 s into the serve and out as soon as the plunger is held. Copy from main.ts uses `Input.touchUI` (initial `pointer: coarse`, then last input: pointer type vs keyboard).
+- Dev hooks: `window.__nnp` (Table) and `window.__nnpR` (Renderer), dev server only — handy for dumping baked layers (`__nnpR.staticFor(0, 1).toDataURL()`).
 
 ## Visual / audio notes
 - **GI dip**: `Table.giDip` (0..1, decays 3.2/s) is set when a big coil fires (plunger release 0.5, breach 0.6, lock 0.7, knocker/multiball/root 1). `Renderer.drawGiDip` darkens the art with a 30 Hz shimmer *under* the inserts, which stay bright like controlled lamps.
