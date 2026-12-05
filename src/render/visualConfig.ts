@@ -37,20 +37,10 @@ export const visualConfig = {
     maxDpr: 2,
   },
 
-  /** CRT overlay (scanlines + vignette + flicker), screen space. `enabled` is the settings toggle (nnp-crt). */
-  crt: {
-    enabled: true,
-    scanlinePitch: 0.7, // world units between dark lines (min 2 device px)
-    scanlineAlpha: 0.2,
-    vignetteAlpha: 0.6,
-    flicker: 0.08, // overlay alpha = 1 - flicker + flicker * sin(t * flickerHz)
-    flickerHz: 47,
-  },
-
   /**
    * Table illumination, shared by both backends. The playfield lacquer is a lit deep blue rather than black;
    * `gi` scales the general-illumination light pools baked into the playfield and `vignette` scales every
-   * edge darkening (playfield texture, glass overlay, CRT vignette). Raise `gi` / lower `vignette` for a brighter
+   * edge darkening (playfield texture, glass overlay). Raise `gi` / lower `vignette` for a brighter
    * cabinet; re-check the ball contrast (see CLAUDE.md) after making anything brighter.
    */
   lighting: { gi: 1.8, vignette: 0.5 },
@@ -78,12 +68,10 @@ export const visualConfig = {
     h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4,
   },
 
-  /** PixiJS backend: post-processing (pixi-filters v6). In `lowPowerMode` the CRT filter is off and bloom runs at `lowPower.bloomQuality`. */
+  /** PixiJS backend: post-processing (pixi-filters v6). In `lowPowerMode` bloom runs at `lowPower.bloomQuality`. */
   pixi: {
     /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
     bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
-    /** CRTFilter on the whole cabinet. curvature stays 0 so touch positions never skew. Also gated by `crt.enabled`. */
-    crtFilter: { curvature: 0, lineWidth: 1, lineContrast: 0.12, noise: 0.03, vignetting: 0.25, vignettingAlpha: 0.6, timeSpeed: 0.5 },
     /** Pool sizes (allocated once at init). Trail segments per ball = `trail.max - 1`. */
     pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
     /**
@@ -110,7 +98,7 @@ export const visualConfig = {
     lightShow: { speed: 120, width: 8, life: 1.6, bloomPulse: 0.8, bloomDecay: 3, attractEvery: 1.9 },
     /** How far the emissive layer dims in busy moments (multiball, overclock, light show) to keep the ball on top (0.34 since the brighter playfield). */
     duck: 0.34,
-    /** lowPowerMode on Pixi: CRT filter off and bloom blur quality down to this. */
+    /** lowPowerMode on Pixi: bloom blur quality down to this. */
     lowPower: { bloomQuality: 2 },
     /** Auto downgrade: average frame interval above `frameMs` for `holdS` seconds of play -> lowPowerMode. */
     perfGuard: { frameMs: 22, holdS: 2 },
@@ -120,7 +108,7 @@ export const visualConfig = {
 
   /**
    * Mobile low-power mode: the renderer starts at a reduced resolution and skips decorative animation
-   * (Canvas: governor level 1 + no surround rain; Pixi: no CRT filter, bloom quality 2). Off by default; the
+   * (Canvas: governor level 1 + no surround rain; Pixi: bloom quality 2). Off by default; the
    * frame governor still steps quality down on its own when a device struggles. `?lowpower` in the URL turns it on.
    */
   lowPowerMode: false,

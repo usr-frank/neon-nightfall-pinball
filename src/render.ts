@@ -40,7 +40,6 @@ function playfieldPath(c: CanvasRenderingContext2D): void {
  */
 const WIRE = visualConfig.wireform;
 const BL = visualConfig.bloom;
-const CRT = visualConfig.crt;
 /** Point, unit normal and height of the wireform at t in [0, 1]. */
 function wireAt(t: number): { x: number; y: number; nx: number; ny: number; h: number } {
   const { p0, c, p1 } = WIRE, u = 1 - t;
@@ -61,7 +60,6 @@ interface Streak { a: number; s: number; o: number; l: number }
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private statics = new Map<number, HTMLCanvasElement>(); // cached layers: key zone * 3 + (0 surface | 1 art | 2 overhead)
-  private crt = document.createElement('canvas');
   private dmdCache = { text: '', cols: [] as number[] };
   private px = 1; // device px per world unit
   private drops: Drop[] = [];
@@ -88,8 +86,6 @@ export class Renderer {
   private packets = 0; // data packets running along the wireform (phase 0..1)
   private frozen = false; // paused: dt == 0
   private dt = 0;
-  /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
-  crtOn = true;
   /** The player's status face this frame (from the snapshot; set by Canvas2DRenderer before draw). */
   face: FaceSnapshot | null = null;
   private faceCv: HTMLCanvasElement | null = null;
@@ -134,7 +130,6 @@ export class Renderer {
     this.canvas.height = Math.round(CANVAS_H * this.px);
     this.statics.clear();
     this.sprites.clear();
-    this.buildCrt();
     sizeDomOverlays(s); // DOM dialogs share the table's size; 1em = 4 world units
   }
 
@@ -255,24 +250,6 @@ export class Renderer {
     c.fillStyle = raised ? '#404040' : '#ffffff';
     c.fillRect(x, y + h - t, w, t);
     c.fillRect(x + w - t, y, t, h);
-  }
-
-  private buildCrt(): void {
-    const w = this.canvas.width, h = this.canvas.height;
-    this.crt.width = w;
-    this.crt.height = h;
-    const c = this.crt.getContext('2d')!;
-    c.clearRect(0, 0, w, h);
-    // scanlines: ~1 dark line every ~0.9 world units
-    const pitch = Math.max(2, Math.round(this.px * CRT.scanlinePitch));
-    c.fillStyle = `rgba(0,0,0,${CRT.scanlineAlpha})`;
-    for (let y = 0; y < h; y += pitch) c.fillRect(0, y, w, Math.max(1, Math.round(pitch / 2)));
-    // vignette
-    const g = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.72);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, `rgba(0,0,0,${CRT.vignetteAlpha * visualConfig.lighting.vignette})`);
-    c.fillStyle = g;
-    c.fillRect(0, 0, w, h);
   }
 
   /**
@@ -712,15 +689,6 @@ export class Renderer {
     // ---- backglass header: static (no shake), drawn last so nothing from the table can overlap it
     c.setTransform(this.px, 0, 0, this.px, 0, 0);
     this.drawBackglass(t, pal);
-
-    // CRT overlay is screen-space (no shake); the settings toggle turns it off for a clean modern look
-    if (this.crtOn) {
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.save();
-      c.globalAlpha = 1 - CRT.flicker + CRT.flicker * Math.sin(this.time * CRT.flickerHz);
-      c.drawImage(this.crt, 0, 0);
-      c.restore();
-    }
   }
 
   private drawBackdrop(t: Table, dt: number, pal: Palette, fade = 1): void {

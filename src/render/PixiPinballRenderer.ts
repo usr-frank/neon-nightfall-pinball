@@ -2,7 +2,7 @@
  * PixiJS v8 backend for the `PinballRenderer` contract. Reads ONLY the `RenderSnapshot` (never the Table), so it
  * cannot change the game. Scene graph:
  *
- *   app.stage  [CRTFilter]                                   screen space (CSS px)
+ *   app.stage                                                screen space (CSS px)
  *   └ cabinet  (scale = CSS px per world unit)
  *     └ worldContainer  (camera shake + lock zoom; y offset = backglass header)
  *       ├ bgLayer         baked playfield + static shadows / AO + GI dip
@@ -18,7 +18,7 @@
  * and shows / hides pooled objects.
  */
 import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from 'pixi.js';
-import { AdvancedBloomFilter, CRTFilter } from 'pixi-filters';
+import { AdvancedBloomFilter } from 'pixi-filters';
 import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
 import { MARQUEE_SPEED } from '../sysop';
@@ -109,7 +109,6 @@ export class PixiPinballRenderer implements PinballRenderer {
   private hud = new Container();
   private glass = new Container();
   private bloom: AdvancedBloomFilter | null = null;
-  private crt: CRTFilter | null = null;
   private screenRect = new Rectangle();
   private ambient: Ambient | null = null;
   private ambientState = { zone: 0, bumpers: [] as AmbientState['bumpers'], overclock: false, giDip: 0 };
@@ -242,11 +241,6 @@ export class PixiPinballRenderer implements PinballRenderer {
       blur: pc.bloom.blur, quality: pc.bloom.quality,
     });
     this.bloom.blendMode = 'add'; // the bloomed neon adds onto the table instead of covering it
-    const cf = pc.crtFilter;
-    this.crt = new CRTFilter({
-      curvature: cf.curvature, lineWidth: cf.lineWidth, lineContrast: cf.lineContrast, noise: cf.noise,
-      vignetting: cf.vignetting, vignettingAlpha: cf.vignettingAlpha * visualConfig.lighting.vignette,
-    });
     this.applyFilters();
     this.reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     for (let i = 0; i < 4; i++) this.waves.push({ x: 0, y: 0, t: 0, color: 0xffffff, on: false });
@@ -275,7 +269,6 @@ export class PixiPinballRenderer implements PinballRenderer {
     const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
     if (s.zone !== this.zone) this.setZone(s.zone, pal);
     this.applyFilters();
-    if (this.crt) this.crt.time += dt * visualConfig.pixi.crtFilter.timeSpeed * 60;
 
     this.camera(s);
     this.lightShow(s, pal);
@@ -357,7 +350,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     destroyTextures();
-    this.bloom = this.crt = null;
+    this.bloom = null;
     this.ambient = null;
     this.built = false;
   }
@@ -369,7 +362,6 @@ export class PixiPinballRenderer implements PinballRenderer {
   private applyFilters(): void {
     const low = visualConfig.lowPowerMode, pc = visualConfig.pixi;
     const wantBloom = pc.bloom.enabled && !!this.bloom;
-    const wantCrt = !low && visualConfig.crt.enabled && !!this.crt;
     if (this.bloom) {
       const q = low ? pc.lowPower.bloomQuality : pc.bloom.quality;
       if (this.bloom.quality !== q) this.bloom.quality = q;
@@ -381,8 +373,6 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
     const em = this.layers.emissive;
     if (wantBloom !== (em.filters != null && (em.filters as readonly unknown[]).length > 0)) em.filters = wantBloom ? [this.bloom!] : null;
-    const st = this.app.stage;
-    if (wantCrt !== (st.filters != null && (st.filters as readonly unknown[]).length > 0)) st.filters = wantCrt ? [this.crt!] : null;
   }
 
   // =============================================================================================================

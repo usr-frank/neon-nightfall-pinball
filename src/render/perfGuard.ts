@@ -2,7 +2,7 @@
  * Auto downgrade for weak GPUs (DOM-free, so it is unit-tested headless).
  *
  * The frame governor (src/governor.ts) watches CPU time; this watches the *frame interval*, which also includes
- * GPU time that the CPU never sees (bloom, CRT). If the smoothed interval stays above `limitMs` for `holdS`
+ * GPU time that the CPU never sees (bloom). If the smoothed interval stays above `limitMs` for `holdS`
  * seconds of active play, `sample()` returns true once: the caller switches `visualConfig.lowPowerMode` on.
  * Pauses, menus, hidden tabs and single hitches (> 250 ms) restart the count.
  */
