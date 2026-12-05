@@ -2,7 +2,7 @@ export type Sfx =
   | 'flip' | 'bumper' | 'sling' | 'plunger' | 'drain' | 'launch' | 'over'
   | 'warp' | 'warpback' | 'ready' | 'jackpot' | 'overclock' | 'nudge' | 'tilt' | 'warn'
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
-  | 'root' | 'rootend' | 'knock';
+  | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown';
 
 /** Pure Web Audio oscillator synth: no audio files. */
 export class AudioSynth {
@@ -10,6 +10,8 @@ export class AudioSynth {
   private master: GainNode | null = null;
   private lastFlip = 0;
   private noiseBuf: AudioBuffer | null = null;
+  private hums: (null | { o: OscillatorNode; g: GainNode })[] = [null, null];
+  private lastEos = 0;
   muted = false;
 
   /** Call from a user gesture (pointerdown/up, touchend, keydown). */
@@ -65,6 +67,34 @@ export class AudioSynth {
     o.stop(t + dur + 0.02);
   }
 
+  /**
+   * Held-flipper buzz. Modern machines hold a flipper up by pulsing 50 V for ~1 ms every 12 ms, which you can hear as
+   * a faint ~83 Hz hum while a button is held. `side` 0 = left, 1 = right.
+   */
+  hum(side: 0 | 1, on: boolean, hz: number): void {
+    const c = this.ctx;
+    if (!c || !this.master || c.state !== 'running') return;
+    const cur = this.hums[side];
+    if (on && !this.muted && !cur) {
+      const o = c.createOscillator();
+      o.type = 'square';
+      o.frequency.value = hz * (side ? 1.007 : 1); // two coils never quite agree: a slow beat when both are held
+      const f = c.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 380;
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, c.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.035, c.currentTime + 0.06);
+      o.connect(f).connect(g).connect(this.master);
+      o.start();
+      this.hums[side] = { o, g };
+    } else if ((!on || this.muted) && cur) {
+      cur.g.gain.setTargetAtTime(0.0001, c.currentTime, 0.015);
+      cur.o.stop(c.currentTime + 0.08);
+      this.hums[side] = null;
+    }
+  }
+
   /** Filtered noise burst: mechanical transients (clicks, cracks, solenoid slaps, risers). */
   private noise(dur: number, vol: number, type: BiquadFilterType, f0: number, f1 = f0, delay = 0, q = 1): void {
     const c = this.ctx;
@@ -95,12 +125,25 @@ export class AudioSynth {
         const now = performance.now();
         if (now - this.lastFlip < 60) return;
         this.lastFlip = now;
-        this.noise(0.025, 0.55, 'highpass', 3200, 1800); // solenoid click
-        this.tone('square', 190, 55, 0.07, 0.5);
-        this.tone('triangle', 90, 40, 0.09, 0.6);
-        this.tone('sine', 62, 34, 0.12, 0.5, 0.01); // cabinet thump
+        // coil fires: plunger slams into the coil + cabinet thump (the end-of-stroke clack follows as 'eos')
+        this.noise(0.025, 0.45, 'highpass', 3200, 1800);
+        this.tone('square', 190, 55, 0.07, 0.42);
+        this.tone('triangle', 90, 40, 0.09, 0.55);
+        this.tone('sine', 62, 34, 0.12, 0.5, 0.01);
         break;
       }
+      case 'eos': { // flipper bat hits its end-of-stroke stop: short, bright, metallic
+        const now = performance.now();
+        if (now - this.lastEos < 60) return;
+        this.lastEos = now;
+        this.noise(0.018, 0.5, 'bandpass', 4200, 2600, 0, 3);
+        this.tone('triangle', 1250, 700, 0.03, 0.18);
+        break;
+      }
+      case 'flipdown': // released: the return spring drops the bat back onto its rubber rest stop
+        this.noise(0.03, 0.22, 'lowpass', 900, 300);
+        this.tone('sine', 110, 55, 0.06, 0.28);
+        break;
       case 'bumper':
         // sub-bass thud + escalating synth ping, with a rubber/metal snap on top
         this.noise(0.03, 0.5, 'bandpass', 2200, 1200, 0, 2);

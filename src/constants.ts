@@ -8,11 +8,35 @@ export const HEADER = 27;
 export const CANVAS_H = H + HEADER;
 export const PAUSE_BTN = { x: 79.2, y: 2.2, w: 8.8, h: 6.2 }; // header coordinates
 
+/**
+ * Real-machine reference (standard-body Stern / Williams geometry). The table is built to the ball:
+ * a 27 mm (1-1/16") steel ball is 4.4 world units, so 1 unit = 6.14 mm and the 80-unit play area is
+ * ~49 cm wide, close to a real 20.25" (51.4 cm) playfield. Gravity is the component along a 6.5 deg pitch,
+ * slowed by `timeScale` (the game clock runs at ~0.69x real time so a phone-sized table stays readable).
+ */
+export const REAL = {
+  ballMm: 27,
+  ballGrams: 80,
+  pitchDeg: 6.5,
+  g: 9.81,
+  timeScale: 0.685,
+  flipperKickMs: 40, // full-power flipper kick before the hold (EOS switch / modern PWM)
+  holdPwmHz: 1000 / 12, // modern PWM hold: ~1 ms of 50 V every 12 ms -> the faint 83 Hz buzz of a held flipper
+  coilVolts: 50,
+};
+export const MM_PER_UNIT = REAL.ballMm / 4.4;
+/** g * sin(pitch), in units/s^2 of game time (= 85). */
+const G_EFF = Math.round(
+  ((REAL.g * Math.sin((REAL.pitchDeg * Math.PI) / 180)) / (MM_PER_UNIT / 1000)) * REAL.timeScale * REAL.timeScale,
+);
+
 export const PHYS = {
-  gravity: 85,
+  gravity: G_EFF,
   dt: 1 / 120,
   ballRadius: 2.2,
-  ballRestitution: 0.3,
+  // Steel on steel is very elastic (~0.9: multiball balls clack off each other); the ball uses the Min combine
+  // rule, so against any other part the *part's* restitution applies (walls 0.3, flippers 0.275, ...).
+  ballRestitution: 0.92,
   ballFriction: 0.1,
   ballLinearDamping: 0.04,
   wallRestitution: 0.3,
@@ -27,9 +51,19 @@ export const FLIPPER = {
   rightPivot: { x: 60, y: 142 },
   restAngle: 0.559, // ~32 deg below horizontal (rad)
   upAngle: 0.384, // ~22 deg above horizontal (rad)
-  upSpeed: 24, // rad/s, crisp upward swing
+  upSpeed: 24, // rad/s, crisp upward swing (the 54 deg stroke takes ~40 ms, like a real full-power kick pulse)
   downSpeed: 14, // rad/s
-  restitution: 0.25,
+  restitution: 0.275,
+  // Solenoid pull rises as the plunger seats in the coil, so the flipper accelerates through its stroke:
+  // angular speed goes from kickStart to kickEnd x upSpeed (average ~ upSpeed).
+  kickStart: 0.7,
+  kickEnd: 1.25,
+  // Weak hold: once up, a flipper is held by the low-power hold winding / PWM. A ball slamming into a held
+  // flipper pushes it down a little; the hold re-kicks it back. That give soaks up energy and makes catches easier.
+  giveSpeed: 70, // u/s into the flipper face before it gives
+  giveK: 0.0016, // rad of dip per u/s above giveSpeed
+  giveMax: 0.12, // rad (~7 deg)
+  giveDecay: 1.6, // rad/s: how fast the hold pulls the dip back out
 };
 
 export const PLUNGER = {
@@ -47,7 +81,9 @@ export const PLUNGER = {
 
 export const BUMPER = {
   radius: 5.5,
-  restitution: 1.0,
+  restitution: 0.65, // passive bounce while the coil recharges (the kick overrides it otherwise)
+  recharge: 0.05, // s: a pop-bumper coil can't refire instantly (two balls hitting it together: only the first is kicked)
+  coilPulse: 0.06, // s the ring is pulled down (visual)
   minKick: 80,
   score: 100,
   hitsPerMultiplier: 5,
@@ -56,6 +92,7 @@ export const BUMPER = {
 
 export const SLING = {
   score: 10,
+  restitution: 0.4,
   kick: 70,
   cooldown: 0.08, // s between kicks of the same sling
   faceMin: 1.3, // ball centre must be this far in front of the rubber face to fire
@@ -147,7 +184,7 @@ export const WARP = {
   hitStop: 0.02,
 };
 
-export const HAZARD = { y: 84, halfW: 7, halfH: 1.2, amp: 26, speed: 1.3 }; // zone 2 "firewall"
+export const HAZARD = { restitution: 0.6, y: 84, halfW: 7, halfH: 1.2, amp: 26, speed: 1.3 }; // zone 2 "firewall"
 export const JACKPOT = { x: 40, y: 52, r: 4.8, hitsToLight: 4, value: 2500, zoneMultAfter: 3, hitStop: 0.02 };
 
 export const COMBO = { window: 1.6, overclockAt: 8, overclockTime: 8, overclockMult: 2, overclockKick: 1.25 };

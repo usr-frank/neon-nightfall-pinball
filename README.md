@@ -34,6 +34,14 @@ The playfield tells you what to do: the arrow inserts chase toward the next shot
 - **Playfield art:** PCB traces, hazard stripes, a cyber-city skyline, backlit inserts that pulse when idle and flare when active, a vortex-style Warp Hole, chrome ball, "56K" turbine bumpers, truss-braced slingshots and rubber-edged flippers.
 - **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits, plus light bleed under the ball and active bumpers.
 
+### Built like a real machine
+The physics and feedback are modelled on how a real pinball machine works:
+- **Real scale:** the table is sized around a standard 27 mm steel ball, and gravity comes from a 6.5° playfield pitch (slightly slowed down so it plays well on a phone).
+- **Flippers behave like solenoids:** a full-power kick that speeds up through the roughly 40 ms stroke and ends in an end-of-stroke *clack*. While you hold a flipper you hear the faint ~83 Hz buzz of the hold pulse. A hard hit pushes a held flipper down a few degrees before the hold brings it back, which makes catches softer. When you let go, the flipper drops back onto its rubber stop with a thud.
+- **Steel on steel:** balls bounce off each other almost elastically in multiball, while rubber, posts and the plunger tip each have their own bounciness.
+- **Pop bumpers:** each coil needs 50 ms to recharge, so a second touch inside that window is just a bounce. The metal ring visibly pulls down when the coil fires.
+- **Lighting:** inserts fade like incandescent bulbs, lighting quickly and glowing down slowly, so the chasing arrows smear. The general illumination browns out for a moment when a big coil fires (plunger, knocker, lock, multiball).
+
 ## Develop
 
 ```bash
