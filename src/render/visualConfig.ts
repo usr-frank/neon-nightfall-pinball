@@ -113,6 +113,11 @@ export const visualConfig = {
       /** Per zone: surface tile (public/art), world units per repeat, base tint. */
       tiles: ['surface-tile', 'surface-tile-z2'], tileUnits: [30, 24], tint: ['#ffffff', '#d4e8da'],
     },
+    /**
+     * Rolling chrome ball (ballShader.ts): reflection of the Blender-rendered cabinet (`ball-env`, gain `env`), wear
+     * that rolls with the ball (`ball-scuff`, `wear`), highlights of the live lights (`glint`).
+     */
+    ball: { enabled: true, env: 1.2, wear: 1.0, glint: 1.0 },
     /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
     showFps: false,
   },

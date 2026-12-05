@@ -25,6 +25,7 @@ import { MARQUEE_SPEED } from '../sysop';
 import { Ambient, type AmbientState } from '../ambient';
 import { bakeDetailTile, bakeOcclusion, bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
 import { PlayfieldSurface } from './playfieldSurface';
+import { BallShading } from './ballShader';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -134,6 +135,8 @@ export class PixiPinballRenderer implements PinballRenderer {
   private surfaceTile = ''; // art name of the surface tile currently bound
   private surfaceWorn = false;
   private capArt = false;
+  /** Rolling chrome ball shader (ballShader.ts), built once `ball-env` + `ball-scuff` decode; the baked sprite until then. */
+  private ballShade: BallShading | null = null;
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
@@ -372,6 +375,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     this.surface = null; // destroyed with the stage
+    this.ballShade = null; // meshes destroyed with the stage
     for (const t of this.surfaceMaps.splice(0)) t.destroy(true);
     for (const t of this.artTex.values()) t.destroy(true);
     this.artTex.clear();
@@ -456,6 +460,26 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
     sf.setTrace(hex(pal.primary), visualConfig.pixi.surface.traceGlow);
     sf.commit(this.time);
+  }
+
+  /** Live lights the chrome reflects: flashers, bumpers (white-hot on a hit), lit slings, the core. */
+  private feedBallLights(s: RenderSnapshot): void {
+    const sh = this.ballShade!;
+    sh.begin();
+    this.flashers.forEach((fl, i) => {
+      if (fl.v > 0.02) sh.add(FLASHERS[i].x, FLASHERS[i].y, 3, 2.2 * fl.v, fl.lit.tint as number, 6);
+    });
+    s.bumpers.forEach((b, i) => {
+      const hot = this.capHot[i] ?? 0, lit = Math.max(b.flash, hot);
+      sh.add(b.x, b.y, 4.5, 0.25 + 1.6 * lit, hot > 0.3 ? mix(hex(b.color), 0xffffff, hot * 0.6) : hex(b.color), 3);
+    });
+    s.slings.forEach((sl, i) => {
+      const lit = Math.max(sl.flash, this.slingHot[i] ?? 0);
+      if (lit > 0.05) sh.add((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2, 4, 1.4 * lit, hex(sl.color), 1.5);
+    });
+    const c = s.targets.core;
+    if (c.flash > 0.05) sh.add(s.layout.core.x, s.layout.core.y, 4, 1.4 * c.flash, 0xffffff, 4);
+    sh.commit();
   }
 
   private build(L: TableStaticLayout): void {
@@ -823,6 +847,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       // rim light: a crisp cool edge, brightest toward the key light (top left), drawn at radius 1 and scaled
       const rim = new Graphics()
         .circle(0, 0, 0.97).stroke({ width: 0.07, color: 0xdff4ff, alpha: 0.45 })
+        // moveTo first: without it the arc is joined to the circle's end point by a straight line across the ball
+        .moveTo(Math.cos(Math.PI * 0.95) * 0.93, Math.sin(Math.PI * 0.95) * 0.93)
         .arc(0, 0, 0.93, Math.PI * 0.95, Math.PI * 1.65).stroke({ width: 0.1, color: 0xffffff, alpha: 0.95, cap: 'round' });
       rim.visible = false;
       ball.addChild(rim);
@@ -878,10 +904,35 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.applySurfaceZone();
     const wear = get('surface-wear');
     if (wear && this.surface && !this.surfaceWorn) { this.surfaceWorn = true; this.surface.setWear(wear); }
+    this.applyBallArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
       for (const b of this.bumpers) { if (b.capOff) b.capOff.texture = off; if (b.capOn) b.capOn.texture = on; }
+    }
+  }
+
+  /** Swap the baked chrome sprite for the rolling chrome ball shader once its two maps have decoded. */
+  private applyBallArt(): void {
+    const B = visualConfig.pixi.ball;
+    if (this.ballShade || !B.enabled) return;
+    const envImg = art('ball-env'), scuffImg = art('ball-scuff');
+    if (!envImg || !scuffImg) return;
+    // no mipmaps: the reflection is fixed on screen, and an equirect seam would show through the mip selection
+    const mk = (img: HTMLImageElement, name: string): Texture => {
+      const t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: false, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+      return t;
+    };
+    try {
+      const shade = new BallShading(this.balls.length, mk(envImg, 'ball-env'), mk(scuffImg, 'ball-scuff'), B);
+      this.balls.forEach((v, i) => {
+        const layer = this.layers.ball;
+        layer.addChildAt(shade.mesh(i), layer.getChildIndex(v.ball) + 1);
+      });
+      this.ballShade = shade;
+    } catch (e) {
+      console.warn('[nnp] chrome ball shader unavailable, keeping the sprite', e);
     }
   }
 
@@ -1859,11 +1910,19 @@ export class PixiPinballRenderer implements PinballRenderer {
     const slow0 = hex(TR.slow[0]), slow1 = hex(TR.slow[1]), fast0 = hex(TR.fast[0]), fast1 = hex(TR.fast[1]);
     const warping = s.warp.active && !s.warp.swapped;
     const cap = PHYS.maxSpeed;
+    let shade = this.ballShade;
+    if (shade && !visualConfig.pixi.ball.enabled) { // switched off at runtime (dev A/B): back to the baked sprite
+      for (let i = 0; i < this.balls.length; i++) shade.hide(i);
+      shade = null;
+    }
+    if (shade) this.feedBallLights(s);
+    const pxPerUnit = this.layers.world.worldTransform.a * this.app.renderer.resolution;
     this.balls.forEach((v, bi) => {
       const b = s.balls[bi];
       const segs = this.trails[bi], h = this.hist[bi];
       if (!b) {
         v.ball.visible = v.shadow.visible = v.glow.visible = v.halo.visible = v.pool.visible = v.rim.visible = v.spec.visible = false;
+        shade?.hide(bi);
         for (const seg of segs) seg.visible = false;
         h.n = 0; h.id = -1;
         return;
@@ -1902,6 +1961,13 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.pool.setSize(b.radius * 7.5, b.radius * 7.5);
       v.pool.tint = 0xcfeaff;
       v.pool.alpha = LP.ball;
+      if (shade) {
+        // the shader draws the chrome, its glints and the key highlight: the sprite and the glint sprite step aside
+        if (v.ball.visible) shade.update(bi, b.id, b.x, b.y, b.radius, scale, pxPerUnit, 1);
+        else shade.hide(bi);
+        v.ball.visible = false;
+        v.spec.visible = false;
+      }
 
       // ---- renderer-side trail history (one sample per drawn frame; reset on a new ball or a teleport)
       const N = TR.max;

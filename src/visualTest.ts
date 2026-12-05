@@ -2,6 +2,7 @@
 // It only stages states for screenshots (starts a game, injects visual FX events, spawns fast balls).
 // It never changes rules, constants or the physics step. Not reachable in production builds (gated by import.meta.env.DEV in main.ts).
 import { PHYS } from './constants';
+import { visualConfig } from './render/visualConfig';
 import type { Table } from './table';
 
 export interface VisualTestCtx {
@@ -28,6 +29,13 @@ export interface PinballDebug {
    * over mean luma of a ring at 1.15-1.9 r, plus the brightest bumper's ring luma. Higher ball ratio = more readable.
    */
   contrast(): { balls: number[]; ballLuma: number[]; ringLuma: number[]; bumperLuma: number };
+  /**
+   * Upscaled close-ups of every ball (tiles `zoom` x larger, side by side) in a fixed overlay canvas on top of the
+   * page, for screenshots. `closeup(0)` removes it. Returns the overlay size in CSS px.
+   */
+  closeup(zoom?: number, span?: number): { w: number; h: number } | null;
+  /** The live `visualConfig` (same module instance as the renderer): flip settings for A/B shots. */
+  config: typeof visualConfig;
   frozen: boolean;
 }
 
@@ -47,8 +55,11 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
 
   const clearBalls = (): void => { raw.clearBalls(); };
 
+  let overlay: HTMLCanvasElement | null = null;
+
   const dbg: PinballDebug = {
     frozen: false,
+    config: visualConfig,
     idle() {
       dbg.frozen = false;
       ctx.startGame(); // phase 'serve', ball in the plunger lane
@@ -88,6 +99,28 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
     },
     thaw() { dbg.frozen = false; },
     zone(z: number) { zoneWanted = z ? 1 : 0; if (t.zone !== zoneWanted) raw.setZone(zoneWanted); },
+    closeup(zoom = 6, span = 4.2) {
+      overlay?.remove();
+      overlay = null;
+      if (!zoom) return null;
+      const g = ctx.grab();
+      if (!g) throw new Error('no renderer frame');
+      const side = Math.round(span * PHYS.ballRadius * g.pxPerUnit); // device px around each ball
+      const tile = Math.round((side * zoom) / devicePixelRatio);
+      const n = Math.max(1, t.balls.length);
+      const c = document.createElement('canvas');
+      c.width = tile * n; c.height = tile;
+      Object.assign(c.style, { position: 'fixed', left: '0', top: '0', zIndex: '99', width: `${tile * n}px`, height: `${tile}px`, background: '#000' });
+      const x = c.getContext('2d')!;
+      x.imageSmoothingQuality = 'high';
+      t.balls.forEach((b, i) => {
+        const p = g.toPx(b.rx, b.ry);
+        x.drawImage(g.canvas, p.x - side / 2, p.y - side / 2, side, side, i * tile, 0, tile, tile);
+      });
+      document.body.appendChild(c);
+      overlay = c;
+      return { w: tile * n, h: tile };
+    },
     contrast() {
       const g = ctx.grab();
       if (!g) throw new Error('no renderer frame');
