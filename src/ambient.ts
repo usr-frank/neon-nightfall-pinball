@@ -1,4 +1,3 @@
-import type { Table } from './table';
 import { HEADER, W, ZONES, type Palette } from './constants';
 
 /** Deterministic PRNG so the city is the same on every resize. */
@@ -22,6 +21,14 @@ const HORIZON = 86;
  * skyline, street-level haze, a wet grid street, rain, and light spilling from the machine. It is a separate canvas
  * behind the game canvas, drawn at CSS resolution and at most 30 times a second.
  */
+/** What the surround needs from the game: the Table itself (Canvas path) or a view of the RenderSnapshot (Pixi path). */
+export interface AmbientState {
+  readonly zone: number;
+  readonly bumpers: readonly { readonly flash: number; readonly color: string }[];
+  readonly overclock: boolean;
+  readonly giDip: number;
+}
+
 export class Ambient {
   private ctx: CanvasRenderingContext2D;
   private base = document.createElement('canvas');
@@ -38,7 +45,7 @@ export class Ambient {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  draw(t: Table, dt: number): void {
+  draw(t: AmbientState, dt: number): void {
     const stage = this.canvas.parentElement!;
     const w = stage.clientWidth, h = stage.clientHeight;
     const tw = this.game.clientWidth, th = this.game.clientHeight;

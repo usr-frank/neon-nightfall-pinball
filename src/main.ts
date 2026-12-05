@@ -1,11 +1,14 @@
 import RAPIER from '@dimforge/rapier2d-compat';
-import { Ambient } from './ambient';
 import { AudioSynth, type Sfx } from './audio';
 import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './career';
 import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
-import { Renderer } from './render';
+import { createRenderer, preferredRenderer } from './render/factory';
+import { PerfGuard } from './render/perfGuard';
+import { SnapshotBuilder } from './render/snapshot';
+import type { PinballRenderer } from './render/types';
+import { visualConfig } from './render/visualConfig';
 import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
 import { profile } from './characters';
@@ -54,6 +57,7 @@ async function boot(): Promise<void> {
   const optSound = document.getElementById('opt-sound') as HTMLInputElement;
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
   const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
+  const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
 
   const audio = new AudioSynth();
   const input = new Input(canvas, () => audio.unlock());
@@ -71,13 +75,45 @@ async function boot(): Promise<void> {
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
   };
   const table = new Table(RAPIER, sfx);
-  const renderer = new Renderer(canvas);
-  const ambient = new Ambient(document.getElementById('amb') as HTMLCanvasElement, canvas);
+  // Rendering goes through the PinballRenderer contract: the game builds a read-only RenderSnapshot every frame
+  // and the backend (Canvas 2D today) draws it. The simulation never sees the renderer.
+  const params = new URLSearchParams(location.search);
+  visualConfig.lowPowerMode = params.has('lowpower') || store.get('nnp-lowpower') === '1';
+  visualConfig.pixi.showFps = params.has('fps');
+  visualConfig.crt.enabled = store.get('nnp-crt') !== '0';
+  const stage = canvas.parentElement as HTMLElement;
+  // PixiJS (WebGL) by default; Canvas 2D when WebGL fails or `?renderer=canvas` asks for it
+  const choice = await createRenderer({
+    kind: preferredRenderer(location.search, store),
+    canvas,
+    surround: document.getElementById('amb') as HTMLCanvasElement,
+    table,
+    onCanvas: (c) => input.setCanvas(c),
+  });
+  const renderer: PinballRenderer = choice.renderer;
+  document.documentElement.dataset.renderer = choice.kind;
+  if (choice.fallback) console.info(`[renderer] Canvas 2D (${choice.fallback})`);
+  if (import.meta.hot) import.meta.hot.dispose(() => renderer.destroy()); // free the GL context on HMR
+  const snapshots = new SnapshotBuilder(table);
+  const fit = (): void => renderer.resize(stage.clientWidth, stage.clientHeight);
+  window.addEventListener('resize', fit);
+  window.visualViewport?.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', () => setTimeout(fit, 100));
   const governor = new FrameGovernor();
-  renderer.crtOn = store.get('nnp-crt') !== '0';
-  optCrt.checked = renderer.crtOn;
-  optCrt.addEventListener('change', () => { renderer.crtOn = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: renderer }); // debug hooks (dev server only)
+  // performance guard: a frame interval over 22 ms for 2 s of play switches low-power mode on (once per session;
+  // never after the player picked the setting by hand). Not saved, so a one-off slow moment doesn't stick.
+  const perfGuard = new PerfGuard(visualConfig.pixi.perfGuard.frameMs, visualConfig.pixi.perfGuard.holdS);
+  optLow.checked = visualConfig.lowPowerMode;
+  if (visualConfig.lowPowerMode) perfGuard.enabled = false;
+  optLow.addEventListener('change', () => {
+    visualConfig.lowPowerMode = optLow.checked;
+    perfGuard.enabled = false;
+    store.set('nnp-lowpower', optLow.checked ? '1' : '0');
+    renderer.setQuality(governor.scale, governor.lite);
+  });
+  optCrt.checked = visualConfig.crt.enabled;
+  optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
@@ -331,7 +367,8 @@ async function boot(): Promise<void> {
 
   let last = performance.now();
   const frame = (now: number): void => {
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const frameMs = now - last;
+    const dt = Math.min(0.05, frameMs / 1000);
     last = now;
     const t0 = performance.now();
     if (!paused) table.update(dt, input);
@@ -355,15 +392,22 @@ async function boot(): Promise<void> {
     }
     // launch hint in the player's own controls (no "SPACE" on a phone)
     const hint = table.phase === 'serve' && !paused ? `${input.touchUI ? 'HOLD THE LANE' : 'HOLD SPACE'}\nRELEASE IN THE GREEN` : '';
-    renderer.draw(table, paused ? 0 : dt, input, hint);
-    ambient.draw(table, paused ? 0 : dt);
+    const snapshot = snapshots.build(table, input, { hint, paused });
+    if (import.meta.env.DEV) (window as any).__nnpLast = snapshot;
+    renderer.render(snapshot, paused ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {
-        renderer.setQuality(governor.scale);
-        ambient.lite = governor.lite;
+        renderer.setQuality(governor.scale, governor.lite);
       }
     } else governor.reset();
+    const playing = !paused && !document.hidden && (table.phase === 'play' || table.phase === 'serve');
+    if (perfGuard.sample(frameMs, playing)) {
+      visualConfig.lowPowerMode = true;
+      optLow.checked = true;
+      renderer.setQuality(governor.scale, governor.lite);
+      console.info(`[perf] frame interval ~${perfGuard.ema.toFixed(1)} ms: low-power mode on`);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

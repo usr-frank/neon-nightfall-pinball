@@ -7,14 +7,16 @@ import { dmdColumns } from './dmdfont';
 import { drawHazardStripes, drawSkyline, drawTraces } from './art';
 import { Fx } from './fx';
 import { art } from './assets';
-import type { AlertKind, Ball, ShotState, Table, TableInput } from './table';
+import type { AlertKind, Ball, FxEvent, ShotState, Table, TableInput } from './table';
+import { visualConfig } from './render/visualConfig';
+import { sizeDomOverlays, stageScale } from './render/stage';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
 const DMD_ROWS = 9;
 const DMD_PITCH = 0.72;
 const DMD_BOX = { x: 2, y: 15.8, w: 86, h: 9.2 }; // backglass header coordinates
-const DIM = '#58607a';
+const DIM = visualConfig.palette.dim;
 /** One overhead light rig for the whole cabinet: every raised part casts its shadow this way (down and a bit right). */
 const SHADOW = { x: 0.55, y: 0.95 };
 
@@ -34,7 +36,9 @@ function playfieldPath(c: CanvasRenderingContext2D): void {
  * wires is what sells the height. Quadratic curve p0 -> c -> p1 in plan view; height (in SHADOW multiples) rises from
  * `h0` at the rail mounts to `h1` mid-span.
  */
-const WIRE = { p0: { x: 0.6, y: 36 }, c: { x: 45, y: 22 }, p1: { x: 89.4, y: 36 }, h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4 };
+const WIRE = visualConfig.wireform;
+const BL = visualConfig.bloom;
+const CRT = visualConfig.crt;
 /** Point, unit normal and height of the wireform at t in [0, 1]. */
 function wireAt(t: number): { x: number; y: number; nx: number; ny: number; h: number } {
   const { p0, c, p1 } = WIRE, u = 1 - t;
@@ -97,10 +101,7 @@ export class Renderer {
     for (let i = 0; i < 70; i++) this.drops.push(this.newDrop(true));
     for (let i = 0; i < 70; i++) this.streaks.push({ a: Math.random() * Math.PI * 2, s: 0.5 + Math.random() * 1.2, o: Math.random(), l: 6 + Math.random() * 22 });
     for (let i = 0; i < 40; i++) this.stars.push({ x: Math.random() * W, y: Math.random() * H, p: Math.random() * 6 });
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
-    window.visualViewport?.addEventListener('resize', () => this.resize());
-    window.addEventListener('orientationchange', () => setTimeout(() => this.resize(), 100));
+    this.resize(); // the host calls resize() again whenever the stage changes size (see Canvas2DRenderer)
   }
 
   private newDrop(anywhere: boolean): Drop {
@@ -110,14 +111,14 @@ export class Renderer {
     };
   }
 
-  resize(): void {
-    // #stage is inset by the safe-area (notch / home indicator), so measure it rather than the window
+  /** Fit the stage (CSS px). Without arguments it measures #stage, which is inset by the safe area (notch / home bar). */
+  resize(width?: number, height?: number): void {
     const stage = this.canvas.parentElement;
-    const vw = stage?.clientWidth || window.innerWidth;
-    const vh = stage?.clientHeight || window.innerHeight;
-    const s = Math.min(vw / W, vh / CANVAS_H);
+    const vw = width || stage?.clientWidth || window.innerWidth;
+    const vh = height || stage?.clientHeight || window.innerHeight;
+    const s = stageScale(vw, vh);
     // 2x is visually indistinguishable from 3x for glowing lines but ~2.25x cheaper to fill
-    const full = Math.min(window.devicePixelRatio || 1, 2);
+    const full = Math.min(window.devicePixelRatio || 1, BL.maxDpr);
     // the governor may trade resolution for frame rate, but never below one device pixel per CSS pixel
     const dpr = Math.max(Math.min(full, 1), full * this.quality);
     this.px = s * dpr;
@@ -128,13 +129,7 @@ export class Renderer {
     this.statics.clear();
     this.sprites.clear();
     this.buildCrt();
-    for (const id of ['overlay', 'select']) { // DOM dialogs share the table's size; 1em = 4 world units
-      const ov = document.getElementById(id);
-      if (!ov) continue;
-      ov.style.width = `${W * s}px`;
-      ov.style.height = `${CANVAS_H * s}px`;
-      ov.style.fontSize = `${s * 4}px`;
-    }
+    sizeDomOverlays(s); // DOM dialogs share the table's size; 1em = 4 world units
   }
 
   /** Set the dynamic-resolution scale (frame governor). Rebuilds the cached layers at the new size. */
@@ -263,13 +258,13 @@ export class Renderer {
     const c = this.crt.getContext('2d')!;
     c.clearRect(0, 0, w, h);
     // scanlines: ~1 dark line every ~0.9 world units
-    const pitch = Math.max(2, Math.round(this.px * 0.7));
-    c.fillStyle = 'rgba(0,0,0,0.2)';
+    const pitch = Math.max(2, Math.round(this.px * CRT.scanlinePitch));
+    c.fillStyle = `rgba(0,0,0,${CRT.scanlineAlpha})`;
     for (let y = 0; y < h; y += pitch) c.fillRect(0, y, w, Math.max(1, Math.round(pitch / 2)));
     // vignette
     const g = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.72);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(0,0,0,0.6)');
+    g.addColorStop(1, `rgba(0,0,0,${CRT.vignetteAlpha})`);
     c.fillStyle = g;
     c.fillRect(0, 0, w, h);
   }
@@ -603,7 +598,8 @@ export class Renderer {
   }
 
   // ---------- frame ----------
-  draw(t: Table, dt: number, input: TableInput, hint: string): void {
+  /** `fx`: this frame's visual events (the snapshot builder drains them from the Table). */
+  draw(t: Table, dt: number, input: TableInput, hint: string, fx: readonly FxEvent[]): void {
     const c = this.ctx;
     const pal = ZONES[t.zone].palette;
     this.time += dt;
@@ -611,10 +607,10 @@ export class Renderer {
     this.dt = dt;
 
     // visual-only events -> particles
-    for (const e of t.fx) {
+    for (const e of fx) {
       this.fx.spawn(e, pal);
       if (e.kind === 'orbit' || e.kind === 'warp') this.arrowBoost = 1;
-      if (e.kind === 'tilt') { this.police = Math.max(this.police, e.nx ? 3 : 1.1); this.policeT = 0; }
+      if (e.kind === 'tilt') { this.police = Math.max(this.police, e.nx ? BL.policeTilt : BL.policeWarn); this.policeT = 0; }
       // flasher cues: [left strobes, right strobes]
       const cue: Partial<Record<typeof e.kind, [number, number]>> = {
         jackpot: [2, 2], skill: [3, 3], knock: [4, 4], warp: [2, 0], lock: [0, 2], breach: [1, 1],
@@ -626,17 +622,16 @@ export class Renderer {
       this.police -= dt;
       this.policeT -= dt;
       if (this.policeT <= 0) {
-        this.policeT = 0.14;
-        const k = Math.floor(this.police / 0.14) & 1;
+        this.policeT = BL.policeStrobe;
+        const k = Math.floor(this.police / BL.policeStrobe) & 1;
         this.flashers[k].v = 1;
       }
     }
     for (const fl of this.flashers) {
       fl.t -= dt;
-      if (fl.n > 0 && fl.t <= 0) { fl.v = 1; fl.n--; fl.t = 0.12; }
-      fl.v = Math.max(0, fl.v - dt * 8);
+      if (fl.n > 0 && fl.t <= 0) { fl.v = 1; fl.n--; fl.t = BL.flasherStrobe; }
+      fl.v = Math.max(0, fl.v - dt * BL.flasherDecay);
     }
-    t.fx.length = 0;
     this.fx.update(dt);
     this.arrowBoost = Math.max(0, this.arrowBoost - dt * 1.4);
 
@@ -674,7 +669,7 @@ export class Renderer {
     this.drawBackdrop(t, dt, pal, 0.6);
     c.drawImage(this.staticFor(t.zone, 1), 0, 0, W, H);
     for (const fl of this.flashers) { // flasher light washing down over the playfield
-      if (fl.v > 0.01) this.bloom(fl.x + (fl.side ? -14 : 14), fl.y + 26, 62, this.flasherColor(fl.side, pal), 0.42 * fl.v);
+      if (fl.v > 0.01) this.bloom(fl.x + (fl.side ? -14 : 14), fl.y + 26, BL.flasherWashRadius, this.flasherColor(fl.side, pal), BL.flasherWashAlpha * fl.v);
     }
     this.drawBleed(t, pal);
     this.drawGiDip(t);
@@ -713,7 +708,7 @@ export class Renderer {
     if (this.crtOn) {
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.save();
-      c.globalAlpha = 0.92 + 0.08 * Math.sin(this.time * 47);
+      c.globalAlpha = 1 - CRT.flicker + CRT.flicker * Math.sin(this.time * CRT.flickerHz);
       c.drawImage(this.crt, 0, 0);
       c.restore();
     }
@@ -809,7 +804,7 @@ export class Renderer {
   }
 
   private flasherColor(side: number, pal: Palette): string {
-    if (this.police > 0) return side ? '#2a6bff' : '#ff2a2a';
+    if (this.police > 0) return side ? visualConfig.palette.police.right : visualConfig.palette.police.left;
     return side ? pal.primary : pal.secondary;
   }
 
@@ -1893,11 +1888,11 @@ export class Renderer {
   // ---------- barroom hardware: core tower, memory-bank scoop, lanes, gauge ----------
   private stateColor(st: ShotState, pal: Palette): string {
     switch (st) {
-      case 'chain': return '#ffe95c';
-      case 'jackpot': return '#ffc43a';
-      case 'super': return '#ffffff';
+      case 'chain': return visualConfig.palette.shot.chain;
+      case 'jackpot': return visualConfig.palette.shot.jackpot;
+      case 'super': return visualConfig.palette.shot.super;
       case 'lock': return pal.accent;
-      case 'root': return '#ff2bd6';
+      case 'root': return visualConfig.palette.shot.root;
       default: return pal.primary;
     }
   }

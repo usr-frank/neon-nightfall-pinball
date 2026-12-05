@@ -1,0 +1,118 @@
+/**
+ * Centralised look-and-feel settings shared by every renderer backend (Canvas 2D now, PixiJS next).
+ * Values here are visual only: nothing in the simulation reads this file.
+ *
+ * The per-zone palettes stay defined in constants.ts (`ZONES[].palette`) because the table also uses them for
+ * bumper colours; they are re-exported here so renderers have one place to look.
+ */
+import { ZONES, type Palette } from '../constants';
+
+export const visualConfig = {
+  palette: {
+    /** Per-zone palettes: zone 0 NEON STREET GRID (cyan / magenta / acid), zone 1 MAINFRAME CORE (acid / amber). */
+    zones: ZONES.map((z) => z.palette) as readonly Palette[],
+    /** Shot arrow colours by state (Table.shotState); 'lock' uses the zone accent, 'none' the zone primary. */
+    shot: { chain: '#ffe95c', jackpot: '#ffc43a', super: '#ffffff', root: '#ff2bd6' },
+    /** Flasher domes during tilt (police lights). */
+    police: { left: '#ff2a2a', right: '#2a6bff' },
+    /** Unlit insert print and outline ink. */
+    dim: '#58607a',
+    ink: '#05060c',
+    gold: '#ffe95c',
+  },
+
+  /** Glow / flasher settings. The Canvas backend has no live blur: glows are radial light pools ("bloom"). */
+  bloom: {
+    /** Flasher wash over the playfield: radius (world units) and peak alpha. */
+    flasherWashRadius: 62,
+    flasherWashAlpha: 0.42,
+    /** Seconds between flasher strobes, and how fast a strobe fades (1/s). */
+    flasherStrobe: 0.12,
+    flasherDecay: 8,
+    /** Police strobe on tilt: interval (s), duration on TILT and on a warning (s). */
+    policeStrobe: 0.14,
+    policeTilt: 3,
+    policeWarn: 1.1,
+    /** Device-pixel-ratio cap: 2x reads the same as 3x for glowing lines and fills ~2.25x fewer pixels. */
+    maxDpr: 2,
+  },
+
+  /** CRT overlay (scanlines + vignette + flicker), screen space. `enabled` is the settings toggle (nnp-crt). */
+  crt: {
+    enabled: true,
+    scanlinePitch: 0.7, // world units between dark lines (min 2 device px)
+    scanlineAlpha: 0.2,
+    vignetteAlpha: 0.6,
+    flicker: 0.08, // overlay alpha = 1 - flicker + flicker * sin(t * flickerHz)
+    flickerHz: 47,
+  },
+
+  /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
+  trail: { length: 18 },
+
+  /**
+   * Overhead chrome wireform ("backbone" bridge, visual only): quadratic curve p0 -> c -> p1, height h0 -> h1
+   * (in SHADOW multiples) from the rail mounts to mid-span, three wires at `rails` offsets, ties every `tie` units.
+   */
+  wireform: {
+    p0: { x: 0.6, y: 36 }, c: { x: 45, y: 22 }, p1: { x: 89.4, y: 36 },
+    h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4,
+  },
+
+  /** PixiJS backend: post-processing (pixi-filters v6). Both filters switch off in `lowPowerMode`. */
+  pixi: {
+    /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
+    bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
+    /** CRTFilter on the whole cabinet. curvature stays 0 so touch positions never skew. Also gated by `crt.enabled`. */
+    crtFilter: { curvature: 0, lineWidth: 1, lineContrast: 0.12, noise: 0.03, vignetting: 0.25, vignettingAlpha: 0.6, timeSpeed: 0.5 },
+    /** Pool sizes (allocated once at init). Trail segments per ball = `trail.max - 1`. */
+    pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
+    /**
+     * Bumper / sling impacts: sparks (count scales with the ball's speed at the hit), the white-hot cap flash
+     * (seconds) and a damped directional micro-shake of the table (world units; spring `freq` rad/s, damping `zeta`).
+     */
+    impact: {
+      sparksMin: 8, sparksMax: 14, sparkSpread: 0.85, capFlash: 0.11,
+      shake: { bumper: 0.3, sling: 0.2, max: 0.7, freq: 34, zeta: 0.3 },
+    },
+    /**
+     * Ball trail kept by the renderer (one sample per drawn frame, at most `max`), cut to a world-unit length so it
+     * looks the same at any frame rate: `length` normally, growing to `fastLength` (and wider, brighter) once the
+     * ball is above `fastAt` x PHYS.maxSpeed. Colour by speed: violet -> magenta, then electric cyan -> white.
+     */
+    trail: { max: 30, length: 22, fastLength: 40, fastAt: 0.7, slow: ['#7a3cff', '#ff2bd6'], fast: ['#5ff8ff', '#ffffff'] },
+    /** Additive light pools on the playfield under the ball, the bumpers and lit inserts (peak alpha). */
+    lightPools: { ball: 0.22, bumper: 0.26, insert: 0.2 },
+    /**
+     * Light show: an LED wave chasing across the inserts (radius grows at `speed` u/s, ring `width` u) on a
+     * multiplier step, multiball, ROOT, jackpot or replay, with a bloomScale pulse (x `1 + bloomPulse`) that
+     * eases back at `bloomDecay`/s. In the menu / game-over attract mode a wave runs every `attractEvery` s.
+     */
+    lightShow: { speed: 120, width: 8, life: 1.6, bloomPulse: 0.8, bloomDecay: 3, attractEvery: 1.9 },
+    /** How far the emissive layer dims in busy moments (multiball, overclock, light show) to keep the ball on top. */
+    duck: 0.22,
+    /** lowPowerMode on Pixi: CRT filter off and bloom blur quality down to this. */
+    lowPower: { bloomQuality: 2 },
+    /** Auto downgrade: average frame interval above `frameMs` for `holdS` seconds of play -> lowPowerMode. */
+    perfGuard: { frameMs: 22, holdS: 2 },
+    /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
+    showFps: false,
+  },
+
+  /**
+   * Mobile low-power mode: the renderer starts at a reduced resolution and skips decorative animation
+   * (Canvas: governor level 1 + no surround rain; Pixi: no CRT filter, bloom quality 2). Off by default; the
+   * frame governor still steps quality down on its own when a device struggles. `?lowpower` in the URL turns it on.
+   */
+  lowPowerMode: false,
+};
+
+export type VisualConfig = typeof visualConfig;
+
+/** A cheap guess at a weak device (for a future default; not applied automatically). */
+export function detectLowPower(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const n = navigator as Navigator & { deviceMemory?: number };
+  const cores = n.hardwareConcurrency || 8;
+  return (n.deviceMemory !== undefined && n.deviceMemory <= 2) || cores <= 2;
+}
