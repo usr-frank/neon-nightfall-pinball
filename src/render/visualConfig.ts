@@ -118,6 +118,21 @@ export const visualConfig = {
      * that rolls with the ball (`ball-scuff`, `wear`), highlights of the live lights (`glint`).
      */
     ball: { enabled: true, env: 1.2, wear: 1.0, glint: 1.0 },
+    /**
+     * Playfield glass (glassSurface.ts): dust / swirl scratches / smudges lit only by lights under them (`glass-dust`,
+     * one tile per `dustTile` world units), the arcade room mirrored faintly (`room`, `glass-room`), lens flares on
+     * the flasher domes (`flare` gain). `lampGain`: how much lit inserts light the dust.
+     */
+    glass: { enabled: true, dust: 2.0, scratches: 1.4, smudges: 0.45, room: 0.035, dustTile: 40, flares: true, flare: 0.9, lampGain: 0.25 },
+    /**
+     * Big-hit colour grade (hitGrade.ts): radial chromatic aberration (`aberration` CSS px at the frame edge on a
+     * 6 CSS px-per-unit stage), saturation / exposure kick and a shadow lift toward the event colour, decaying at
+     * `decay`/s. Peak per event kind / mode start. Off under prefers-reduced-motion.
+     */
+    hitGrade: {
+      enabled: true, aberration: 3.2, saturation: 0.35, exposure: 0.12, lift: 0.22, decay: 4.5,
+      peaks: { jackpot: 1, knock: 1, skill: 0.8, breach: 0.7, warp: 0.8, lock: 0.5, tilt: 0.6, mb: 1, root: 1 },
+    },
     /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
     showFps: false,
   },

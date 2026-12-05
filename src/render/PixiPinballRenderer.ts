@@ -23,9 +23,11 @@ import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
 import { MARQUEE_SPEED } from '../sysop';
 import { Ambient, type AmbientState } from '../ambient';
-import { bakeDetailTile, bakeOcclusion, bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
+import { bakeDetailTile, bakeFlares, bakeOcclusion, bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
 import { PlayfieldSurface } from './playfieldSurface';
 import { BallShading } from './ballShader';
+import { GlassSurface } from './glassSurface';
+import { HitGrade } from './hitGrade';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -137,6 +139,19 @@ export class PixiPinballRenderer implements PinballRenderer {
   private capArt = false;
   /** Rolling chrome ball shader (ballShader.ts), built once `ball-env` + `ball-scuff` decode; the baked sprite until then. */
   private ballShade: BallShading | null = null;
+  /** Playfield glass (glassSurface.ts): lit dust / scratches + the room reflection; the flat `sheen` bands until then. */
+  private glassSurf: GlassSurface | null = null;
+  private sheen: Graphics | null = null;
+  private glassPar = { x: 0, y: 0 }; // room reflection parallax (uv), against the shake
+  private tableSize = { w: 90, h: 160 };
+  /** Lens flares per flasher dome: diffraction star, anamorphic streak, three aperture ghosts. */
+  private flares: { star: Sprite; streak: Sprite; ghosts: Sprite[] }[] = [];
+  private flareTex: { star: Texture; ghost: Texture } | null = null;
+  /** Big-hit grade (hitGrade.ts): on the stage only while `gradeK` > 0. */
+  private grade: HitGrade | null = null;
+  private gradeOn: HitGrade[] = [];
+  private gradeK = 0;
+  private gradeTint = 0xffffff;
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
@@ -306,6 +321,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateHud(s, pal);
     this.updateFps();
     this.updateSurface(s, pal);
+    this.updateGlass(s);
+    this.updateGrade();
     this.app.render();
 
     const a = this.ambientState;
@@ -376,6 +393,10 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     this.surface = null; // destroyed with the stage
     this.ballShade = null; // meshes destroyed with the stage
+    this.glassSurf = null;
+    if (this.app.stage) this.app.stage.filters = null;
+    this.grade?.destroy(); this.grade = null; this.gradeOn = [];
+    this.flareTex?.star.destroy(true); this.flareTex?.ghost.destroy(true); this.flareTex = null;
     for (const t of this.surfaceMaps.splice(0)) t.destroy(true);
     for (const t of this.artTex.values()) t.destroy(true);
     this.artTex.clear();
@@ -905,6 +926,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     const wear = get('surface-wear');
     if (wear && this.surface && !this.surfaceWorn) { this.surfaceWorn = true; this.surface.setWear(wear); }
     this.applyBallArt();
+    this.applyGlassArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
@@ -934,6 +956,106 @@ export class PixiPinballRenderer implements PinballRenderer {
     } catch (e) {
       console.warn('[nnp] chrome ball shader unavailable, keeping the sprite', e);
     }
+  }
+
+  /** Swap the flat sheen bands for the glass shader once `glass-dust` + `glass-room` have decoded. */
+  private applyGlassArt(): void {
+    const G = visualConfig.pixi.glass;
+    if (this.glassSurf || !G.enabled) return;
+    const dustImg = art('glass-dust'), roomImg = art('glass-room');
+    if (!dustImg || !roomImg) return;
+    const mk = (img: HTMLImageElement, name: string, mip: boolean): Texture => {
+      const t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: mip, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+      return t;
+    };
+    try {
+      const gs = new GlassSurface(mk(dustImg, 'glass-dust', true), mk(roomImg, 'glass-room', false), this.tableSize.w, this.tableSize.h, G);
+      gs.mesh.blendMode = 'add';
+      this.glass.addChildAt(gs.mesh, 0);
+      if (this.sheen) this.sheen.visible = false;
+      this.glassSurf = gs;
+    } catch (e) {
+      console.warn('[nnp] glass shader unavailable, keeping the flat sheen', e);
+    }
+  }
+
+  /** Flare sprites for both flasher domes (glass layer, additive), hidden until a dome strobes. */
+  private buildFlares(): void {
+    const ft = (this.flareTex = bakeFlares());
+    for (const fl of FLASHERS) {
+      const streak = sprite(this.tex.glowSprite, this.glass, { add: true, visible: false });
+      const star = sprite(ft.star, this.glass, { add: true, visible: false });
+      streak.position.set(fl.x, fl.y); star.position.set(fl.x, fl.y);
+      const ghosts = [0, 1, 2].map(() => sprite(ft.ghost, this.glass, { add: true, visible: false }));
+      this.flares.push({ star, streak, ghosts });
+    }
+  }
+
+  /** Lights under the glass (dust glitters only near them) + the room reflection parallax. */
+  private updateGlass(s: RenderSnapshot): void {
+    const gs = this.glassSurf, G = visualConfig.pixi.glass;
+    // flares: star + horizontal streak on the dome, ghosts along the line through the table centre
+    this.flares.forEach((f, i) => {
+      const fl = this.flashers[i], v = G.flares && !s.door.active ? fl.v : 0, c = fl.lit.tint as number;
+      const on = v > 0.03;
+      f.star.visible = f.streak.visible = on;
+      for (const g of f.ghosts) g.visible = on;
+      if (!on) return;
+      const k = v * G.flare;
+      f.star.tint = mix(c, 0xffffff, 0.5); f.star.alpha = k; f.star.setSize(16 + 10 * v, 16 + 10 * v);
+      f.star.rotation = this.time * 0.15;
+      f.streak.tint = mix(c, 0xffffff, 0.3); f.streak.alpha = 0.55 * k; f.streak.setSize(70, 1.6);
+      const cx = this.tableSize.w * 0.45, cy = this.tableSize.h * 0.5, fx = FLASHERS[i].x, fy = FLASHERS[i].y;
+      f.ghosts.forEach((g, j) => {
+        const t = [0.7, 1.3, 1.75][j], size = [3.5, 7, 4.5][j];
+        g.position.set(fx + (cx - fx) * t, fy + (cy - fy) * t);
+        g.setSize(size, size);
+        g.tint = j === 1 ? mix(c, 0xffffff, 0.2) : c;
+        g.alpha = [0.18, 0.1, 0.14][j] * k;
+      });
+    });
+    if (!gs) return;
+    if (!G.enabled) { gs.mesh.visible = false; if (this.sheen) this.sheen.visible = true; return; }
+    gs.mesh.visible = true;
+    if (this.sheen) this.sheen.visible = false;
+    gs.begin();
+    if (!s.door.active) { // door: the main table's lights are not under this glass view
+      this.flashers.forEach((fl, i) => { if (fl.v > 0.02) gs.add(FLASHERS[i].x, FLASHERS[i].y + 6, 28, 1.3 * fl.v, fl.lit.tint as number); });
+      s.bumpers.forEach((b, i) => {
+        const hot = this.capHot[i] ?? 0, lit = Math.max(b.flash, hot);
+        gs.add(b.x, b.y, 11, 0.12 + 1.0 * lit, hot > 0.3 ? mix(hex(b.color), 0xffffff, hot * 0.6) : hex(b.color));
+      });
+      s.slings.forEach((sl, i) => {
+        const lit = Math.max(sl.flash, this.slingHot[i] ?? 0);
+        if (lit > 0.05) gs.add((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2, 9, 0.8 * lit, hex(sl.color));
+      });
+      const c = s.targets.core;
+      if (c.flash > 0.05) gs.add(s.layout.core.x, s.layout.core.y, 10, c.flash, 0xffffff);
+      for (const v of this.lamps.values()) for (const p of v.parts) if (p.lv > 0.6) gs.add(p.x, p.y, 4.5, G.lampGain * p.lv, p.on.tint as number);
+    }
+    gs.setTuning(G);
+    gs.commit(this.glassPar.x, this.glassPar.y);
+  }
+
+  /** Big-hit colour grade: decays, and is attached to the stage only while visible. */
+  private updateGrade(): void {
+    const HG = visualConfig.pixi.hitGrade;
+    this.gradeK *= Math.exp(-this.dt * HG.decay);
+    if (this.gradeK < 0.01) this.gradeK = 0;
+    const want = this.gradeK > 0 && HG.enabled && !this.reducedMotion;
+    if (want) {
+      if (!this.grade) { this.grade = new HitGrade(); this.gradeOn = [this.grade]; }
+      const res = this.app.renderer.resolution;
+      this.grade.set(this.gradeK, HG.aberration * this.cabinet.scale.x * res / 6, HG.saturation, HG.exposure, HG.lift, this.gradeTint);
+    }
+    const st = this.app.stage, has = st.filters != null && (st.filters as readonly unknown[]).length > 0;
+    if (want !== has) st.filters = want ? this.gradeOn : null;
+  }
+
+  private kickGrade(peak: number, tint: number): void {
+    if (peak >= this.gradeK) this.gradeTint = tint;
+    this.gradeK = Math.max(this.gradeK, peak);
   }
 
   /** The BBS DOOR GAME table: an ANSI-style dark board with neon walls, mini bumpers, B-B-S, the SYSOP hole, the clock. */
@@ -1169,12 +1291,15 @@ export class PixiPinballRenderer implements PinballRenderer {
       .poly([-10, 30, 10, 30, 60, L.height, 40, L.height]).fill({ color: 0xffffff, alpha: 0.03 })
       .poly([18, 0, 24, 0, 84, 120, 78, 120]).fill({ color: 0xffffff, alpha: 0.022 });
     g.addChild(sheen);
+    this.sheen = sheen;
+    this.tableSize.w = L.width; this.tableSize.h = L.height;
     this.vignette = sprite(T.vignette, g, { anchor: 0 });
     this.vignette.setSize(L.width, L.height);
     this.vignette.alpha = 0.75 * visualConfig.lighting.vignette;
     this.danger = new Graphics().rect(0, 0, L.width, L.height).fill({ color: 0xff1e3c });
     this.danger.alpha = 0;
     g.addChild(this.danger);
+    this.buildFlares(); // above the vignette: the domes sit in its darkest corners
     // touch zone glow
     const mk = (x: number, w: number, h: number): Sprite => { const s = sprite(T.glowSprite, g, { add: true }); s.position.set(x, 130); s.setSize(w, h); s.alpha = 0; return s; };
     this.touch = { l: mk(0, 30, 70), r: mk(80, 30, 70), p: mk(85, 14, 30), gl: 0, gr: 0, gp: 0 };
@@ -1357,6 +1482,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     const world = this.layers.world;
     world.scale.set(zs * k);
     this.stepMicro();
+    this.glassPar.x = -(sx + this.micro.x) * 0.5 / s.layout.width;
+    this.glassPar.y = -(sy + this.micro.y) * 0.5 / s.layout.height;
     world.position.set(
       sx + this.micro.x + (inDoor ? -D.x0 * k : (1 - zs) * this.zf.x),
       s.layout.header + sy + this.micro.y + (inDoor ? -D.y0 * k : (1 - zs) * this.zf.y),
@@ -1439,11 +1566,14 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (this.lastMult >= 0 && live && f.multiplier > this.lastMult) this.wave(40, 96, hex(pal.primary), 0.55);
     this.lastMult = f.multiplier;
     if (this.lastMode && f.mode !== this.lastMode) {
-      if (f.mode === 'mb') this.wave(s.layout.lock.x, s.layout.lock.y, hex(pal.accent), 1);
-      if (f.mode === 'root') this.wave(40, 19, hex(visualConfig.palette.shot.root), 1);
+      const P = visualConfig.pixi.hitGrade.peaks;
+      if (f.mode === 'mb') { this.wave(s.layout.lock.x, s.layout.lock.y, hex(pal.accent), 1); this.kickGrade(P.mb, hex(pal.accent)); }
+      if (f.mode === 'root') { this.wave(40, 19, hex(visualConfig.palette.shot.root), 1); this.kickGrade(P.root, hex(visualConfig.palette.shot.root)); }
     }
     this.lastMode = f.mode;
     for (const e of f.recentHitEvents) {
+      const peak = (visualConfig.pixi.hitGrade.peaks as Partial<Record<string, number>>)[e.kind];
+      if (peak && !(e.kind === 'tilt' && !e.nx)) this.kickGrade(peak, e.kind === 'tilt' ? 0xff1e3c : e.kind === 'knock' ? 0xffffff : hex(e.color ?? '#ffffff'));
       if (e.kind === 'jackpot' || e.kind === 'knock') this.wave(e.x, e.y, hex(e.kind === 'knock' ? '#ffffff' : visualConfig.palette.gold), 1);
     }
     // attract mode: waves from alternating corners in the zone colours

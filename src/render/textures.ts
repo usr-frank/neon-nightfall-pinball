@@ -651,6 +651,43 @@ export function bakeDetailTile(): Texture {
   return tex;
 }
 
+/**
+ * Lens-flare parts for the flasher domes (white, tint + additive at runtime), 128 px each:
+ * `star`: a hot core with six thin diffraction spikes; `ghost`: a soft hexagonal aperture ghost (faint fill,
+ * brighter rim), the shape a camera iris leaves along the line through the frame centre.
+ */
+export function bakeFlares(): { star: Texture; ghost: Texture } {
+  const N = 128, h = N / 2;
+  const [sc, s] = canvas(N, N);
+  s.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 12;
+    const g = s.createLinearGradient(h, h, h + Math.cos(a) * h, h + Math.sin(a) * h);
+    g.addColorStop(0, 'rgba(255,255,255,0.9)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.25)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    s.strokeStyle = g;
+    s.lineWidth = i % 2 ? 1.2 : 2;
+    s.beginPath(); s.moveTo(h, h); s.lineTo(h + Math.cos(a) * h, h + Math.sin(a) * h); s.stroke();
+  }
+  const core = s.createRadialGradient(h, h, 0, h, h, h * 0.4);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.25, 'rgba(255,255,255,0.55)');
+  core.addColorStop(1, 'rgba(255,255,255,0)');
+  s.fillStyle = core;
+  s.fillRect(0, 0, N, N);
+  const [gc, g] = canvas(N, N);
+  const hex = (r: number): void => {
+    g.beginPath();
+    for (let i = 0; i <= 6; i++) { const a = (i / 6) * Math.PI * 2; g[i ? 'lineTo' : 'moveTo'](h + Math.cos(a) * r, h + Math.sin(a) * r); }
+  };
+  g.filter = 'blur(2px)';
+  hex(h * 0.8); g.fillStyle = 'rgba(255,255,255,0.22)'; g.fill();
+  hex(h * 0.8); g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = 3; g.stroke();
+  g.filter = 'none';
+  return { star: upload(sc, 'nnp.flareStar', true), ghost: upload(gc, 'nnp.flareGhost', true) };
+}
+
 type Pt = { readonly x: number; readonly y: number };
 
 /**
