@@ -1,18 +1,21 @@
 /** Headless tests for the DMD-free game core (Table). Run with `npm test`. */
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Table } from '../src/table';
-import { GAME, WARP, JACKPOT, SLING } from '../src/constants';
+import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN } from '../src/constants';
 await RAPIER.init();
 let fails = 0;
 console.log('# rules');
 const ok = (c: boolean, msg: string) => { console.log((c ? 'PASS ' : 'FAIL ') + msg); if (!c) fails++; };
 const mk = () => { const log: string[] = []; const t = new Table(RAPIER, (s) => log.push(s)); return { t, log, b: (t as any).ball as any }; };
 const inp = { left: false, right: false, plunger: false };
+/** start a game and plunge the first ball (start() itself leaves the ball in the lane for the skill shot) */
+const go = (t: Table, power = 0.55) => { t.start(); (t as any).launch(power); };
+const T = (t: Table) => t as any;
 const run = (t: Table, sec: number) => { for (let i = 0; i < Math.round(sec * 60); i++) t.update(1 / 60, inp); };
 const put = (t: Table, x: number, y: number, vx = 0, vy = 0) => { const b = (t as any).ball; b.setTranslation({ x, y }, true); b.setLinvel({ x: vx, y: vy }, true); };
 
 // 1. launch closes the gate; ball never re-enters the lane afterwards
-{ const { t } = mk(); t.start(); run(t, 1.5); ok(t.gateClosed, 'gate closes after the ball leaves the lane');
+{ const { t } = mk(); go(t); run(t, 1.5); ok(t.gateClosed, 'gate closes after the ball leaves the lane');
   put(t, 86, 40, 0, 40); run(t, 1.5); ok(t.ballPos.x < 80 || t.ballPos.y < 60, 'ball dropped onto the closed gate rolls back into the playfield'); }
 
 // 2. weak launch: gate stays open, ball returns to serve
@@ -20,13 +23,13 @@ const put = (t: Table, x: number, y: number, vx = 0, vy = 0) => { const b = (t a
   ok(!t.gateClosed && t.phase === 'serve', 'weak launch: gate stays open and ball comes back to serve'); }
 
 // 3. ball save
-{ const { t, log } = mk(); t.start(); run(t, 1); put(t, 40, 159); run(t, 0.1);
+{ const { t, log } = mk(); go(t); run(t, 1); put(t, 40, 159); run(t, 0.1);
   ok(t.phase === 'serve' && t.ballsLeft === GAME.balls && t.saveUsed, 'early drain is ball-saved (no ball lost)');
   (t as any).launch(0.5); run(t, 1); put(t, 40, 159); run(t, 0.1);
   ok(t.phase === 'drained' && t.ballsLeft === GAME.balls - 1, 'ball save only once per ball'); void log; }
 
 // 4. warp loop + escalation + bank
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; // past ball save
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; // past ball save
   (t as any).warpLit = true; (t as any).warpLitAt = -99; put(t, WARP.hole.x + 1, WARP.hole.y); run(t, 0.05);
   ok(t.phase === 'warp' && t.warpsThisBall === 1, 'lit portal captures the ball -> warp');
   run(t, WARP.duration + 0.2); ok(t.phase === 'play' && t.zone === 1 && t.bumpers.length === 4, 'arrives in zone 2 with 4 bumpers');
@@ -37,32 +40,105 @@ const put = (t: Table, x: number, y: number, vx = 0, vy = 0) => { const b = (t a
   ok(t.warpNeed === WARP.chargeHits + WARP.chargeStep, 'next warp on this ball needs more charge'); }
 
 // 5. grace: freshly lit portal does not capture immediately
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).warpCharge = 2; (t as any).chargeLink(); put(t, WARP.hole.x, WARP.hole.y); run(t, 0.05);
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; (t as any).warpCharge = 2; (t as any).chargeLink(); put(t, WARP.hole.x, WARP.hole.y); run(t, 0.05);
   ok(t.phase === 'play', 'freshly lit portal waits out the grace period'); }
 
 // 6. tilt in zone 2 forfeits the bank and loses the ball
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).bank = 5000; (t as any).tilted = true; const sc = t.score;
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).bank = 5000; (t as any).tilted = true; const sc = t.score;
   put(t, 40, 159); run(t, 0.1); ok(t.phase === 'drained' && t.score === sc && t.ballsLeft === GAME.balls - 1, 'tilted drain in zone 2: no bank, ball lost');
   run(t, 1.2); ok(!t.tilted && t.zone === 0 && t.phase === 'serve', 'next ball is untilted and back in zone 1'); }
 
 // 7. jackpot pays at current multiplier, then zone goes 3x
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).jackpotLit = true; const sc = t.score; const m = t.totalMult;
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; (t as any).setZone(1); (t as any).jackpotLit = true; const sc = t.score; const m = t.totalMult;
   put(t, JACKPOT.x, JACKPOT.y); run(t, 0.05); ok(t.score - sc === JACKPOT.value * m && t.zoneMult === JACKPOT.zoneMultAfter, 'jackpot pays x current mult then zone becomes 3x'); }
 
 // 8. sling: back-side contact does not kick/score; face contact does
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; const sc = t.score;
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; const sc = t.score;
   put(t, 4, 105, 30, 0); run(t, 0.3); ok(t.score === sc, 'contact on the sling back side scores nothing');
   const s = SLING.left; const mx = (s[0].x + s[2].x) / 2, my = (s[0].y + s[2].y) / 2;
   put(t, mx + 5, my - 3, -60, 20); run(t, 0.3); ok(t.score > sc, 'hit on the rubber face kicks and scores'); }
 
 // 9. tilt disables flippers
-{ const { t } = mk(); t.start(); run(t, 2); for (let i = 0; i < 3; i++) { t.nudge(0); run(t, 0.3); }
+{ const { t } = mk(); go(t); run(t, 2); for (let i = 0; i < 3; i++) { t.nudge(0); run(t, 0.3); }
   const a = t.leftAngle; inp.left = true; run(t, 0.2); inp.left = false; ok(t.tilted && t.leftAngle === a, 'tilt kills flippers'); }
 
 // 10. ball search frees a stuck ball
-{ const { t } = mk(); t.start(); run(t, 7); (t as any).phase = 'play'; const b = (t as any).ball; put(t, 40, 100); b.setGravityScale(0, true);
+{ const { t } = mk(); go(t); run(t, 7); (t as any).phase = 'play'; const b = (t as any).ball; put(t, 40, 100); b.setGravityScale(0, true);
   run(t, GAME.ballSearchAfter + 0.3); ok(Math.hypot(t.ballVel.x, t.ballVel.y) > 10 || t.ballPos.y < 99, 'ball search kicks a motionless ball'); }
 
+
+
+// ---------- barroom ruleset ----------
+console.log('# barroom rules');
+const hitTower = (t: Table) => { put(t, CORE.x + 0.5, CORE.y - 9, 0, 70); run(t, 0.4); };
+
+// 13. core tower: direct hits score, kick the ball away, crack, and the 3rd breach lights the lock
+{ const { t } = mk(); go(t); run(t, 7); T(t).phase = 'play'; const sc = t.score;
+  hitTower(t); ok(t.score >= sc + CORE.score && t.coreProgress >= 1, 'core hit scores and cracks the tower');
+  hitTower(t); hitTower(t);
+  ok(t.lockLit && t.breaches === 1 && t.coreProgress >= CORE.hitsPerLock, 'third core hit breaches it and lights the lock'); }
+
+// 14. lock: lit scoop holds the ball (stop-and-go), then banks it and serves a fresh ball
+{ const { t, log } = mk(); go(t); run(t, 7); T(t).phase = 'play'; T(t).lockLit = true;
+  put(t, LOCK.x + 1, LOCK.y, 0, 0); run(t, 0.1);
+  ok(t.holding && log.includes('lockhold'), 'lit scoop captures and holds the ball');
+  run(t, LOCK.hold * 0.5); ok(t.holding && t.locks === 0, 'ball is still held halfway through the suspense');
+  run(t, LOCK.hold * 0.5 + 0.3);
+  ok(t.locks === 1 && !t.lockLit && t.phase === 'serve' && t.balls.length === 1 && t.ballPos.x > 80, 'bank 1 locked, new ball waits in the plunger lane'); }
+{ const { t } = mk(); go(t); run(t, 7); T(t).phase = 'play'; put(t, LOCK.x + 1, LOCK.y, 0, 0); run(t, 0.3);
+  ok(!t.holding, 'unlit scoop does not capture'); }
+
+// 15. three locks -> OVERCLOCK multiball with three balls released one at a time
+{ const { t, log } = mk(); go(t); run(t, 7); T(t).phase = 'play'; T(t).locks = 2; T(t).lockLit = true;
+  put(t, LOCK.x + 1, LOCK.y, 0, 0); run(t, 0.3); ok(t.holding && t.locks === 2, 'third lock is held for suspense too');
+  run(t, 1.4); ok(t.multi === 'mb' && t.balls.length >= 1 && log.includes('mbstart'), 'third lock starts multiball');
+  run(t, 1.5); ok(t.balls.length === 3, `multiball ends up with 3 balls in play (${t.balls.length})`);
+  // jackpot shots: left orbit pays once, then it is spent
+  T(t).mbDone = [false, false, false]; T(t).mbSuper = false; // (balls bouncing around may already have shot some)
+  const sc = t.score; T(t).shot('LO', 10, 50); ok(t.mbDone[0] && t.score - sc >= t.jackpotValue, 'a lit jackpot shot pays the jackpot');
+  const sc2 = t.score; T(t).shot('LO', 10, 50); ok(t.score - sc2 < t.jackpotValue, 'a collected jackpot is not paid twice');
+  T(t).shot('RO', 70, 50); T(t).shot('CORE', 40, 70); ok(t.mbSuper, 'collecting all three lights the super jackpot at the core');
+  const sc3 = t.score; T(t).shot('CORE', 40, 70); ok(t.score - sc3 >= MULTI.superJackpot && !t.mbSuper, 'super jackpot pays and the round resets');
+  // an early drain is ball-saved; a late one removes the ball; multiball ends with the last spare ball
+  put(t, 40, 159); run(t, 0.1); ok(t.balls.length === 3 && t.multi === 'mb', 'early multiball drain is saved (ball re-fed)');
+  T(t).mbSaveUntil = 0; // (the save window has passed)
+  put(t, 40, 159); run(t, 0.1); ok(t.balls.length === 2 && t.multi === 'mb', 'later drain just removes a ball');
+  const b2 = T(t).balls[1].body; b2.setTranslation({ x: 40, y: 159 }, true); run(t, 0.1);
+  ok(t.multi === 'none' && t.balls.length === 1 && t.locks === 0 && log.includes('mbend'), 'multiball ends when one ball is left'); }
+
+// 16. ROOT ACCESS: three keys start a timed 3-ball frenzy; it ends cleanly with one ball
+{ const { t } = mk(); go(t); run(t, 7); T(t).phase = 'play'; put(t, 40, 100, 0, 0);
+  T(t).mbPlayed = 1; T(t).breaches = ROOT.coreBreaches; T(t).zoneJackpots = 1; run(t, 0.2);
+  ok(t.multi === 'root' && !t.rootReady, 'three keys start ROOT ACCESS and are spent');
+  run(t, 2); ok(t.balls.length === 3, `root access runs three balls (${t.balls.length})`);
+  const m0 = t.totalMult; ok(m0 >= ROOT.mult, 'score multiplier is boosted during root access');
+  const r0 = t.rootT; put(t, 40, 159); run(t, 0.1); ok(t.rootT < r0 - ROOT.drainPenalty + 0.5 && t.balls.length === 3, 'a drain costs time and the ball is re-fired');
+  run(t, ROOT.duration + 2); ok(t.multi === 'none' && t.balls.length === 1, 'root access ends with a single ball'); }
+
+// 17. skill shot: releasing inside the lit band awards it when the ball rolls over the top lanes
+{ const a = mk(); go(a.t, 0.01); T(a.t).phase = 'serve'; // fresh serve
+  const t = a.t; t.start(); const mid = (t.skillBand.lo + t.skillBand.hi) / 2; const sc = t.score; T(t).launch(mid); run(t, 3);
+  ok(t.score - sc >= SKILL.score && a.log.length > 0, 'in-band plunge scores the skill shot');
+  const u = mk().t; u.start(); const out = u.skillBand.hi + 0.2 > 1 ? u.skillBand.lo - 0.2 : u.skillBand.hi + 0.2; const sc2 = u.score; T(u).launch(out); run(u, 3);
+  ok(u.score - sc2 < SKILL.score, 'out-of-band plunge does not'); }
+
+// 18. replay knocker: crossing the score threshold awards an extra ball
+{ const { t, log } = mk(); go(t); const b0 = t.ballsLeft; T(t).gain(REPLAY.scores[0] + 1);
+  ok(t.ballsLeft === b0 + 1 && log.includes('knock'), 'replay score knocks and awards an extra ball');
+  T(t).gain(10); ok(t.ballsLeft === b0 + 1, 'a replay is only awarded once per threshold'); }
+
+// 19. shot chain: shooting the flashing light in order builds a chain; the clock resets it
+{ const { t } = mk(); go(t); run(t, 7); T(t).phase = 'play'; T(t).chain = 0; T(t).chainT = 0; const first = t.litShot;
+  T(t).shot(first, 10, 50); ok(t.chain === 1 && t.litShot !== first, 'flashing shot advances the chain and moves the light');
+  const wrong = t.litShot === 'LO' ? 'RO' : 'LO'; const nxt = t.litShot; T(t).shot(wrong === nxt ? 'CORE' : wrong, 10, 50); ok(t.chain === 1, 'a wrong shot keeps but does not advance the chain');
+  T(t).shot(nxt, 10, 50); ok(t.chain === 2, 'next flashing shot extends the chain');
+  run(t, CHAIN.window + 0.5); ok(t.chain === 0, 'chain times out'); }
+
+// 20. no ball may ever be lost track of: balls never empty during play, even through lock / multiball / root
+{ const { t } = mk(); go(t); run(t, 7); T(t).phase = 'play'; let empty = 0;
+  T(t).locks = 2; T(t).lockLit = true; put(t, LOCK.x, LOCK.y, 0, 0);
+  for (let i = 0; i < 60 * 12; i++) { t.update(1 / 60, inp); if (t.phase !== 'over' && t.balls.length === 0) empty++; }
+  ok(empty === 0, 'ball list is never empty'); }
 
 // ---------- soak: a simple bot plays for a while; nothing may get stuck or loop forever ----------
 // 11. no resting pocket at the flipper pivots (regression: ball balanced between guide end and flipper base)
@@ -93,6 +169,7 @@ function soak(seed: number, seconds: number) {
   const ev: Record<string, number> = {};
   const t = new Table(RAPIER, (n: string) => { ev[n] = (ev[n] ?? 0) + 1; });
   const pad = { left: false, right: false, plunger: false };
+  let empty = 0, maxBalls = 1;
   let still = 0, maxStill = 0, holdL = 0, holdR = 0, cool = 0, plungeT = 0, plungeLen = 30, phaseT = 0, maxPhaseT = 0, last = '';
   t.start();
   for (let f = 0; f < seconds * 60; f++) {
@@ -106,11 +183,13 @@ function soak(seed: number, seconds: number) {
     pad.left = holdL-- > 0; pad.right = holdR-- > 0;
     if (t.phase === 'serve') { plungeT++; pad.plunger = plungeT < plungeLen; } else { pad.plunger = false; plungeT = 0; plungeLen = 5 + Math.floor(rnd() * 50); }
     t.update(1 / 60, pad);
+    if (t.phase !== 'over' && t.phase !== 'menu' && t.balls.length === 0) empty++;
+    maxBalls = Math.max(maxBalls, t.balls.length);
     const sp = Math.hypot(t.ballVel.x, t.ballVel.y);
     if (t.phase === 'play' && sp < 1.5) maxStill = Math.max(maxStill, ++still); else still = 0;
     if (t.phase === last) maxPhaseT = Math.max(maxPhaseT, ++phaseT); else { phaseT = 0; last = t.phase; }
   }
-  return { ev, maxStill: maxStill / 60, searches: t.ballSearches };
+  return { ev, maxStill: maxStill / 60, searches: t.ballSearches, empty, maxBalls };
 }
 const tot: Record<string, number> = {};
 for (const seed of [1, 7, 42]) {
@@ -118,10 +197,13 @@ for (const seed of [1, 7, 42]) {
   for (const [k, n] of Object.entries(r.ev)) tot[k] = (tot[k] ?? 0) + n;
   ok(r.maxStill < GAME.ballSearchAfter + 0.5, `seed ${seed}: ball never motionless longer than ball-search time (${r.maxStill.toFixed(1)}s)`);
   ok(r.searches <= 2, `seed ${seed}: ball search almost never needed (${r.searches} in 5 min)`);
+  ok(r.empty === 0, `seed ${seed}: the ball list is never empty (max ${r.maxBalls} balls at once)`);
   ok((r.ev.sling ?? 0) < 600, `seed ${seed}: no sling ping-pong loop (${r.ev.sling ?? 0} sling hits in 5 min)`);
 }
 ok((tot.drain ?? 0) > 0, `balls drain (${tot.drain ?? 0} drains in 15 min of bot play)`);
 ok((tot.warp ?? 0) > 0, `warp is reachable in normal play (${tot.warp ?? 0} warps)`);
+console.log('events:', JSON.stringify(tot));
+ok((tot.core ?? 0) > 5, `the core tower gets hit (${tot.core ?? 0})`);
 ok((tot.bumper ?? 0) > 20, `bumpers get hit (${tot.bumper ?? 0})`);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');

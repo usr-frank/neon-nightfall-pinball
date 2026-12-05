@@ -1,10 +1,12 @@
 import {
-  CANVAS_H, COMBO, FLIPPER, GATE, H, HAZARD, HEADER, JACKPOT, NUDGE, PAUSE_BTN, PLUNGER, W, WALLS, WARP, ZONES, type Palette,
+  CANVAS_H, CHAIN, COMBO, CORE, FLIPPER, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, NUDGE, PAUSE_BTN, PLUNGER, ROOT, SKILL, W, WALLS, WARP,
+  ZONES, type Palette, type ShotId,
 } from './constants';
+import { MARQUEE_SPEED } from './sysop';
 import { dmdColumns } from './dmdfont';
 import { drawHazardStripes, drawSkyline, drawTraces } from './art';
 import { Fx } from './fx';
-import type { AlertKind, Table, TableInput } from './table';
+import type { AlertKind, Ball, ShotState, Table, TableInput } from './table';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
@@ -31,6 +33,7 @@ export class Renderer {
   private frozen = false; // paused: dt == 0
   private fx = new Fx();
   private arrowBoost = 0; // left-orbit arrow flash after an orbit / warp event
+  private zf = { x: 40, y: 80 }; // eased camera-zoom focus
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -254,7 +257,16 @@ export class Renderer {
     const sx = t.shakeDx * t.shakeAmp * osc;
     const sy = t.shakeDy * t.shakeAmp * osc;
     c.save();
-    c.setTransform(this.px, 0, 0, this.px, sx * this.px, (HEADER + sy) * this.px);
+    // camera push-in (lock suspense / big moments) about an eased focus point
+    const fk = 1 - Math.exp(-dt * 8);
+    const fx0 = t.holding ? t.zoomX : 40, fy0 = t.holding ? t.zoomY : 80;
+    this.zf.x += (fx0 - this.zf.x) * fk;
+    this.zf.y += (fy0 - this.zf.y) * fk;
+    const zs = 1 + Math.min(1.2, t.zoom) * 0.06;
+    c.setTransform(
+      this.px * zs, 0, 0, this.px * zs,
+      (sx + (1 - zs) * this.zf.x) * this.px, (HEADER + sy + (1 - zs) * this.zf.y) * this.px,
+    );
     c.beginPath();
     c.rect(-4, 0, W + 8, H);
     c.clip();
@@ -267,19 +279,23 @@ export class Renderer {
 
     this.drawSlings(t, pal);
     this.drawBumpers(t);
+    this.drawCore(t, pal);
+    this.drawLock(t, pal);
     if (t.zone === 0) this.drawPortal(t, pal);
     else {
       this.drawJackpot(t, pal);
       this.drawHazard(t, pal);
     }
     this.drawPlunger(t, pal);
+    this.drawSkillGauge(t, pal);
     this.drawFlippers(t, pal);
     this.drawSave(t);
     this.drawBall(t, pal);
     this.fx.draw(c);
     this.drawPopups(t, pal);
-    if (hint) hint.split('\n').forEach((line, i) => this.text(line, 40, 79 + i * 4.2, 2.6, '#ffe95c'));
+    if (hint) hint.split('\n').forEach((line, i) => this.textCrisp(line, 40, 123 + i * 4.2, 2.6, '#ffe95c'));
     this.drawTouchGlow(pal);
+    this.drawTension(t, pal);
     if (t.phase === 'warp') this.drawWarp(t, pal);
     c.restore();
 
@@ -394,11 +410,12 @@ export class Renderer {
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 4);
     if (t.zone === 0 && t.warpLit) this.bloom(WARP.hole.x, WARP.hole.y, 16, pal.accent, 0.22 + 0.12 * pulse);
     if (t.zone === 1 && t.jackpotLit) this.bloom(JACKPOT.x, JACKPOT.y, 14, pal.accent, 0.2 + 0.12 * pulse);
-    const p = t.ballPos;
-    if (!(p.y > 158 && p.x < 80) && t.phase !== 'warp') {
-      const v = t.ballVel;
-      const sp = Math.min(1, Math.hypot(v.x, v.y) / 170);
-      this.bloom(p.x, p.y, 11, pal.primary, 0.2 + 0.2 * sp);
+    if (t.phase !== 'warp') {
+      for (const b of t.balls) {
+        if (b.y > 158 && b.x < 80) continue;
+        const sp = Math.min(1, Math.hypot(b.vx, b.vy) / 170);
+        this.bloom(b.x, b.y, 11, pal.primary, 0.2 + 0.2 * sp);
+      }
     }
   }
 
@@ -448,21 +465,28 @@ export class Renderer {
     };
     const disc = (x: number, y: number, r: number) => () => c.arc(x, y, r, 0, Math.PI * 2);
 
-    // -- left orbit lane arrows: chase toward the portal when it is lit, flash on orbit passes
+    // -- left orbit lane arrows: "shoot the flashing light". Chase toward the orbit when it is the lit shot,
+    //    the warp portal is lit, or a multiball jackpot waits there; flash on orbit passes
+    const stL = t.shotState('LO');
     const leftLit = t.zone === 0 ? t.warpLit : t.jackpotLit;
+    const colL = stL !== 'none' ? this.stateColor(stL, pal) : pal.secondary;
     for (let i = 0; i < 5; i++) {
       const y = 90 - i * 6;
       let lv = this.arrowBoost * Math.max(0, 1 - i * 0.12);
-      if (leftLit) lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 6)) * 0.55));
-      this.insert(up(4.2, y, 3), 4.2, y, 2.2, pal.secondary, lv, -i * 0.8);
+      if (leftLit || stL !== 'none') lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 6)) * 0.55));
+      this.insert(up(4.2, y, 3), 4.2, y, 2.2, colL, lv, -i * 0.8);
     }
-    // -- right lane arrows: light up with the hit combo, chase while overclocked
+    // -- right lane arrows: chase toward the scoop when it is the lit shot / the lock is lit / a jackpot waits;
+    //    otherwise they light up with the hit combo (and chase while overclocked)
+    const stR = t.shotState('RO');
     const comboLit = Math.min(4, Math.floor(t.combo / 2));
+    const colR = stR !== 'none' ? this.stateColor(stR, pal) : pal.primary;
     for (let i = 0; i < 4; i++) {
       const y = 92 - i * 6;
       let lv = i < comboLit ? 0.9 : 0;
       if (t.overclock) lv = Math.max(0, 1 - Math.abs(i - ((this.time * 5) % 5)) * 0.5);
-      this.insert(up(75.8, y, 3), 75.8, y, 2.2, pal.primary, lv, -i * 0.8);
+      if (stR !== 'none') lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 5)) * 0.55));
+      this.insert(up(75.8, y, 3), 75.8, y, 2.2, colR, lv, -i * 0.8);
     }
 
     // -- circular target badges: LINK charge (zone 1) / DATA-cache charge (zone 2)
@@ -533,6 +557,8 @@ export class Renderer {
       });
       c.restore();
     }
+    this.drawLanes(t, pal);
+    this.drawChain(t, pal);
   }
 
   // ---------- hardware ----------
@@ -1015,8 +1041,12 @@ export class Renderer {
 
   /** Heavy chrome ball: neon trail, contact shadow, multi-stop metal, environment reflection, specular. */
   private drawBall(t: Table, pal: Palette): void {
+    for (const b of t.balls) this.drawOneBall(t, pal, b);
+  }
+
+  private drawOneBall(t: Table, pal: Palette, ball: Ball): void {
     const c = this.ctx;
-    const tr = t.trail;
+    const tr = ball.trail;
     c.save();
     c.globalCompositeOperation = 'lighter';
     c.lineCap = 'round';
@@ -1034,9 +1064,14 @@ export class Renderer {
     }
     c.restore();
 
-    const p = t.ballPos;
+    const p = ball;
     if (p.y > 158 && p.x < 80) return;
     let br = 2.2;
+    if (ball.held > 0) { // caught in the memory-bank scoop: the ball pulses with building energy
+      const k = 1 - ball.held / ball.heldDur;
+      this.bloom(p.x, p.y, 8 + 10 * k, pal.accent, 0.35 + 0.5 * k);
+      br *= 1 - 0.15 * k + 0.08 * Math.sin(this.time * (14 + 30 * k));
+    }
     if (t.phase === 'warp') {
       if (t.warpTarget !== 1 || t.warpSwapped) return; // hidden behind the tunnel / still draining
       br *= Math.max(0, 1 - t.warpProgress * 2.5); // sucked into the portal
@@ -1113,6 +1148,370 @@ export class Renderer {
     c.restore();
   }
 
+
+  // ---------- barroom hardware: core tower, memory-bank scoop, lanes, gauge ----------
+  private stateColor(st: ShotState, pal: Palette): string {
+    switch (st) {
+      case 'chain': return '#ffe95c';
+      case 'jackpot': return '#ffc43a';
+      case 'super': return '#ffffff';
+      case 'lock': return pal.accent;
+      case 'root': return '#ff2bd6';
+      default: return pal.primary;
+    }
+  }
+
+  /** The centre "server tower" bash toy: cracks as it is hit, bursts open when breached. */
+  private drawCore(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    const cx = CORE.x, cy = CORE.y;
+    const hull = () => {
+      c.beginPath();
+      CORE.hull.forEach((p, i) => (i ? c.lineTo(cx + p.x, cy + p.y) : c.moveTo(cx + p.x, cy + p.y)));
+      c.closePath();
+    };
+    const breached = t.zone === 0 && t.lockLit;
+    const level = t.zone === 0 ? (breached ? CORE.hitsPerLock : t.coreProgress) : Math.min(2, Math.floor((t.jackpotHits / JACKPOT.hitsToLight) * 3));
+    const st = t.shotState('CORE');
+    const stCol = this.stateColor(st, pal);
+    const neonCol = breached ? pal.accent : pal.primary;
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 6);
+
+    this.bloom(cx, cy + 2, 15, neonCol, 0.1 + 0.4 * t.coreFlash + (breached ? 0.22 + 0.12 * pulse : 0) + (st !== 'none' ? 0.1 * pulse : 0));
+    // contact shadow
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.45)';
+    c.beginPath();
+    c.ellipse(cx + 0.8, cy + 5.6, 6.6, 1.6, 0, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
+    // shot ring: dashed, rotating, in the colour of whatever the core is worth right now
+    if (st !== 'none') {
+      c.save();
+      c.translate(cx, cy);
+      c.rotate(this.time * 1.4);
+      c.setLineDash([2.2, 2]);
+      c.beginPath();
+      c.arc(0, 0, 9.4 + pulse * 0.8, 0, Math.PI * 2);
+      c.strokeStyle = stCol;
+      c.shadowColor = stCol;
+      c.shadowBlur = this.blur(c, 6);
+      c.globalAlpha = 0.55 + 0.45 * pulse;
+      c.lineWidth = 0.5;
+      c.stroke();
+      c.restore();
+    }
+
+    // housing
+    hull();
+    const g = c.createLinearGradient(cx - 5, cy - 5, cx + 5, cy + 5);
+    g.addColorStop(0, '#2c3658');
+    g.addColorStop(0.5, '#151b34');
+    g.addColorStop(1, '#0a0e1f');
+    c.fillStyle = g;
+    c.fill();
+    c.save();
+    hull();
+    this.neon(c, st !== 'none' ? stCol : neonCol, 0.5, 5);
+    c.restore();
+    // rack slots with blinking drive LEDs (they go amber, then red, as the firewall takes damage)
+    c.save();
+    hull();
+    c.clip();
+    const ledCol = breached ? '#ffffff' : level === 0 ? '#39ff6a' : level === 1 ? '#ffb000' : '#ff3b5c';
+    for (let j = 0; j < 3; j++) {
+      const yy = cy - 0.9 + j * 2.5;
+      c.fillStyle = '#04060d';
+      c.fillRect(cx - 3.6, yy, 7.2, 1.5);
+      c.strokeStyle = 'rgba(160,180,230,0.35)';
+      c.lineWidth = 0.12;
+      c.strokeRect(cx - 3.6, yy, 7.2, 1.5);
+      for (let i = 0; i < 4; i++) {
+        const on = breached ? Math.sin(this.time * 25 + i + j) > -0.2 : Math.sin(this.time * (2.5 + j * 1.3) + i * 2.1) > 0.1;
+        c.fillStyle = on ? ledCol : 'rgba(255,255,255,0.1)';
+        c.fillRect(cx - 3 + i * 1.1, yy + 0.45, 0.7, 0.6);
+      }
+      c.fillStyle = 'rgba(255,255,255,0.14)';
+      c.fillRect(cx + 1.4, yy + 0.4, 1.9, 0.7); // drive bay handle
+    }
+    // exposed glowing core once breached
+    if (breached) {
+      const gg = c.createRadialGradient(cx, cy + 1, 0, cx, cy + 1, 6);
+      gg.addColorStop(0, '#ffffff');
+      gg.addColorStop(0.35, pal.accent);
+      gg.addColorStop(1, 'rgba(0,0,0,0)');
+      c.globalAlpha = 0.55 + 0.35 * pulse;
+      c.fillStyle = gg;
+      c.fillRect(cx - 6, cy - 5, 12, 11);
+    }
+    c.restore();
+    // cracks
+    const cracks: [number, number][][] = [
+      [[-0.8, -4.4], [0.7, -2.4], [-0.5, -0.2], [1.0, 1.8], [0.2, 4.6]],
+      [[2.6, -1.4], [1.3, 0.8], [2.5, 2.8], [1.6, 4.8]],
+      [[-2.8, -0.6], [-1.5, 1.2], [-3.0, 3.2], [-2.2, 4.8]],
+      [[-3.6, -2.4], [-1.9, -1.0]], [[3.7, 1.4], [2.0, 2.4]],
+    ];
+    const nCr = level <= 0 ? 0 : level === 1 ? 1 : level === 2 ? 3 : 5;
+    c.save();
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    for (let i = 0; i < nCr; i++) {
+      c.beginPath();
+      cracks[i].forEach(([x, y], k) => (k ? c.lineTo(cx + x, cy + y) : c.moveTo(cx + x, cy + y)));
+      c.strokeStyle = '#02030a';
+      c.lineWidth = 0.55;
+      c.stroke();
+      c.globalCompositeOperation = 'lighter';
+      c.strokeStyle = breached ? pal.accent : ledCol;
+      c.shadowColor = c.strokeStyle as string;
+      c.shadowBlur = this.blur(c, 3 + level * 1.5);
+      c.lineWidth = 0.22;
+      c.stroke();
+      c.globalCompositeOperation = 'source-over';
+      c.shadowBlur = 0;
+    }
+    c.restore();
+    // impact flash
+    if (t.coreFlash > 0.02) {
+      hull();
+      c.fillStyle = '#ffffff';
+      c.globalAlpha = t.coreFlash * 0.7;
+      c.fill();
+      c.globalAlpha = 1;
+    }
+    // breach charge pips on the left flank
+    if (t.zone === 0) {
+      for (let i = 0; i < CORE.hitsPerLock; i++) {
+        const on = i < level;
+        const x = cx - 6.8, y = cy - 1.5 + i * 2.6;
+        this.insert(() => c.arc(x, y, 0.85, 0, Math.PI * 2), x, y, 0.85, pal.accent, on ? 0.9 : 0, i);
+      }
+    }
+    // label
+    if (st === 'super' || st === 'jackpot') this.textCrisp(st === 'super' ? 'SUPER' : 'JACKPOT', cx, cy + 8.6, 1.9, stCol);
+    else this.textCrisp(breached ? 'BREACH' : 'CORE', cx, cy + 8.2, 1.5, breached ? pal.accent : DIM);
+  }
+
+  /** Right-orbit memory-bank scoop (mirror of the warp portal): holds the ball for suspense when lit. */
+  private drawLock(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    const x = LOCK.x, y = LOCK.y;
+    const live = t.zone === 0;
+    const open = live && t.lockLit && t.multi === 'none';
+    const st = t.shotState('RO');
+    const col = open ? pal.accent : st === 'none' ? pal.primary : this.stateColor(st, pal);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
+    const hold = t.holdProgress;
+    c.save();
+    if (!live) c.globalAlpha = 0.5;
+    if (open || st !== 'none') this.bloom(x, y, 15, col, 0.18 + 0.14 * pulse + 0.4 * hold);
+    // chrome lip + recessed bore
+    const lip = c.createLinearGradient(x - 5, y - 5, x + 5, y + 5);
+    lip.addColorStop(0, '#e9efff');
+    lip.addColorStop(0.5, '#6d7aa6');
+    lip.addColorStop(1, '#1a2040');
+    c.beginPath();
+    c.arc(x, y, 5.2, 0, Math.PI * 2);
+    c.fillStyle = lip;
+    c.fill();
+    const bore = c.createRadialGradient(x, y, 0.5, x, y, 4.4);
+    bore.addColorStop(0, '#000000');
+    bore.addColorStop(0.7, '#070a16');
+    bore.addColorStop(1, '#1b2342');
+    c.beginPath();
+    c.arc(x, y, 4.4, 0, Math.PI * 2);
+    c.fillStyle = bore;
+    c.fill();
+    // memory-chip pin ring + rotating neon arcs
+    c.save();
+    c.translate(x, y);
+    c.rotate(this.time * (open ? 2.4 : 0.6));
+    c.strokeStyle = col;
+    c.lineWidth = 0.3;
+    c.globalAlpha *= open ? 0.95 : 0.55;
+    c.setLineDash([1.4, 1.1]);
+    c.beginPath();
+    c.arc(0, 0, 3.3, 0, Math.PI * 2);
+    c.stroke();
+    c.rotate(-this.time * 1.7);
+    c.setLineDash([0.6, 1.2]);
+    c.beginPath();
+    c.arc(0, 0, 2.1, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+    // lit: contracting pull ring + inward chevrons
+    if (open) {
+      const k = (this.time * 1.4) % 1;
+      c.save();
+      c.globalAlpha = 0.7 * (1 - k);
+      c.strokeStyle = col;
+      c.lineWidth = 0.45;
+      c.setLineDash([2, 1.6]);
+      c.beginPath();
+      c.arc(x, y, LOCK.pullR - k * (LOCK.pullR - 5), 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
+    // suspense while holding the ball: shock rings implode, faster as the release nears
+    if (hold > 0) {
+      for (let i = 0; i < 3; i++) {
+        const k = (hold * (2 + i) + this.time * 2 + i / 3) % 1;
+        c.save();
+        c.globalAlpha = 0.8 * (1 - k);
+        c.strokeStyle = i % 2 ? '#ffffff' : col;
+        c.lineWidth = 0.35;
+        c.beginPath();
+        c.arc(x, y, 12 * (1 - k) + 2, 0, Math.PI * 2);
+        c.stroke();
+        c.restore();
+      }
+    }
+    c.restore();
+    // label + the three memory banks
+    const lbl = st === 'jackpot' ? 'JACKPOT' : open ? 'LOCK' : 'MEM';
+    this.textCrisp(lbl, x, y - 7.6, 1.9, open || st !== 'none' ? col : DIM);
+    for (let i = 0; i < LOCK.banks; i++) {
+      const bx = x - 4.6 + i * 4.6, by = y + 8.2;
+      const filled = i < t.locks;
+      const next = i === t.locks && open;
+      let lv = filled ? 0.9 : next ? 0.35 + 0.4 * pulse : 0;
+      if (t.multi === 'mb') lv = 0.5 + 0.5 * Math.sin(this.time * 9 - i);
+      this.insert(() => c.rect(bx - 1.5, by - 1.1, 3, 2.2), bx, by, 1.6, pal.accent, lv, i);
+    }
+  }
+
+  /** WWW rollover lanes across the top of the arch + the three ROOT keys / countdown beneath them. */
+  private drawLanes(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    SKILL.laneX.forEach((lx, i) => {
+      let lv = t.lanes[i] ? 0.85 : 0;
+      lv = Math.max(lv, t.laneFlash[i], t.skillFlash);
+      if (t.skillArmed) lv = Math.max(lv, 0.5 + 0.5 * Math.sin(this.time * 16 - i * 1.3));
+      const col = t.skillArmed || t.skillFlash > 0 ? '#ffe95c' : pal.primary;
+      this.insert(() => c.ellipse(lx, SKILL.laneY, 1.7, 2.3, 0, 0, Math.PI * 2), lx, SKILL.laneY, 1.8, col, lv, i);
+      this.textCrisp('W', lx, SKILL.laneY + 0.1, 1.9, lv > 0.4 ? '#06130a' : DIM, lv > 0.4 ? 'rgba(0,0,0,0)' : '#05060c');
+    });
+    if (t.multi === 'root') {
+      const k = Math.max(0, t.rootT / ROOT.duration);
+      const x0 = 24, w = 32, y = 19;
+      const col = k < 0.25 ? '#ff3b5c' : '#ff2bd6';
+      this.bloom(40, y, 24, col, 0.18 + 0.1 * Math.sin(this.time * 9));
+      this.textCrisp('ROOT ACCESS', 40, y - 3.4, 2.5, col);
+      c.fillStyle = 'rgba(5,7,15,0.85)';
+      c.fillRect(x0, y, w, 1.8);
+      c.save();
+      c.shadowColor = col;
+      c.shadowBlur = this.blur(c, 4);
+      c.fillStyle = col;
+      c.fillRect(x0 + 0.2, y + 0.2, (w - 0.4) * k, 1.4);
+      c.restore();
+      this.textCrisp(`${t.rootT.toFixed(1)}S`, 40, y + 4.4, 2.4, '#ffffff');
+      return;
+    }
+    // keys: L(ock played) C(ore breached x3) M(ainframe jackpot)
+    const keys = t.rootKeys;
+    const on = [keys.lock, keys.core, keys.mainframe];
+    const lbl = ['L', 'C', 'M'];
+    this.textCrisp('ROOT KEYS', 40, 16.6, 1.5, on.some(Boolean) ? '#ffe95c' : DIM);
+    on.forEach((o, i) => {
+      const x = 34.5 + i * 5.5, y = 21;
+      this.insert(() => c.arc(x, y, 2, 0, Math.PI * 2), x, y, 2, '#ffe95c', o ? 0.85 + 0.15 * Math.sin(this.time * 6 + i) : 0, i);
+      this.textCrisp(lbl[i], x, y + 0.1, 1.9, o ? '#1a1300' : DIM, o ? 'rgba(0,0,0,0)' : '#05060c');
+    });
+  }
+
+  /** Shot-chain countdown bar under the target badges. */
+  private drawChain(t: Table, pal: Palette): void {
+    if (t.chain <= 0 || t.phase === 'serve') return;
+    const c = this.ctx;
+    const k = Math.max(0, Math.min(1, t.chainT / CHAIN.window));
+    const x0 = 28, w = 24, y = 115.4;
+    const col = k > 0.5 ? '#ffe95c' : k > 0.25 ? '#ffb000' : '#ff3b5c';
+    c.fillStyle = 'rgba(5,7,15,0.85)';
+    c.fillRect(x0, y, w, 1.5);
+    c.save();
+    c.shadowColor = col;
+    c.shadowBlur = this.blur(c, 4);
+    c.fillStyle = col;
+    c.fillRect(x0 + 0.2, y + 0.2, (w - 0.4) * k, 1.1);
+    c.restore();
+    this.textCrisp(`CHAIN X${t.chain}`, 40, y + 3.9, 2.3, col);
+    void pal;
+  }
+
+  /** Skill-shot power gauge in the plunger lane: release inside the glowing band. */
+  private drawSkillGauge(t: Table, pal: Palette): void {
+    if (t.phase !== 'serve' && t.charge <= 0) return;
+    const c = this.ctx;
+    const x = 87.2, w = 1.7, top = 70, bot = 140;
+    const yAt = (p: number) => bot - p * (bot - top);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 8);
+    c.fillStyle = 'rgba(4,6,14,0.85)';
+    c.fillRect(x - 0.4, top - 0.4, w + 0.8, bot - top + 0.8);
+    c.strokeStyle = 'rgba(160,180,230,0.4)';
+    c.lineWidth = 0.15;
+    c.strokeRect(x - 0.4, top - 0.4, w + 0.8, bot - top + 0.8);
+    const { lo, hi } = t.skillBand;
+    const inBand = t.charge >= lo && t.charge <= hi;
+    // the sweet spot
+    this.bloom(x + w / 2, (yAt(lo) + yAt(hi)) / 2, 10, '#39ff6a', 0.2 + 0.25 * pulse);
+    c.save();
+    c.shadowColor = '#39ff6a';
+    c.shadowBlur = this.blur(c, 5);
+    c.fillStyle = '#39ff6a';
+    c.globalAlpha = 0.45 + 0.4 * pulse;
+    c.fillRect(x - 0.9, yAt(hi), w + 1.8, yAt(lo) - yAt(hi));
+    c.restore();
+    // charge fill
+    if (t.charge > 0) {
+      c.save();
+      c.fillStyle = inBand ? '#ffffff' : pal.primary;
+      c.shadowColor = inBand ? '#39ff6a' : pal.primary;
+      c.shadowBlur = this.blur(c, 5);
+      c.fillRect(x, yAt(t.charge), w, bot - yAt(t.charge));
+      c.restore();
+    }
+    // ticks
+    c.fillStyle = 'rgba(200,215,255,0.45)';
+    for (let i = 0; i <= 10; i++) c.fillRect(x - 1.1, yAt(i / 10) - 0.08, 0.7, 0.16);
+    this.textCrisp('SKILL', 84.4, top - 3, 1.5, '#39ff6a');
+  }
+
+  /** Suspense overlay: darkening vignette while a ball is held, root-access red pulse, drain flash. */
+  private drawTension(t: Table, _pal: Palette): void {
+    const c = this.ctx;
+    const hp = t.holding ? t.holdProgress : 0;
+    if (hp > 0) {
+      const g = c.createRadialGradient(this.zf.x, this.zf.y, 6, this.zf.x, this.zf.y, 78);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, `rgba(0,0,10,${0.25 + 0.5 * hp})`);
+      c.fillStyle = g;
+      c.fillRect(-6, -6, W + 12, H + 12);
+      const beat = Math.max(0, Math.sin(this.time * (8 + 22 * hp)));
+      c.save();
+      c.globalAlpha = 0.12 + 0.3 * hp * beat;
+      c.strokeStyle = '#ffffff';
+      c.lineWidth = 2.5;
+      c.strokeRect(1, 1, W - 12, H - 2);
+      c.restore();
+    }
+    if (t.multi === 'root') {
+      const fast = t.rootT < 8 ? 14 : 5;
+      const a = 0.1 + 0.08 * (0.5 + 0.5 * Math.sin(this.time * fast));
+      const g = c.createRadialGradient(40, 80, 30, 40, 80, 95);
+      g.addColorStop(0, 'rgba(255,43,214,0)');
+      g.addColorStop(1, `rgba(255,43,214,${a * 3})`);
+      c.fillStyle = g;
+      c.fillRect(-6, -6, W + 12, H + 12);
+    }
+    if (t.dangerPulse > 0.02) {
+      c.fillStyle = `rgba(255,30,60,${t.dangerPulse * 0.22})`;
+      c.fillRect(-6, -6, W + 12, H + 12);
+    }
+  }
+
   private drawPopups(t: Table, _pal: Palette): void {
     const c = this.ctx;
     for (const p of t.popups) {
@@ -1125,19 +1524,158 @@ export class Renderer {
   }
 
   // ---------- backglass header ----------
-  private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean } {
+  private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean; scrollT: number } {
+    const name: Record<ShotId, string> = { LO: 'LEFT ORBIT', RO: 'RIGHT ORBIT', CORE: 'THE CORE' };
     if (t.alert) {
-      const flash = t.alert.kind !== 'info' && t.alert.t < Math.min(1.6, t.alert.dur);
-      return { text: t.alert.text, kind: t.alert.kind, flash };
+      const flash = t.alert.kind !== 'info' && t.alert.kind !== 'sysop' && t.alert.t < Math.min(1.6, t.alert.dur);
+      return { text: t.alert.text, kind: t.alert.kind, flash, scrollT: t.alert.scroll ? t.alert.t : -1 };
     }
-    if (t.phase === 'menu') return { text: 'NET-LINK 56K  INSERT COIN', kind: 'idle', flash: false };
-    if (t.phase === 'serve') return { text: 'PULL PLUNGER', kind: 'idle', flash: true };
-    if (t.tilted) return { text: 'SYSTEM TILT', kind: 'warn', flash: true };
-    if (t.zone === 0 && t.warpLit) return { text: '<< SHOOT LEFT ORBIT', kind: 'warp', flash: false };
-    if (t.overclock) return { text: 'OVERCLOCK X2', kind: 'good', flash: false };
-    if (t.zone === 1) return { text: `GEOCITIES VOID X${t.zoneMult}  BANK ${t.bank}`, kind: 'idle', flash: false };
-    if (t.zone === 0) return { text: `LINK ${t.warpCharge}/${t.warpNeed}  *  NET-LINK 56K`, kind: 'idle', flash: false };
-    return { text: 'NET-LINK 56K', kind: 'idle', flash: false };
+    const o = (text: string, kind: AlertKind | 'idle', flash = false) => ({ text, kind, flash, scrollT: -1 });
+    if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
+    if (t.phase === 'serve') return o(Math.floor(this.time / 1.4) % 2 ? 'HIT THE GREEN BAND' : 'PULL PLUNGER', 'idle', true);
+    if (t.tilted) return o('SYSTEM TILT', 'warn', true);
+    if (t.multi === 'root') return o(`ROOT ACCESS ${t.rootT.toFixed(1)}S`, 'jackpot', t.rootT < 8);
+    if (t.multi === 'mb') {
+      return t.mbSuper
+        ? o('SUPER JACKPOT: SHOOT THE CORE', 'jackpot', true)
+        : o(`JACKPOT ${t.jackpotValue * t.totalMult}  SHOOT LIT ARROWS`, 'jackpot');
+    }
+    if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
+    if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
+    if (t.overclock) return o('OVERCLOCK X2', 'good');
+    if (t.zone === 1) return o(`GEOCITIES VOID X${t.zoneMult}  BANK ${t.bank}`, 'idle');
+    const keys = t.rootKeys;
+    const nKeys = Number(keys.lock) + Number(keys.core) + Number(keys.mainframe);
+    const items = [
+      t.chain > 0 ? `CHAIN X${t.chain} NEXT ${name[t.litShot]}` : `SHOOT ${name[t.litShot]}`,
+      `LINK ${t.warpCharge}/${t.warpNeed}  CORE ${t.coreProgress}/3  MEM ${t.locks}/3`,
+      nKeys ? `ROOT KEYS ${nKeys}/3` : 'NET-LINK 56K',
+    ];
+    return o(items[Math.floor(this.time / 2.4) % items.length], 'idle');
+  }
+
+  // ---- dot-matrix drawing: dots are collected per colour, then flushed in one pass
+  private dmdLayers = new Map<string, number[]>();
+  private dp(i: number, j: number, col: string): void {
+    i = Math.round(i); j = Math.round(j);
+    if (i < 0 || i >= DMD_COLS || j < 0 || j >= DMD_ROWS) return;
+    let a = this.dmdLayers.get(col);
+    if (!a) { a = []; this.dmdLayers.set(col, a); }
+    a.push(i, j);
+  }
+  /** Draw text starting at column `c0`; `invert` knocks the glyphs out of a filled bar. Returns the width. */
+  private dtext(text: string, c0: number, col: string, invert = false): number {
+    const cols = dmdColumns(text);
+    if (invert) {
+      for (let i = -2; i < cols.length + 2; i++) {
+        const m = cols[i] ?? 0;
+        for (let j = 0; j < DMD_ROWS; j++) if (j === 0 || j === 8 || !(m & (1 << (j - 1)))) this.dp(c0 + i, j, col);
+      }
+    } else {
+      for (let i = 0; i < cols.length; i++) for (let j = 0; j < 7; j++) if (cols[i] & (1 << j)) this.dp(c0 + i, j + 1, col);
+    }
+    return cols.length;
+  }
+  private dcenter(text: string, col: string, invert = false, dx = 0): void {
+    const w = dmdColumns(text).length;
+    this.dtext(text, Math.floor((DMD_COLS - w) / 2) + dx, col, invert);
+  }
+  private dnoise(density: number, col: string): void {
+    const n = Math.floor(DMD_COLS * DMD_ROWS * density);
+    for (let k = 0; k < n; k++) this.dp(Math.random() * DMD_COLS, Math.random() * DMD_ROWS, col);
+  }
+  private dbox(c0: number, r0: number, w: number, h: number, col: string, fill = false): void {
+    for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) if (fill || i === 0 || j === 0 || i === w - 1 || j === h - 1) this.dp(c0 + i, r0 + j, col);
+  }
+
+  /** Full-DMD takeover animations: memory banks loading, multiball reveal, typewriter ROOT, cracking firewall... */
+  private dmdAnim(t: Table, pal: Palette): void {
+    const a = t.anim!;
+    const T = a.t;
+    const gold = '#ffe95c', red = '#ff3b5c', green = '#39ff6a', white = '#ffffff';
+    const f8 = Math.floor(this.time * 8) % 2 === 0;
+    const f12 = Math.floor(this.time * 12) % 2 === 0;
+    switch (a.kind) {
+      case 'lock': {
+        const hold = a.n >= 3 ? 1.2 : 1.0;
+        const k = Math.min(1, T / hold);
+        const done = T >= hold;
+        this.dtext('MEM', 6, pal.primary);
+        for (let b = 0; b < 3; b++) {
+          const x0 = 30 + b * 15;
+          this.dbox(x0, 1, 12, 7, done && b === a.n - 1 && f8 ? white : pal.primary);
+          const full = b < a.n - 1 || (b === a.n - 1 && done);
+          const w = full ? 10 : b === a.n - 1 ? Math.floor(k * 10) : 0;
+          if (w > 0) this.dbox(x0 + 1, 2, w, 5, done && b === a.n - 1 ? (f8 ? gold : pal.accent) : pal.accent, true);
+          if (!done && b === a.n - 1 && w < 10) this.dbox(x0 + 1 + w, 2, 1, 5, white, true);
+        }
+        this.dtext(`${a.n}/3`, 86, done ? gold : pal.secondary);
+        if (!done) this.dnoise(0.01 + 0.07 * k * k, pal.secondary);
+        else if (f12) { this.dmdLayers.clear(); this.dcenter('BANK LOCKED', white); }
+        break;
+      }
+      case 'mb': {
+        if (T < 0.7) {
+          this.dnoise(0.5 * (1 - T / 0.7), pal.secondary);
+          if (T > 0.35 && f12) this.dcenter('OVERCLOCK', pal.accent);
+        } else if (T < 1.7) {
+          this.dcenter('OVERCLOCK', f8 ? gold : pal.accent);
+        } else {
+          this.dcenter('MULTIBALL', f8 ? white : gold);
+          for (let i = 0; i < 3; i++) {
+            const bx = 10 + i * 6, by = 4 + Math.round(2.5 * Math.sin(this.time * 9 + i * 1.4));
+            for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) { this.dp(bx + dx, by + dy, white); this.dp(DMD_COLS - 1 - bx + dx, by + dy, white); }
+          }
+        }
+        break;
+      }
+      case 'skill': {
+        const k = Math.min(1, T / 0.7);
+        const r = Math.floor(k * 58);
+        for (let i = 0; i < r; i += 2) { this.dp(56 - i, 4, gold); this.dp(56 + i, 4, gold); }
+        this.dnoise(0.04 * (1 - k * 0.5), white);
+        this.dcenter('SKILL SHOT', f8 ? white : gold);
+        break;
+      }
+      case 'root': {
+        if (T < 1.3) {
+          const s = '> SUDO SU';
+          const n = Math.min(s.length, Math.floor((T / 1.2) * (s.length + 1)));
+          const w = this.dtext(s.slice(0, n), 6, green);
+          if (f8) this.dbox(6 + w + 1, 1, 5, 7, green, true);
+        } else {
+          this.dcenter('ROOT ACCESS', f12 ? red : pal.secondary, f12);
+          if (!f12) this.dnoise(0.02, red);
+        }
+        break;
+      }
+      case 'rootend': {
+        if (T < 1.2) this.dcenter('ROOT SECURED', f8 ? gold : white);
+        else this.dcenter(String(Math.floor(a.n * Math.min(1, (T - 1.2) / 1.0))), gold);
+        break;
+      }
+      case 'breach': {
+        if (T < 0.8) {
+          this.dcenter('FIREWALL', red, false, Math.round(Math.sin(T * 60) * Math.min(2, T * 4)));
+          const rows = Math.floor((T / 0.8) * 9);
+          for (let j = 0; j < rows; j++) this.dp(56 + (j % 2 ? 2 : -2) + Math.round(Math.sin(j * 2.3) * 2), j, white);
+        } else {
+          this.dcenter('BREACHED', f8 ? white : green);
+          this.dnoise(0.015, pal.accent);
+        }
+        break;
+      }
+      case 'knock': {
+        if (T < 1.2) this.dcenter('REPLAY!', white, f12);
+        else this.dcenter('EXTRA BALL', f8 ? gold : white);
+        break;
+      }
+      case 'jackpot': {
+        if (a.n <= 0 || T < 0.8) this.dcenter('JACKPOT', f8 ? white : gold);
+        else this.dcenter(String(Math.round(a.n * t.totalMult * Math.min(1, (T - 0.8) / 0.6))), gold);
+        break;
+      }
+    }
   }
 
   /** Dot-matrix display, docked in the header strip. */
@@ -1145,35 +1683,47 @@ export class Renderer {
     const c = this.ctx;
     const { x: hx, y: hy, w: hw, h: hh } = DMD_BOX;
     this.bevel(hx, hy, hw, hh, '#07090f', false);
-    const { text, kind, flash } = this.dmdText(t);
-    const color: Record<string, string> = {
-      idle: pal.secondary, info: pal.primary, good: pal.primary, jackpot: pal.accent, warn: '#ff3b5c', warp: pal.accent,
-    };
-    const col = color[kind];
-    if (this.dmdCache.text !== text) this.dmdCache = { text, cols: dmdColumns(text) };
-    const cols = this.dmdCache.cols;
-    const visible = !flash || this.frozen || Math.floor(this.time * 7) % 2 === 0;
-    // static if it fits, otherwise a marquee scrolling right-to-left
-    const off = cols.length <= DMD_COLS
-      ? Math.floor((DMD_COLS - cols.length) / 2)
-      : DMD_COLS - (Math.floor(this.time * 30) % (cols.length + DMD_COLS));
     const x0 = hx + (hw - DMD_COLS * DMD_PITCH) / 2, y0 = hy + (hh - DMD_ROWS * DMD_PITCH) / 2, sz = DMD_PITCH * 0.78;
     c.fillStyle = 'rgba(255,255,255,0.06)';
     c.beginPath();
     for (let j = 0; j < DMD_ROWS; j++) for (let i = 0; i < DMD_COLS; i++) c.rect(x0 + i * DMD_PITCH, y0 + j * DMD_PITCH, sz, sz);
     c.fill();
-    if (!visible) return;
-    c.save();
-    c.fillStyle = col;
-    c.shadowColor = col;
-    c.shadowBlur = this.blur(c, 3);
-    c.beginPath();
-    for (let i = 0; i < DMD_COLS; i++) {
-      const m = cols[i - off];
-      if (!m) continue;
-      for (let j = 0; j < 7; j++) if (m & (1 << j)) c.rect(x0 + i * DMD_PITCH, y0 + (j + 1) * DMD_PITCH, sz, sz);
+
+    this.dmdLayers.clear();
+    if (t.anim) this.dmdAnim(t, pal);
+    else {
+      const { text, kind, flash, scrollT } = this.dmdText(t);
+      const color: Record<string, string> = {
+        idle: pal.secondary, info: pal.primary, good: pal.primary, jackpot: pal.accent, warn: '#ff3b5c', warp: pal.accent,
+        sysop: '#39ff6a',
+      };
+      if (this.dmdCache.text !== text) this.dmdCache = { text, cols: dmdColumns(text) };
+      const cols = this.dmdCache.cols;
+      const visible = !flash || this.frozen || Math.floor(this.time * 7) % 2 === 0;
+      if (visible) {
+        // static if it fits, otherwise a marquee scrolling right-to-left (SysOp lines scroll from their own start)
+        const off = cols.length <= DMD_COLS
+          ? Math.floor((DMD_COLS - cols.length) / 2)
+          : scrollT >= 0
+            ? DMD_COLS - Math.floor(scrollT * MARQUEE_SPEED)
+            : DMD_COLS - (Math.floor(this.time * MARQUEE_SPEED * 0.7) % (cols.length + DMD_COLS));
+        for (let i = 0; i < DMD_COLS; i++) {
+          const m = cols[i - off];
+          if (!m) continue;
+          for (let j = 0; j < 7; j++) if (m & (1 << j)) this.dp(i, j + 1, color[kind]);
+        }
+      }
     }
-    c.fill();
+    // flush: one path per colour
+    c.save();
+    for (const [col, dots] of this.dmdLayers) {
+      c.fillStyle = col;
+      c.shadowColor = col;
+      c.shadowBlur = this.blur(c, 3);
+      c.beginPath();
+      for (let k = 0; k < dots.length; k += 2) c.rect(x0 + dots[k] * DMD_PITCH, y0 + dots[k + 1] * DMD_PITCH, sz, sz);
+      c.fill();
+    }
     c.restore();
   }
 
@@ -1214,10 +1764,10 @@ export class Renderer {
     this.text(String(t.score).padStart(8, '0'), 4.4, by + 5.3, 5, pal.primary, 'left');
     // ball pips
     const ball = Math.max(1, Math.min(3, 4 - t.ballsLeft));
-    this.text('BALL', 34, by + 1.9, 1.5, DIM, 'left', false);
+    this.text('BALL', 31.5, by + 1.9, 1.5, DIM, 'left', false);
     for (let i = 0; i < 3; i++) {
       c.beginPath();
-      c.arc(35 + i * 3.3, by + 5.5, 1.1, 0, Math.PI * 2);
+      c.arc(32.4 + i * 3, by + 5.5, 1.05, 0, Math.PI * 2);
       c.fillStyle = i < ball ? pal.secondary : 'rgba(255,255,255,0.12)';
       if (i < ball) {
         c.save();
@@ -1227,12 +1777,26 @@ export class Renderer {
         c.restore();
       } else c.fill();
     }
+    // memory banks (lock progress); all flash during multiball
+    this.text('MEM', 43, by + 1.9, 1.5, t.lockLit ? pal.accent : DIM, 'left', false);
+    for (let i = 0; i < 3; i++) {
+      const on = i < t.locks || (t.multi === 'mb' && Math.floor(this.time * 6) % 2 === 0);
+      const lit = on || (t.lockLit && i === t.locks && Math.floor(this.time * 5) % 2 === 0);
+      c.save();
+      c.fillStyle = lit ? pal.accent : 'rgba(255,255,255,0.12)';
+      if (lit) {
+        c.shadowColor = pal.accent;
+        c.shadowBlur = this.blur(c, 4);
+      }
+      c.fillRect(43.2 + i * 3, by + 4.6, 2.2, 1.9);
+      c.restore();
+    }
     // tilt meter
-    this.text('TILT', 46, by + 1.9, 1.5, t.tilt >= NUDGE.warnAt ? '#ff3b5c' : DIM, 'left', false);
-    const segs = 10, filled = Math.round(Math.min(1, t.tilt) * segs);
+    this.text('TILT', 54.5, by + 1.9, 1.5, t.tilt >= NUDGE.warnAt ? '#ff3b5c' : DIM, 'left', false);
+    const segs = 8, filled = Math.round(Math.min(1, t.tilt) * segs);
     for (let i = 0; i < segs; i++) {
-      c.fillStyle = i < filled ? (i >= 7 ? '#ff3b5c' : '#ffb000') : 'rgba(255,255,255,0.12)';
-      c.fillRect(46 + i * 1.75, by + 4.2, 1.35, 2.4);
+      c.fillStyle = i < filled ? (i >= 5 ? '#ff3b5c' : '#ffb000') : 'rgba(255,255,255,0.12)';
+      c.fillRect(54.5 + i * 1.45, by + 4.2, 1.1, 2.4);
     }
     // multiplier
     this.text('MULT', bx + bw - 1.2, by + 1.9, 1.5, DIM, 'right', false);

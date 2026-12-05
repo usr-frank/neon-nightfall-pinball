@@ -1,0 +1,39 @@
+/** The machine's attitude: 90s SysOp / hacker one-liners for the dot-matrix display. Keep them short. */
+const L = {
+  start: ['SYSOP: ENTER AT YOUR OWN RISK', 'LOGGING IN... 56K OF PURE ATTITUDE', 'WELCOME LUSER. DONT TOUCH ANYTHING'],
+  drainFast: ['THAT WAS FAST, LUSER', '404: BALL NOT FOUND', 'RTFM! FLIPPERS ARE ON THE SIDES', 'HAVE YOU TRIED TURNING IT OFF AND ON', 'NICE LAG. OR JUST BAD'],
+  drain: ['PACKET LOST IN TRANSIT', 'CTRL+ALT+DEL THAT BALL', 'NO CARRIER', 'BALL.EXE HAS PERFORMED AN ILLEGAL OPERATION', 'CONNECTION RESET BY PEER'],
+  save: ['SYSOP IS FEELING GENEROUS', 'ROLLBACK COMPLETE', 'UNDO SUCCESSFUL'],
+  skill: ['L33T SKILL SHOT!', 'ACCESS GRANTED. SMOOTH.', 'YOU HAVE MAIL... AND SKILL', 'WHO TAUGHT YOU THAT? NOT ME'],
+  skillMiss: ['NOOB PLUNGE DETECTED', 'SO CLOSE. NOT CLOSE ENOUGH', 'AIM FOR THE GREEN BAND, GENIUS', 'PLUNGER LAG. SKILL NOT FOUND'],
+  nudge: ['HANDS OFF THE CASE!', 'SYSOP IS WATCHING YOU', 'TILT SENSOR ONLINE. BEHAVE', 'DONT SHAKE THE SERVER ROOM'],
+  tiltWarn: ['DANGER! CASE TAMPERING', 'LAST WARNING, SCRIPT KIDDIE'],
+  tilt: ['TILT! NICE TRY, H4X0R', 'SYSOP SAYS: NO CHEATING', 'YOU HAVE BEEN BANNED (BRIEFLY)'],
+  core1: ['CORE FIREWALL CRACKING', 'ROUND TWO. FIGHT'],
+  breach: ['CORE BREACHED! SHOOT THE LOCK', 'FIREWALL DOWN. CACHE THAT PACKET'],
+  lock: ['PACKET CACHED', 'MEMORY BANK LOADED', 'DOWNLOADING... PLEASE HOLD'],
+  mb: ['ALL YOUR BALLS ARE BELONG TO US', 'BANDWIDTH: UNLIMITED', 'THE MAINFRAME IS FLOODED WITH PACKETS', 'WHO LET THE BALLS OUT'],
+  mbEnd: ['SESSION TERMINATED', 'BACK TO DIAL-UP, LUSER'],
+  jackpot: ['JACKPOT! DOWNLOAD COMPLETE', 'YOU ARE THE 1,000,000TH VISITOR', 'RICH TEXT. LITERALLY'],
+  superJp: ['SUPER JACKPOT! NO WAY'],
+  chain: ['COMBO CHAIN! KEEP SHOOTING', 'FLAWLESS SHOT. SUSPICIOUS'],
+  warp: ['DIALING THE VOID...', 'CONNECTING AT 56K. PATIENCE'],
+  replay: ['REPLAY! SYSOP IS IMPRESSED', 'EXTRA BALL! DONT BLOW IT'],
+  root: ['# SUDO ROOT ACCESS GRANTED', 'YOU ARE NOW THE SYSOP'],
+  rootEnd: ['ROOT ACCESS REVOKED', 'LOGGED OUT. WELL PLAYED'],
+  over: ['GAME OVER. DIAL AGAIN?', 'NO CARRIER. INSERT COIN', 'YOUR SESSION HAS EXPIRED'],
+};
+export type SysopKey = keyof typeof L;
+
+export function pick(key: SysopKey): string {
+  const a = L[key];
+  return a[Math.floor(Math.random() * a.length)];
+}
+
+/** Dot-matrix columns per character (5 px glyph + 1 gap) and scroll speed, shared with the renderer. */
+export const DMD_COLS = 112;
+export const MARQUEE_SPEED = 52; // columns per second
+export function quipDuration(text: string): number {
+  const cols = text.length * 6;
+  return cols <= DMD_COLS - 6 ? 2.4 : (cols + DMD_COLS) / MARQUEE_SPEED + 0.25;
+}

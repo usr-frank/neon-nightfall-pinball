@@ -10,14 +10,15 @@ Dev server only: `window.__nnp` exposes the `Table` for debugging/screenshots (g
 ## File layout
 - `index.html` — locked viewport (`user-scalable=no`), `touch-action: none`, fixed body, Win95-style DOM overlay (`#overlay`, Launch/Restart).
 - `src/constants.ts` — world size, **all** physics/gameplay/feel tuning constants, zone configs + palettes, wall polylines.
-- `src/table.ts` — `Table`: Rapier world, colliders, flippers/plunger, scoring, ball loop, warp state machine, nudge/tilt, hit-stop, shake. DOM-free (runs headless in Node).
+- `src/table.ts` — `Table`: Rapier world, colliders, flippers/plunger, **multi-ball list**, scoring, ball loop, warp + lock/multiball/root state machines, shots/chain, skill shot, replay, nudge/tilt, hit-stop, shake. DOM-free (runs headless in Node).
 - `src/input.ts` — pointer-event multi-touch + keyboard → `{left,right,plunger}` and `onNudge(dir)`.
-- `src/audio.ts` — `AudioSynth`, oscillator-only SFX (sub-bass thuds, combo pitch escalation, modem-handshake warp), unlocked on first gesture.
+- `src/audio.ts` — `AudioSynth`, oscillator + filtered-noise SFX (sub-bass thuds, solenoid/crack transients layered under every mechanical event, combo pitch escalation, modem-handshake warp, lock tension riser, REPLAY knocker), unlocked on first gesture.
+- `src/sysop.ts` — the machine's attitude: SysOp / hacker one-liners per event (`pick(key)`), plus DMD marquee timing shared with the renderer.
 - `src/fx.ts` — `Fx` particle system (sparks, pixel confetti, ripples) fed by the visual-only `Table.fx` event queue (`FxEvent`, cap 48); never affects physics.
 - `src/art.ts` — seeded static art: PCB traces, hazard stripes, skyline/server racks.
 - `src/render.ts` — Canvas renderer: cached static neon layer per zone, rain/matrix, perspective grid floor, DMD, Win95 HUD, portal/jackpot/firewall, chrome ball + trail, touch glow, warp tunnel + dial-up dialog, CRT scanline/vignette overlay.
 - `src/dmdfont.ts` — 5x7 bitmap font for the dot-matrix display.
-- `src/main.ts` — bootstrap, overlay (menu / game over / pause, Sound + Vibration toggles), haptics, rAF loop.
+- `src/main.ts` — bootstrap, overlay (menu / game over / pause, Sound + Vibration toggles), arcade initials entry + top-5 board, haptics, rAF loop.
 - `tests/table.test.ts` + `tests/run.mjs` — headless rule tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
 
 ## Layout (backglass header)
@@ -31,7 +32,7 @@ World is 90 x 160 units (9:16), **+y is down** (same as canvas; gravity is +y). 
 - Ball: radius 2.2, restitution 0.3, friction 0.1, damping 0.04, **CCD enabled**.
 - Flippers: kinematic, `roundCuboid` whose base cap is **centred on the pivot** (so it never moves and the inlane guides can end right above it with no resting pocket); length 18, rest 32° down, raised 22° up, 24 rad/s up / 14 rad/s down. Right flipper angle = π − left.
 - Bumpers: static balls r=5.5, collision event → radial kick (min 80 u/s), +100 × multiplier. Slings: kick 70 u/s along face normal, +10 — **only** when the ball is in front of the rubber face (`SLING.faceMin`, 5–95% along it) with an 0.08s cooldown; contacts on the back/top edges just bounce (this used to cause an endless outlane ping-pong).
-- Plunger: hold to charge (0.9 s), release → 175–225 u/s. Drain: y > 158 and x < 80.
+- Plunger: hold to charge (0.9 s), release → 175–225 u/s. `start()` no longer auto-launches: the first ball waits in the lane so the skill shot is available (the HUD hint says so). Drain: y > 158 and x < 80.
 - Lane gate (`GATE`): a segment from the divider top (80,62) to the outer wall (90,52), disabled while serving and enabled once the ball rises above y=47, so a ball can't fall back into the lane; a weak launch that never gets that high just returns to the plunger.
 - Geometry rule: every gap the ball must pass needs > 4.4u (ball diameter) with margin. The inlane guides start at y=122 so the outlane gap at the sling's bottom corner is ~5.4u (at y=120 it was 4.35u and trapped balls). The dead-spot sweep test enforces this.
 - Ball save (`GAME.ballSave` 6s after a plunger launch, once per ball, zone 1, not when tilted) and ball search (`GAME.ballSearchAfter` 3.5s motionless and not cradled → free kick; `Table.ballSearches` counts them, tests require ~0).
@@ -64,6 +65,56 @@ Normal drain (zone 0): ball save if within 6s of launch (once per ball), else ba
 `totalMult = streak multiplier (×1..8, +1 per 5 bumper hits) × zoneMult × (overclock ? 2 : 1)`.
 `Table.update` stops simulating the rest of a frame as soon as a warp or hit-stop starts.
 
+## Barroom ruleset (flow + stop-and-go + clear shots)
+Three "shots" drive everything and are always visible as chasing arrow inserts:
+- **LO** left orbit (ball passes the portal at (8,52) moving down, also charges LINK in zone 0), **RO** right orbit (ball within `LOCK.shotR` of the scoop (72,54), speed > 40), **CORE** (a direct tower hit).
+- **Shot chain** (`litShot`, `chain`, `chainT`): `litShot` cycles LO → RO → CORE. Making the lit shot: `chain++`, `litShot` advances, window refills to `CHAIN.window` (7 s), pays `CHAIN.base`(500) × min(chain, 8) × mult, DMD "CHAIN Xn", `chain` sfx pitch climbs. Any other shot pays 100 and neither advances nor refills. Timeout → `chain = 0`. Arrow colours (`Table.shotState`): yellow = chain, gold = jackpot, white = super jackpot, acid = lock, magenta = ROOT.
+- **Core tower** (`CORE`, centre (40,77)): static convex hull with a *pointed* top (nothing can rest on it), collision event → radial kick, +250 × mult, shot CORE. Zone 0: each hit is `coreProgress`++ (cracks drawn, LEDs amber → red); at `CORE.hitsPerLock` (3) → **breach**: `lockLit`, `breaches++`, anim 'breach'. Zone 1: hits count toward the CACHE jackpot instead. The tower never changes the dead-spot sweep (it must stay clear of the bumper at (40,60) by > 4.4u and of the firewall at y=84).
+- **WWW rollover lanes** (`SKILL.laneX` at y=9): rolling a lane lights it (+50), all three +1000 and reset. Any plunge crosses them.
+- **Skill shot**: each fresh serve picks a random band (`skillBand`, width 0.15, 0.38–0.9) on the plunger power gauge drawn in the lane; releasing inside it sets `skillArmed`, and the ball's first lane rollover pays `SKILL.score` 5000 × mult, +1 core charge, anim 'skill'. Missing the band gives a SysOp insult (50%).
+
+### Lock → multiball → ROOT ACCESS state machine
+```
+lockLit (core breached, zone 0, no multiball, locks < 3, one ball in play)
+  ball within LOCK.pullR is pulled in; within LOCK.r -> holdBall(): body disabled, ball.held = LOCK.hold (1.0 s; 1.2 s for the 3rd)
+      'stop-and-go': sfx lockhold (rising riser + accelerating heartbeat), DMD anim 'lock' (memory bank loading),
+      camera zoom builds (Table.zoom -> renderer scale about the scoop), vignette + heartbeat frame
+  finishHold(): locks++, lockLit=false, coreProgress=0, +1000 x mult, sfx lock (bolt clunk)
+      locks < 3 : ball removed, fresh ball to the plunger lane (phase 'serve', new skill band, tilt cleared)
+      locks == 3: startMultiball()
+MULTIBALL (multi='mb', "OVERCLOCK MULTIBALL")
+  first ball fed from the scoop (LOCK.feed) at once, 2 more every MULTI.releaseGap (0.45 s) via `queue`
+  ball save for MULTI.saveTime (12 s): a drained ball is re-fed (no ball lost)
+  jackpot round: shots LO/RO/CORE each pay jackpotValue = 5000 + 2500*mbLevel (x totalMult) once; all 3 -> mbSuper (lit on CORE)
+      super jackpot = 25000 + 5000*mbLevel (x totalMult), then the round resets and mbLevel++
+  warp capture, lock and the zone-1 portal are disabled while multi != 'none'
+  ends when only one ball is left (balls + queue == 1): locks=0, 'MULTIBALL OVER'. The last ball then drains normally (ballsLeft--)
+  mbPlayed++ at start (ROOT key L)
+ROOT ACCESS (wizard)
+  keys: L = a multiball played (mbPlayed>0), C = core breached ROOT.coreBreaches (3) times, M = a zone-1 jackpot collected
+  all 3 keys + zone 0 + one ball in normal play (not cradled) -> startRoot(): keys spent, multi='root', rootT = 35 s, 3 balls (queue)
+  totalMult x ROOT.mult (3); every LO/RO/CORE shot +2000; each bumper/core hit +0.35 s
+  a drain costs 3 s and the ball is re-fired at once (never lost); timer <= 0 -> endRoot(): extra balls removed,
+      bonus ROOT.bonus (10000) x rootRuns, DMD count-up. Keys reset so it can be earned again.
+```
+Keys/locks/breaches persist across balls and reset only in `start()`.
+
+### Scoring progression (base × `totalMult`)
+sling 10 · bumper 100 · core 250 · orbit/link pass 50 · lane 50 (WWW 1000) · lock 1000 · chain 500×step · skill shot 5000 · zone-1 jackpot 2500 · multiball jackpot 5000+ · super 25000+ · ROOT shots 2000 (×3 mult) · root bonus 10000×runs · zone-1 return 1000 + ½ bank.
+**Replay knocker**: `REPLAY.scores` = [25000, 100000]; crossing one gives `ballsLeft++` (extra ball), alert, anim 'knock', sfx `knock` (loud synthesized solenoid crack + cabinet boom) — every score change goes through `Table.gain()`.
+
+### Multi-ball plumbing
+`Table.balls: Ball[]` (`body`, `collider`, `trail`, `x/y/vx/vy` refreshed every update, `held`). `ballPos/ballVel` and the private `ball` getter follow `balls[0]` (tests rely on them). Collisions map via `byHandle`; ball-ball contacts are ignored. `ballStep(b)` holds all per-ball rules (a ball removed earlier in the same tick is skipped). `spawnBall(at?)` replaces every ball with one fresh ball; `addFeedBall()` adds one at the scoop feed. Phase stays 'play' through lock holds, multiball and root access; only the lane-return -> 'serve' check requires a single ball.
+
+### SysOp personality + DMD animations
+`Table.say(key, prio)` shows a short line from `sysop.ts` (rate-limited ~3 s unless forced; quips > 17 chars scroll from their own start at `MARQUEE_SPEED` 52 cols/s and the alert lasts the whole scroll; kind 'sysop' = terminal green). Events: start, fast drain (< 6 s after launch), drain, ball saved, skill / skill miss, nudge, tilt warn / tilt, core cracking / breach, lock, multiball start/end, jackpots, chain, replay, ROOT start/end, game over. `sayAfter()` queues a line to appear after a takeover animation. `Table.playAnim(kind, dur, n)` takes over the DMD (renderer `dmdAnim`): 'lock' (3 memory banks loading + static), 'mb' (static -> OVERCLOCK -> MULTIBALL + bouncing balls), 'skill' (starburst), 'root' (typed `> SUDO SU` then inverse-flash ROOT ACCESS), 'rootend' (score count-up), 'breach' (FIREWALL cracks -> BREACHED), 'knock' (inverse REPLAY! -> EXTRA BALL), 'jackpot' (value count-up). Dots are batched per colour (`dp`/`dtext`/`dflush`).
+
+### Tactile polish
+Layered transients (`AudioSynth.noise` = filtered noise bursts) under flip / bumper / sling / plunger / nudge / drain / core / lock; plunger sfx and haptic scale with pull power (`n` = 0–10). Camera recoil: flipper press `shake(0,1,0.22)`, plunger release `shake(0,1,0.6–1.7)`, plus the lock/jackpot zoom (`Table.zoom`, renderer scales about an eased focus). `HAPTICS` in main.ts maps every new sfx (lockhold pattern, mbstart, knock 170 ms, root...).
+
+### Arcade initials
+Game over with a top-5 score (`nnp-scores` JSON `[{n,s}]`, `nnp-init` last initials) shows `HIGH_SCORE.EXE`: three ▲/▼ slots (tap or ↑↓, ←→ move, type A–Z, Backspace, Enter/SAVE), then the leaderboard with the new entry highlighted and RESTART. `Input.blocked` is on while any dialog is up; P/Esc pause is ignored while typing.
+
 ## Game-feel tuning (`COMBO`, `NUDGE`, `FEEL`, `WARP`, `JACKPOT`)
 - **Hit-stop**: `JACKPOT.hitStop` = 0.02 s; `Table.update` skips physics while `hitStop > 0`. Warp entry freezes physics for the whole transition instead. Bumpers don't use it, to keep flow.
 - **Camera micro-shake**: `Table.shake(dx,dy,amp)` sets direction + amplitude (cap `FEEL.shakeMax` 2.2u, decay `FEEL.shakeDecay` 14/s); renderer applies `dir * amp * cos(t*75)`.
@@ -83,11 +134,13 @@ Normal drain (zone 0): ball save if within 6s of launch (once per ball), else ba
 - Performance: DPR capped at 2; static layers are cached per zone (`Renderer.statics`); live-canvas `shadowBlur` is capped at 18 css px (`Renderer.blur`) — uncapped blurs of 100+ device px were the main frame cost.
 - Draw order puts the ball after the DMD/HUD so it is never hidden in the upper arch.
 - Palettes live in `ZONES[].palette` (zone 0 cyan/magenta/acid-green on #070812; zone 1 acid-green/amber on near-black green). Static layer is rebuilt on zone change/resize.
-- DMD: 80×9 dots drawn from the 5×7 bitmap font in `dmdfont.ts` (static if it fits, else marquee); flashing alerts stay visible while paused; alerts via `Table.showAlert(text, kind, dur, prio)` (higher prio not overridden).
+- DMD: 112×9 dots drawn from the 5×7 bitmap font in `dmdfont.ts` (static if it fits, else marquee); flashing alerts stay visible while paused; alerts via `Table.showAlert(text, kind, dur, prio, scroll)` (higher prio not overridden); `Table.anim` takes the whole display over (see SysOp section).
 - Modem handshake (`audio.ts` `'warp'`): DTMF dial → 1300/2100 Hz answer tones → random-frequency screech → 8-note arpeggio, ≈1.8s to match `WARP.duration`.
 - CRT overlay (scanlines + vignette) is pre-rendered in `buildCrt` and drawn in screen space (not shaken).
 
 ## Gotchas
+- Rapier throws a WASM `unreachable` if you touch a removed body: anything that can remove balls mid-loop (root end, drains) must go through the `byHandle` guard at the top of `ballStep`. Held balls have their body disabled (`setEnabled(false)`), so collision events never fire for them.
+- Tests: `start()` leaves the ball in the lane; use `t.start(); t.launch(p)` (see `go()` in tests) when a rule needs a launched ball. Balls bouncing around during a `run()` can score shots/chain on their own — reset `chain`/`mbDone` before asserting exact values.
 - Collision events only fire for colliders with `ActiveEvents.COLLISION_EVENTS` (ball, bumpers, slings). Bumpers are rebuilt per zone: remove from `kickers` before `removeCollider`.
 - Audio goes through a DynamicsCompressor (many overlapping oscillators would clip). Must be created inside a user gesture (iOS Safari); `AudioSynth.unlock()` is called from input handlers.
 - Rapier compat bundles the WASM as base64, hence the ~1.5 MB chunk warning (expected).
