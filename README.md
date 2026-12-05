@@ -4,7 +4,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 
 ## Play
 
-- **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; the screen edge glows when pressed). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch). **You plunge every ball yourself** - watch the green band on the power gauge (see *Skill shot*).
+- **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; a soft glow rises from the bottom edge on the side you press). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch). **You plunge every ball yourself** - watch the green band on the power gauge (see *Skill shot*).
 - **Nudge:** swipe up, or tap the top edge of the table (left / centre / right pushes the ball the other way). Nudge too much and the **tilt meter** fills: *TILT WARNING*, then *SYSTEM TILT* kills your flippers for that ball.
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
 - **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
@@ -44,6 +44,8 @@ The game is an installable web app. Use *Add to Home Screen* on iOS, or the **IN
 - **A physical cabinet, not a wireframe:** the playfield is a dark glossy clearcoat surface with soft lamp light pooling under the plastics. The street grid and rain show as reflections in the finish, with the PCB traces, cyber-city skyline and hazard stripes printed on top. Guide rails are raised gunmetal with a neon strip set into them, and everything raised (rails, bumpers, slingshots, the CORE tower, flippers) casts a soft shadow from the same overhead light.
 - **Parts:** "56K" turbine bumpers with chrome rings and glass domes, and smoked-acrylic slingshots that light up from inside when they kick. The flippers are solid pearl-white bats with a neon rubber ring that glows white-hot while held. The polished steel ball is the brightest thing on the table, with a dark edge so it stays readable at speed.
 - **Light that hits the table:** bumpers, slingshots, the CORE, lit inserts and the ball throw coloured light onto the playfield, brightening on every hit.
+- **Printed callouts that light up:** WARP, LINK DEAD / ENTER LINK, CORE / BREACH, MEM / LOCK, ROOT KEYS, MULT and SAVE are printed decals. While they are off they read as dark plates with coloured lettering. When they are lit, the plate fills with light and the lettering knocks out dark, so at a glance you can see what is ready.
+- **Flasher domes:** two tinted glass domes in the top corners strobe on jackpots, skill shots, replays, warps, locks and breaches. Their light washes down the playfield and glints off the side of the ball facing them.
 - **Effects:** directional spark bursts, pixel confetti and shockwave ripples on hits.
 - **Launch hint:** shows your own controls ("HOLD THE LANE" on a touch screen, "HOLD SPACE" on a keyboard), sits above the flippers, and fades out as soon as you start pulling the plunger.
 

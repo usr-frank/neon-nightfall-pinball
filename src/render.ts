@@ -43,6 +43,14 @@ export class Renderer {
   private time = 0;
   private glow = { l: 0, r: 0, p: 0 };
   private hint = { text: '', a: 0, wait: 0 };
+  /**
+   * Flasher domes in the two top corners (outside the arch), fired by the big moments. Each strobes `n` times.
+   * Visual only: driven by the Table's fx event feed.
+   */
+  private flashers = [
+    { x: 6.2, y: 8.6, v: 0, n: 0, t: 0, side: 0 },
+    { x: 83.8, y: 8.6, v: 0, n: 0, t: 0, side: 1 },
+  ];
   private frozen = false; // paused: dt == 0
   private dt = 0;
   /** Settings: the classic CRT look (scanlines, phosphor flicker, vignette). On by default; the player can opt out. */
@@ -409,11 +417,6 @@ export class Renderer {
     c.font = 'bold 2px "Courier New", monospace';
     c.fillStyle = pal.accent;
     c.fillText('56K', 85, 142);
-    // ball-save insert (lit dynamically; ball save only exists on the main table)
-    if (zone !== 0) return;
-    c.font = 'bold 1.8px "Courier New", monospace';
-    c.fillStyle = 'rgba(255,255,255,0.18)';
-    c.fillText('SAVE', 40, 146.5);
   }
 
   // ---------- frame ----------
@@ -428,6 +431,17 @@ export class Renderer {
     for (const e of t.fx) {
       this.fx.spawn(e, pal);
       if (e.kind === 'orbit' || e.kind === 'warp') this.arrowBoost = 1;
+      // flasher cues: [left strobes, right strobes]
+      const cue: Partial<Record<typeof e.kind, [number, number]>> = {
+        jackpot: [2, 2], skill: [3, 3], knock: [4, 4], warp: [2, 0], lock: [0, 2], breach: [1, 1],
+      };
+      const f = cue[e.kind];
+      if (f) this.flashers.forEach((fl, i) => { if (f[i]) { fl.n = Math.max(fl.n, f[i]); fl.t = Math.min(fl.t, 0); } });
+    }
+    for (const fl of this.flashers) {
+      fl.t -= dt;
+      if (fl.n > 0 && fl.t <= 0) { fl.v = 1; fl.n--; fl.t = 0.12; }
+      fl.v = Math.max(0, fl.v - dt * 8);
     }
     t.fx.length = 0;
     this.fx.update(dt);
@@ -466,6 +480,9 @@ export class Renderer {
     // the street grid and rain read as reflections in the clearcoat, so they sit between the surface and the print
     this.drawBackdrop(t, dt, pal, 0.6);
     c.drawImage(this.staticFor(t.zone, 1), 0, 0, W, H);
+    for (const fl of this.flashers) { // flasher light washing down over the playfield
+      if (fl.v > 0.01) this.bloom(fl.x + (fl.side ? -14 : 14), fl.y + 26, 62, this.flasherColor(fl.side, pal), 0.42 * fl.v);
+    }
     this.drawBleed(t, pal);
     this.drawGiDip(t);
     this.drawInserts(t, pal);
@@ -485,6 +502,7 @@ export class Renderer {
     this.drawFlippers(t, pal);
     this.drawSave(t);
     this.drawBall(t, pal);
+    this.drawFlashers(pal);
     this.fx.draw(c);
     this.drawPopups(t, pal);
     this.drawHint(hint, input);
@@ -566,6 +584,54 @@ export class Renderer {
       c.stroke();
     }
     c.restore();
+  }
+
+  private flasherColor(side: number, pal: Palette): string { return side ? pal.primary : pal.secondary; }
+
+  /** The flasher domes: chrome bezel + tinted glass, white-hot when they fire. */
+  private drawFlashers(pal: Palette): void {
+    const c = this.ctx;
+    for (const fl of this.flashers) {
+      const col = this.flasherColor(fl.side, pal);
+      const r = 3, v = fl.v;
+      if (v > 0.01) this.bloom(fl.x, fl.y, 14, col, 0.8 * v);
+      // soft shadow + chrome bezel
+      c.save();
+      c.fillStyle = 'rgba(0,0,0,0.55)';
+      c.beginPath();
+      c.arc(fl.x + SHADOW.x, fl.y + SHADOW.y, r + 0.7, 0, Math.PI * 2);
+      c.fill();
+      const bz = c.createLinearGradient(fl.x - r, fl.y - r, fl.x + r, fl.y + r);
+      bz.addColorStop(0, '#f4f8ff');
+      bz.addColorStop(0.45, '#5d6788');
+      bz.addColorStop(1, '#c9d2ea');
+      c.beginPath();
+      c.arc(fl.x, fl.y, r + 0.6, 0, Math.PI * 2);
+      c.fillStyle = bz;
+      c.fill();
+      // tinted glass: dark and coloured when off, white-hot core when firing
+      const g = c.createRadialGradient(fl.x - r * 0.3, fl.y - r * 0.35, 0.1, fl.x, fl.y, r);
+      if (v > 0.02) {
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.35 + 0.3 * (1 - v), col);
+        g.addColorStop(1, 'rgba(10,10,20,0.9)');
+      } else {
+        g.addColorStop(0, 'rgba(255,255,255,0.55)');
+        g.addColorStop(0.25, col);
+        g.addColorStop(1, '#07070f');
+      }
+      c.beginPath();
+      c.arc(fl.x, fl.y, r, 0, Math.PI * 2);
+      c.globalAlpha = v > 0.02 ? 1 : 0.55;
+      c.fillStyle = g;
+      c.fill();
+      c.globalAlpha = 0.85;
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.ellipse(fl.x - r * 0.38, fl.y - r * 0.45, r * 0.28, r * 0.15, -0.6, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
   }
 
   /**
@@ -656,12 +722,7 @@ export class Renderer {
   /** A printed insert: dark plate + dim pulsing outline, igniting with bloom as `level` -> 1. */
   private insert(path: () => void, x: number, y: number, rad: number, color: string, target: number, phase = 0): void {
     const c = this.ctx;
-    // filament lag: ~25 ms to light, ~110 ms afterglow, so chasing arrows smear like real bulbs instead of strobing
-    const key = Math.round(x * 10) * 4096 + Math.round(y * 10);
-    const prev = this.lamps.get(key) ?? target;
-    const k = 1 - Math.exp(-this.dt / (target > prev ? 0.025 : 0.11));
-    const level = prev + (target - prev) * k;
-    this.lamps.set(key, level);
+    const level = this.lamp(x, y, target);
     const dim = 0.14 + 0.1 * Math.sin(this.time * 2.4 + phase);
     c.save();
     c.beginPath();
@@ -691,6 +752,65 @@ export class Renderer {
       c.globalAlpha = dim * 0.5;
       c.fill();
     }
+    c.restore();
+  }
+
+  /**
+   * Filament lag for anything lamp-lit, keyed by position: ~25 ms to light, ~110 ms afterglow, so chasing arrows
+   * smear like real bulbs instead of strobing.
+   */
+  private lamp(x: number, y: number, target: number): number {
+    const key = Math.round(x * 10) * 4096 + Math.round(y * 10);
+    const prev = this.lamps.get(key) ?? target;
+    const k = 1 - Math.exp(-this.dt / (target > prev ? 0.025 : 0.11));
+    const level = prev + (target - prev) * k;
+    this.lamps.set(key, level);
+    return level;
+  }
+
+  /**
+   * A printed playfield callout with a lamp behind it. Unlit it is still clearly readable (a dark plate with the
+   * words printed in the feature's own colour); lit, the plate fills with light and the words knock out dark, like
+   * a backlit insert. The two states never look alike, even in a fast glance.
+   * `x` is the centre, or the left edge with align 'left'.
+   */
+  private decal(text: string, x: number, y: number, size: number, color: string, target: number, align: 'center' | 'left' = 'center'): void {
+    const c = this.ctx;
+    const w = text.length * size * 0.62 + size * 0.9, h = size * 1.3;
+    const cx = align === 'left' ? x + w / 2 : x;
+    const lv = this.lamp(cx, y + 0.01, Math.max(0, Math.min(1, target)));
+    if (lv > 0.02) this.bloom(cx, y, w * 0.85, color, 0.35 * lv);
+    c.save();
+    c.beginPath();
+    c.roundRect(cx - w / 2, y - h / 2, w, h, h * 0.3);
+    c.fillStyle = 'rgba(6,8,16,0.88)';
+    c.fill();
+    if (lv > 0.02) {
+      c.globalAlpha = Math.min(1, lv * 1.1);
+      c.fillStyle = color;
+      c.fill();
+      c.globalAlpha = 0.5 * lv; // hot centre of the lamp behind the plastic
+      const g = c.createRadialGradient(cx, y, 0, cx, y, w / 2);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = g;
+      c.fill();
+    }
+    c.globalAlpha = 0.45 + 0.5 * lv;
+    c.strokeStyle = color;
+    c.lineWidth = 0.18;
+    c.stroke();
+    c.font = `bold ${size}px "Courier New", monospace`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    if (lv > 0.5) {
+      c.globalAlpha = 1;
+      c.fillStyle = '#05060c';
+    } else {
+      c.globalAlpha = 0.82 * (1 - lv);
+      c.fillStyle = color;
+    }
+    c.fillText(text, cx, y + size * 0.04);
     c.restore();
   }
 
@@ -772,29 +892,13 @@ export class Renderer {
     }
     c.restore();
     if (litN > 0) this.bloom(cx, cy, R * 2.6, ringCol, 0.25 * (litN / N) + (t.overclock ? 0.2 : 0));
-    this.textCrisp(`x${t.totalMult}`, cx, cy - 0.2, 3.4, t.overclock ? '#ffffff' : litN > 0 ? pal.primary : DIM);
-    this.textCrisp('MULT', cx, cy + 3.1, 1.3, DIM);
+    this.textCrisp(`x${t.totalMult}`, cx, cy - 0.2, 3.4, t.overclock ? '#ffffff' : litN > 0 ? pal.primary : '#9fb0d8');
+    this.decal('MULT', cx, cy + R + 3.1, 1.5, pal.primary, t.overclock ? 0.75 + 0.25 * Math.sin(this.time * 9) : t.totalMult > 1 ? 0.8 : 0);
 
-    // -- "WARP" floor lettering beside the left orbit
+    // -- "WARP" callout beside the left orbit
     if (t.zone === 0) {
-      const lit = t.warpLit;
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 5);
-      if (lit) this.bloom(10.5, 62, 9, pal.accent, 0.25 + 0.15 * pulse);
-      c.save();
-      c.font = 'bold 2.9px "Courier New", monospace';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      'WARP'.split('').forEach((ch, i) => {
-        const x = 5.4 + i * 3.1;
-        c.globalAlpha = lit ? 0.8 + 0.2 * pulse : 0.38;
-        c.fillStyle = lit ? pal.accent : '#46507a';
-        if (lit) {
-          c.shadowColor = pal.accent;
-          c.shadowBlur = this.blur(c, 5);
-        }
-        c.fillText(ch, x, 62);
-      });
-      c.restore();
+      this.decal('WARP', 10, 62, 2.4, pal.accent, t.warpLit ? 0.7 + 0.3 * pulse : 0);
     }
     this.drawLanes(t, pal);
     this.drawChain(t, pal);
@@ -1135,11 +1239,8 @@ export class Renderer {
 
     // underlined hyperlink label, to the right of the portal
     const label = lit ? 'ENTER LINK' : 'LINK DEAD';
-    const lc = lit ? LINK_BLUE : '#4a5275';
-    const lx = x + r + 1.9;
-    this.text(label, lx, y + 0.2, 1.8, lc, 'left', lit);
-    c.fillStyle = lc;
-    c.fillRect(lx, y + 1.4, label.length * 1.08, 0.22);
+    const lx = x + r + 1.6;
+    this.decal(label, lx, y + 0.3, 1.7, LINK_BLUE, lit ? 0.75 + 0.25 * pulse : 0, 'left');
     // charge LEDs: 3 segments, each worth warpNeed/3 bumper hits
     const segs = 3;
     const on = lit ? segs : Math.floor((t.warpCharge / t.warpNeed) * segs);
@@ -1167,12 +1268,12 @@ export class Renderer {
   }
 
   private drawSave(t: Table): void {
+    if (t.zone !== 0) return;
     const left = t.ballSaveUntil - t.clock;
-    if (left <= 0 || t.zone !== 0) return;
     // blinks faster as the save is about to expire
     const rate = left < 2 ? 10 : 4;
-    if (Math.floor(this.time * rate) % 2) return;
-    this.text('SAVE', 40, 146.5, 1.8, '#ffe95c');
+    const on = left > 0 && Math.floor(this.time * rate) % 2 === 0;
+    this.decal('SAVE', 40, 146.5, 1.6, '#ffe95c', on ? 1 : 0);
   }
 
   private drawJackpot(t: Table, pal: Palette): void {
@@ -1422,6 +1523,23 @@ export class Renderer {
     c.beginPath();
     c.arc(p.x, p.y, br * 0.9, 0.25, 1.2);
     c.stroke();
+    // a flasher firing glints off the steel on the side facing it
+    for (const fl of this.flashers) {
+      if (fl.v < 0.05) continue;
+      const dx = fl.x - p.x, dy = fl.y - p.y, d = Math.hypot(dx, dy) || 1;
+      c.globalAlpha = Math.min(1, fl.v * 1.2);
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.arc(p.x + (dx / d) * br * 0.55, p.y + (dy / d) * br * 0.55, br * 0.2, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.5 * fl.v;
+      c.strokeStyle = this.flasherColor(fl.side, pal);
+      c.lineWidth = br * 0.14;
+      c.beginPath();
+      const a = Math.atan2(dy, dx);
+      c.arc(p.x, p.y, br * 0.88, a - 0.7, a + 0.7);
+      c.stroke();
+    }
     // crisp dark edge: separates the ball from bright lamps and white flippers at speed
     c.globalAlpha = 0.85;
     c.strokeStyle = '#03040a';
@@ -1574,8 +1692,9 @@ export class Renderer {
       }
     }
     // label
-    if (st === 'super' || st === 'jackpot') this.textCrisp(st === 'super' ? 'SUPER' : 'JACKPOT', cx, cy + 8.6, 1.9, stCol);
-    else this.textCrisp(breached ? 'BREACH' : 'CORE', cx, cy + 8.2, 1.5, breached ? pal.accent : DIM);
+    if (st === 'super' || st === 'jackpot') this.decal(st === 'super' ? 'SUPER' : 'JACKPOT', cx, cy + 8.4, 1.7, stCol, 0.75 + 0.25 * pulse);
+    else if (breached) this.decal('BREACH', cx, cy + 8.4, 1.6, pal.accent, 0.75 + 0.25 * pulse);
+    else this.decal('CORE', cx, cy + 8.4, 1.6, pal.primary, Math.max(t.coreFlash, st === 'chain' ? 0.35 + 0.35 * pulse : 0));
   }
 
   /** Right-orbit memory-bank scoop (mirror of the warp portal): holds the ball for suspense when lit. */
@@ -1655,7 +1774,7 @@ export class Renderer {
     c.restore();
     // label + the three memory banks
     const lbl = st === 'jackpot' ? 'JACKPOT' : open ? 'LOCK' : 'MEM';
-    this.textCrisp(lbl, x, y - 7.6, 1.9, open || st !== 'none' ? col : DIM);
+    this.decal(lbl, x, y - 7.6, 1.7, col, open || st !== 'none' ? 0.7 + 0.3 * pulse : 0);
     for (let i = 0; i < LOCK.banks; i++) {
       const bx = x - 4.6 + i * 4.6, by = y + 8.2;
       const filled = i < t.locks;
@@ -1698,7 +1817,8 @@ export class Renderer {
     const keys = t.rootKeys;
     const on = [keys.lock, keys.core, keys.mainframe];
     const lbl = ['L', 'C', 'M'];
-    this.textCrisp('ROOT KEYS', 40, 16.6, 1.5, on.some(Boolean) ? '#ffe95c' : DIM);
+    const nOn = on.filter(Boolean).length;
+    this.decal('ROOT KEYS', 40, 16.4, 1.5, '#ffe95c', nOn === 3 ? 0.75 + 0.25 * Math.sin(this.time * 8) : nOn ? 0.6 : 0);
     on.forEach((o, i) => {
       const x = 34.5 + i * 5.5, y = 21;
       this.insert(() => c.arc(x, y, 2, 0, Math.PI * 2), x, y, 2, '#ffe95c', o ? 0.85 + 0.15 * Math.sin(this.time * 6 + i) : 0, i);
@@ -2118,10 +2238,12 @@ export class Renderer {
       const g = c.createLinearGradient(x0, 0, x1, 0);
       g.addColorStop(0, color);
       g.addColorStop(1, 'rgba(0,0,0,0)');
+      // a soft edge light over the lower table only (it used to be a full-height slab)
       c.save();
-      c.globalAlpha = a * 0.45;
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = a * 0.3;
       c.fillStyle = g;
-      c.fillRect(Math.min(x0, x1), 40, Math.abs(x1 - x0), H - 40);
+      c.fillRect(Math.min(x0, x1), 96, Math.abs(x1 - x0), H - 96);
       c.restore();
     };
     strip(0, 14, this.glow.l, pal.primary);
