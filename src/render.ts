@@ -1,6 +1,6 @@
 import {
   BUMPER, CANVAS_H, CHAIN, COMBO, CORE, FLIPPER, MIRROR_X, SLING, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, NUDGE, PAUSE_BTN, PLUNGER, ROOT, SKILL, W, WALLS, WARP,
-  ZONES, type Palette, type ShotId,
+  ZONES, type Palette, type ShotId, DOOR, doorWalls,
 } from './constants';
 import { MARQUEE_SPEED } from './sysop';
 import { dmdColumns } from './dmdfont';
@@ -649,6 +649,9 @@ export class Renderer {
     c.rect(-4, 0, W + 8, H);
     c.clip();
 
+    if (t.inDoor) {
+      this.drawDoor(t, pal, sx, sy, input, hint);
+    } else {
     c.drawImage(this.staticFor(t.zone, 0), 0, 0, W, H);
     // the street grid and rain read as reflections in the clearcoat, so they sit between the surface and the print
     this.drawBackdrop(t, dt, pal, 0.6);
@@ -684,6 +687,7 @@ export class Renderer {
     this.drawTouchGlow(pal);
     this.drawTension(t, pal);
     if (t.phase === 'warp') this.drawWarp(t, pal);
+    }
     c.restore();
 
     // ---- backglass header: static (no shake), drawn last so nothing from the table can overlap it
@@ -1579,6 +1583,97 @@ export class Renderer {
     this.decal('SAVE', 40, 146.5, 1.6, '#ffe95c', on ? 1 : 0);
   }
 
+  /**
+   * BBS DOOR GAME: the camera cuts to the mini table (world x0.. at DOOR.view x; see DOOR in constants.ts). The status
+   * bar, hint, touch glow and warp overlay stay in table space, the balls, sparks and popups are drawn in door space.
+   */
+  private drawDoor(t: Table, pal: Palette, sx: number, sy: number, input: TableInput, hint: string): void {
+    const c = this.ctx, D = DOOR, k = D.view, px = this.px;
+    const X = (x: number): number => D.x0 + x, Y = (y: number): number => D.y0 + y;
+    const doorSpace = (): void => c.setTransform(px * k, 0, 0, px * k, (sx - D.x0 * k) * px, (HEADER + sy - D.y0 * k) * px);
+    const tableSpace = (): void => c.setTransform(px, 0, 0, px, sx * px, (HEADER + sy) * px);
+    const vw = W / k, vh = H / k;
+    doorSpace();
+    c.fillStyle = '#0a0d22';
+    c.fillRect(D.x0 - 3, D.y0 - 3, vw + 6, vh + 6);
+    c.fillStyle = 'rgba(25,240,255,0.06)';
+    for (let x = 0; x <= D.w; x += 2.5) c.fillRect(X(x), D.y0, 0.06, vh);
+    for (let y = 0; y <= vh; y += 2.5) c.fillRect(D.x0, Y(y), D.w, 0.06);
+    c.fillStyle = '#05060f';
+    c.fillRect(X(D.w), D.y0 - 3, vw - D.w + 3, vh + 6);
+    c.globalAlpha = 0.35;
+    this.text('THE BACK ROOM BBS', X(25), Y(74), 2.1, '#5ff8ff', 'center', false);
+    c.globalAlpha = 0.4;
+    this.text('DOOR GAME v1.0  (C)1998', X(25), Y(77.5), 1.3, '#ff2bd6', 'center', false);
+    c.globalAlpha = 1;
+    // walls: gunmetal with a neon strip
+    const wall = (): void => { c.beginPath(); doorWalls().forEach(([x, y], i) => (i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y)))); };
+    c.lineJoin = 'round'; c.lineCap = 'round';
+    wall(); c.strokeStyle = '#3a4266'; c.lineWidth = 1.3; c.stroke();
+    wall(); this.neon(c, '#19f0ff', 0.5, 6);
+    // mini bumpers
+    D.bumpers.forEach((b, i) => {
+      const f = t.doorFlash[i], r = D.bumperR, x = X(b.x), y = Y(b.y);
+      this.bloom(x, y, r * 2.6, '#19f0ff', 0.18 + 0.6 * f);
+      c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fillStyle = '#141a36'; c.fill();
+      c.beginPath(); c.arc(x, y, r * 0.55, 0, Math.PI * 2); c.fillStyle = f > 0.3 ? '#ffffff' : '#19f0ff'; c.fill();
+      c.beginPath(); c.arc(x, y, (r - 0.3) * (1 - 0.1 * t.doorCoil[i]), 0, Math.PI * 2);
+      c.strokeStyle = f > 0.3 ? '#ffffff' : '#19f0ff'; c.lineWidth = 0.6; c.stroke();
+    });
+    // B-B-S targets
+    D.targets.forEach((g, i) => {
+      const lit = t.doorTargets[i], f = t.doorFlash[3 + i], r = D.targetR + 0.4, x = X(g.x), y = Y(g.y);
+      if (lit || f > 0) this.bloom(x, y, r * 3, '#ffe95c', (lit ? 0.35 : 0) + 0.5 * f);
+      c.beginPath(); c.roundRect(x - r, y - r, r * 2, r * 2, 0.6);
+      c.fillStyle = f > 0.4 ? '#ffffff' : lit ? '#ffe95c' : '#4a5378'; c.fill();
+      this.textCrisp(D.letters[i], x, y + 0.1, 2.4, '#05060c', 'rgba(0,0,0,0)');
+    });
+    // the SYSOP hole
+    const h = D.hole, hx = X(h.x), hy = Y(h.y), blink = t.doorJackpotLit && Math.floor(this.time * 6) % 2 === 0;
+    if (t.doorJackpotLit || t.doorHoleFlash > 0) this.bloom(hx, hy, h.r * 3.5, '#ffe95c', Math.max(t.doorJackpotLit ? (blink ? 0.6 : 0.35) : 0, t.doorHoleFlash));
+    c.beginPath(); c.arc(hx, hy, h.r, 0, Math.PI * 2); c.fillStyle = '#000000'; c.fill();
+    c.strokeStyle = t.doorJackpotLit ? (blink ? '#ffffff' : '#ffe95c') : '#4a5378'; c.lineWidth = 0.45; c.stroke();
+    c.globalAlpha = t.doorJackpotLit ? 1 : 0.45;
+    this.textCrisp('SYSOP', hx, hy + h.r + 1.6, 1.4, '#ffe95c');
+    c.globalAlpha = 1;
+    // mini flippers (same angles as the main ones)
+    const F = D.flipper;
+    ([[F.left, t.leftDraw, t.leftHeld], [F.right, t.rightDraw, t.rightHeld]] as const).forEach(([pv, a, held]) => {
+      c.save();
+      c.translate(X(pv.x), Y(pv.y));
+      c.rotate(a);
+      const r = F.radius, tr = r * 0.6, len = F.length;
+      c.beginPath();
+      c.moveTo(0, -r); c.lineTo(len - tr, -tr); c.arc(len - tr, 0, tr, -Math.PI / 2, Math.PI / 2); c.lineTo(0, r); c.arc(0, 0, r, Math.PI / 2, -Math.PI / 2);
+      c.closePath();
+      c.fillStyle = '#eef2fb'; c.fill();
+      c.strokeStyle = held ? '#ffffff' : '#19f0ff'; c.lineWidth = 0.3; c.stroke();
+      c.restore();
+    });
+    // table space: the status bar and the clock column
+    tableSpace();
+    this.drawApron(t, pal);
+    const frac = Math.max(0, Math.min(1, t.doorT / D.time)), cx = D.w * k + (W - D.w * k) / 2;
+    this.text('TIME', cx, 8, 1.3 * k, '#8f9ac4', 'center', false);
+    c.fillStyle = '#0b0e1e';
+    c.fillRect(cx - 2.5, 12.8, 5, 134.4);
+    const col = frac > 0.4 ? '#5ff8ff' : frac > 0.2 ? '#ffb400' : '#ff3b30';
+    this.bloom(cx, 146 - 66 * frac, 6, col, 0.25);
+    c.fillStyle = col;
+    c.fillRect(cx - 1.75, 146.4 - 132.8 * frac, 3.5, 132.8 * frac);
+    this.text(`${Math.ceil(Math.max(0, t.doorT))}`, cx, 152, 3.2, '#ffffff', 'center', false);
+    // door space again: balls, sparks, popups over the board
+    doorSpace();
+    this.drawBall(t, pal);
+    this.fx.draw(c);
+    this.drawPopups(t, pal);
+    tableSpace();
+    this.drawHint(hint, input);
+    this.drawTouchGlow(pal);
+    this.drawTension(t, pal);
+    if (t.phase === 'warp') this.drawWarp(t, pal);
+  }
+
   /** The apron status bar (same layout as the Pixi one, see visualConfig.apron): face window + BALL / MULT / P1 / keys / tilt. */
   private drawApron(t: Table, pal: Palette): void {
     const c = this.ctx, A = visualConfig.apron, b = A.bar, f = A.face;
@@ -2177,7 +2272,10 @@ export class Renderer {
       let lv = t.lanes[i] ? 0.85 : 0;
       lv = Math.max(lv, t.laneFlash[i], t.skillFlash);
       if (t.skillArmed) lv = Math.max(lv, 0.5 + 0.5 * Math.sin(this.time * 16 - i * 1.3));
-      const col = t.skillArmed || t.skillFlash > 0 ? '#ffe95c' : pal.primary;
+      const door = i === 1 && t.doorLit && t.zone === 0 && !t.skillArmed; // the lit DOOR: the middle W chases cyan
+      if (door) lv = Math.max(lv, Math.floor(this.time * 8) % 2 ? 1 : 0.25);
+      const col = door ? '#19f0ff' : t.skillArmed || t.skillFlash > 0 ? '#ffe95c' : pal.primary;
+      if (door) this.textCrisp('DOOR', lx, SKILL.laneY + 4.2, 1.4, '#19f0ff');
       this.insert(() => c.ellipse(lx, SKILL.laneY, 1.7, 2.3, 0, 0, Math.PI * 2), lx, SKILL.laneY, 1.8, col, lv, i);
       this.textCrisp('W', lx, SKILL.laneY + 0.1, 1.9, lv > 0.4 ? '#06130a' : DIM, lv > 0.4 ? 'rgba(0,0,0,0)' : '#05060c');
     });
@@ -2650,7 +2748,7 @@ export class Renderer {
     const c = this.ctx;
     const p = t.warpProgress;
     const a = Math.min(1, Math.sin(p * Math.PI) * 1.6);
-    const to = ZONES[t.warpTarget].palette;
+    const to = ZONES[Math.min(1, t.warpTarget)].palette; // the DOOR (target 2) dials in with the street palette
     c.save();
     c.globalAlpha = a * 0.92;
     c.fillStyle = to.bg;
@@ -2681,8 +2779,8 @@ export class Renderer {
     g.addColorStop(1, '#1084d0');
     c.fillStyle = g;
     c.fillRect(x + 0.5, y + 0.5, w - 1, 3.2);
-    this.text(t.warpTarget === 1 ? 'Connecting...' : 'Connection lost', x + 1.4, y + 2.1, 2, '#fff', 'left', false);
-    const label = t.warpTarget === 1 ? 'Dialing GEOCITIES VOID' : 'Returning to NEON STREET GRID';
+    this.text(t.warpTarget !== 0 ? 'Connecting...' : 'Connection lost', x + 1.4, y + 2.1, 2, '#fff', 'left', false);
+    const label = t.warpTarget === 2 ? 'Dialing THE BACK ROOM BBS' : t.warpTarget === 1 ? 'Dialing GEOCITIES VOID' : 'Returning to NEON STREET GRID';
     this.text(label, x + w / 2, y + 8, 2, '#000', 'center', false);
     this.text(t.warpProgress < 0.35 ? 'Dialing...' : t.warpProgress < 0.7 ? 'Handshaking 56000 bps' : t.warpMsg, x + w / 2, y + 13, 1.9, '#000080', 'center', false);
     this.bevel(x + 4, y + 17, w - 8, 4.5, '#ffffff', false);

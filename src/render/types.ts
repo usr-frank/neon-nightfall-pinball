@@ -79,6 +79,24 @@ export interface TableStaticLayout {
   readonly zones: readonly ZoneLayout[];
   /** Backglass pause button hotspot, header coordinates. */
   readonly pauseButton: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+  /** The BBS DOOR GAME mini-playfield (its own island in world space). */
+  readonly door: DoorLayout;
+}
+
+/**
+ * BBS DOOR GAME geometry, all in WORLD units: the mini table sits far from the main one, its local (0, 0) at
+ * (x0, y0). While the ball is in it the camera shows world x0..x0 + 90 / view, y0..y0 + 160 / view full-screen, so
+ * local x 0..w lands on table x 0..w x view (0..80) and the strip right of it (the plunger-lane column) shows the clock.
+ */
+export interface DoorLayout {
+  readonly x0: number; readonly y0: number; readonly w: number; readonly h: number;
+  readonly view: number;
+  readonly walls: Polyline;
+  readonly flippers: readonly { readonly id: 'left' | 'right'; readonly pivot: Vec2; readonly length: number; readonly radius: number }[];
+  readonly bumpers: readonly { readonly x: number; readonly y: number; readonly r: number }[];
+  readonly targets: readonly { readonly x: number; readonly y: number; readonly r: number; readonly letter: string }[];
+  readonly hole: { readonly x: number; readonly y: number; readonly r: number };
+  readonly time: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -300,8 +318,29 @@ export interface RenderSnapshot {
   readonly hint: string;
   /** The player's reactive status face on the apron (src/face.ts); null when nobody is playing. */
   readonly face: FaceSnapshot | null;
+  /** The BBS DOOR GAME mini-playfield. While `active` the camera shows it instead of the main table. */
+  readonly door: DoorSnapshot;
   /** Set only on frames of an instant replay (src/replay.ts): what the REPLAY overlay shows. */
   readonly replay?: ReplayOverlay;
+}
+
+export interface DoorSnapshot {
+  /** The ball is in the mini table (draw it, not the main table). */
+  readonly active: boolean;
+  /** The DOOR is lit on the main table: the middle WWW lane takes the ball. */
+  readonly lit: boolean;
+  readonly timeLeft: number;
+  /** B, B, S down. */
+  readonly targets: readonly boolean[];
+  readonly jackpotLit: boolean;
+  readonly jackpotValue: number;
+  /** 0..1 after a hit: the three mini bumpers, the three targets; coil pull for the bumpers; the SYSOP hole. */
+  readonly bumperFlash: readonly number[];
+  readonly bumperCoil: readonly number[];
+  readonly targetFlash: readonly number[];
+  readonly holeFlash: number;
+  /** Interpolated mini flipper angles (the same as the main flippers', they share the buttons). */
+  readonly flipperAngles: readonly [number, number];
 }
 
 /** The instant-replay overlay (game-over highlight reel). */

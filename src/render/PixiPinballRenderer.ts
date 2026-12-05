@@ -197,6 +197,15 @@ export class PixiPinballRenderer implements PinballRenderer {
     root: Container; fade: Graphics; band: Graphics; bar: Graphics; dot: Graphics; track: Graphics;
     count: Text; countVal: string; slow: Text; title: Text; titleVal: string; skip: Text;
   };
+  // table-space layers: the status bar (under flippers and balls) and score popups (world space)
+  private apronLayer = new Container();
+  private popLayer = new Container();
+  // BBS DOOR GAME mini-playfield scene (built once, shown while snapshot.door.active)
+  private door!: {
+    parts: Container[]; flippers: Graphics[]; rings: Graphics[]; caps: Graphics[]; glows: Sprite[];
+    plates: Graphics[]; tglows: Sprite[]; hole: Graphics; holeGlow: Sprite; holeLabel: Text;
+    fill: Graphics; secs: Text; secsVal: string; shown: boolean;
+  };
   // apron status bar + pixel face
   private faceCanvas = document.createElement('canvas');
   private faceImg: ImageData | null = null;
@@ -231,8 +240,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.layers = { world: L(), bg: L(), insert: L(), structure: L(), emissive: L(), ball: L(), overlay: L() };
     const { world } = this.layers;
     this.cabinet.addChild(world);
-    world.addChild(this.layers.bg, this.layers.insert, this.layers.structure, this.layers.emissive, this.layers.ball, this.layers.overlay);
-    this.layers.overlay.addChild(this.glass, this.hud);
+    world.addChild(this.layers.bg, this.layers.insert, this.apronLayer, this.layers.structure, this.layers.emissive, this.layers.ball, this.layers.overlay);
+    this.layers.overlay.addChild(this.popLayer, this.glass, this.hud);
     this.layers.emissive.blendMode = 'add';
 
     const pc = visualConfig.pixi;
@@ -276,6 +285,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateBg(s);
     this.updateInserts(s, pal);
     this.updateApron(s, pal);
+    this.updateDoor(s);
     this.updateStructure(s, pal);
     this.updateEmissive(s, pal);
     this.updateBalls(s);
@@ -444,7 +454,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.multText = text('x1', 3.4, '#ffffff');
     this.multText.position.set(mx, my - 0.2);
     insert.addChild(this.multText);
-    this.buildApron(insert);
+    this.buildApron(this.apronLayer);
 
     // ---------- structureLayer
     // rails: gunmetal body + lit bevel + crisp rim highlight
@@ -740,8 +750,111 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.balls.push({ shadow, ball: bs, glow, halo, pool, rim, spec });
     }
 
+    this.buildDoor(L);
     this.buildOverlay(L);
     this.buildHud(L);
+  }
+
+  /** The BBS DOOR GAME table: an ANSI-style dark board with neon walls, mini bumpers, B-B-S, the SYSOP hole, the clock. */
+  private buildDoor(L: TableStaticLayout): void {
+    const D = L.door, T = this.tex, { bg, structure, emissive } = this.layers;
+    const vw = L.width / D.view, vh = (L.height + 0.5) / D.view; // the world area the door camera shows
+    const lx = (x: number): number => D.x0 + x, ly = (y: number): number => D.y0 + y;
+    const back = new Graphics().rect(D.x0 - 3, D.y0 - 3, vw + 6, vh + 6).fill({ color: 0x0a0d22 });
+    for (let x = 0; x <= D.w; x += 2.5) back.rect(lx(x), D.y0, 0.06, vh).fill({ color: 0x19f0ff, alpha: 0.06 });
+    for (let y = 0; y <= vh; y += 2.5) back.rect(D.x0, ly(y), D.w, 0.06).fill({ color: 0x19f0ff, alpha: 0.06 });
+    back.rect(lx(D.w), D.y0 - 3, vw - D.w + 3, vh + 6).fill({ color: 0x05060f }); // clock column
+    back.rect(lx(D.w), D.y0, 0.25, vh).fill({ color: 0x19f0ff, alpha: 0.5 });
+    const title = text('THE BACK ROOM BBS', 2.1, '#5ff8ff'); title.alpha = 0.35; title.position.set(lx(25), ly(74));
+    const sub = text('DOOR GAME v1.0  (C)1998', 1.3, '#ff2bd6'); sub.alpha = 0.4; sub.position.set(lx(25), ly(77.5));
+    const bgPart = new Container();
+    bgPart.addChild(back, title, sub);
+    bg.addChildAt(bgPart, 1); // above the main playfield sprite, under the light pools (the ball still lights the board)
+
+    const st = new Container();
+    const walls = new Graphics().poly(D.walls.flatMap((p) => [p.x, p.y]), false).stroke({ width: 1.3, color: 0x3a4266, join: 'round', cap: 'round' })
+      .poly(D.walls.flatMap((p) => [p.x, p.y]), false).stroke({ width: 0.3, color: 0x9fb0e0, join: 'round', cap: 'round' });
+    st.addChild(walls);
+    const caps: Graphics[] = [], rings: Graphics[] = [];
+    for (const b of D.bumpers) {
+      const cap = new Graphics().circle(0, 0, b.r).fill({ color: 0x141a36 }).circle(0, 0, b.r * 0.55).fill({ color: 0xffffff });
+      cap.position.set(b.x, b.y);
+      const ring = new Graphics().circle(0, 0, b.r - 0.3).stroke({ width: 0.6, color: 0xffffff });
+      ring.position.set(b.x, b.y);
+      st.addChild(cap, ring);
+      caps.push(cap); rings.push(ring);
+    }
+    const plates: Graphics[] = [];
+    for (const g of D.targets) {
+      const plate = new Graphics().roundRect(-g.r - 0.4, -g.r - 0.4, (g.r + 0.4) * 2, (g.r + 0.4) * 2, 0.6).fill({ color: 0xffffff });
+      plate.position.set(g.x, g.y);
+      const letter = text(g.letter, 2.4, '#05060c'); letter.position.set(g.x, g.y + 0.1);
+      st.addChild(plate, letter);
+      plates.push(plate);
+    }
+    const hole = new Graphics().circle(0, 0, D.hole.r).fill({ color: 0x000000 }).circle(0, 0, D.hole.r).stroke({ width: 0.45, color: 0xffffff });
+    hole.position.set(D.hole.x, D.hole.y);
+    const holeLabel = text('SYSOP', 1.4, '#ffe95c'); holeLabel.position.set(D.hole.x, D.hole.y + D.hole.r + 1.6);
+    st.addChild(hole, holeLabel);
+    const flippers: Graphics[] = [];
+    for (const f of D.flippers) {
+      const fg = this.bat(new Graphics(), f.length, f.radius, 0.05).fill({ color: 0x19f0ff });
+      this.bat(fg, f.length, f.radius, -0.25).fill({ color: 0xeef2fb });
+      fg.circle(0, 0, 0.55).fill({ color: 0xc9d4ee });
+      fg.position.set(f.pivot.x, f.pivot.y);
+      st.addChild(fg);
+      flippers.push(fg);
+    }
+    // the clock: a bar in the right-hand column
+    const cx = lx(D.w) + (vw - D.w) / 2;
+    const rail = new Graphics().roundRect(cx - 1.6, ly(8), 3.2, 84, 0.8).fill({ color: 0x0b0e1e }).stroke({ width: 0.25, color: 0x3a4266 });
+    const tl = text('TIME', 1.3, '#8f9ac4'); tl.position.set(cx, ly(5));
+    const secs = text('', 2, '#ffffff'); secs.position.set(cx, ly(95));
+    st.addChild(rail, tl, secs);
+    structure.addChild(st);
+
+    const em = new Container();
+    const tubes = new Graphics().poly(D.walls.flatMap((p) => [p.x, p.y]), false).stroke({ width: 1.8, color: 0x19f0ff, alpha: 0.12, join: 'round', cap: 'round' })
+      .poly(D.walls.flatMap((p) => [p.x, p.y]), false).stroke({ width: 0.5, color: 0x19f0ff, join: 'round', cap: 'round' });
+    em.addChild(tubes);
+    const glows = D.bumpers.map((b) => { const g = sprite(T.glowSprite, em, { add: true }); g.position.set(b.x, b.y); g.setSize(b.r * 4.5, b.r * 4.5); g.tint = 0x19f0ff; return g; });
+    const tglows = D.targets.map((g) => { const sp = sprite(T.glowSprite, em, { add: true }); sp.position.set(g.x, g.y); sp.setSize(g.r * 6, g.r * 6); sp.tint = 0xffe95c; return sp; });
+    const holeGlow = sprite(T.glowSprite, em, { add: true }); holeGlow.position.set(D.hole.x, D.hole.y); holeGlow.setSize(D.hole.r * 7, D.hole.r * 7); holeGlow.tint = 0xffe95c;
+    const fill = new Graphics().rect(-1.1, -83, 2.2, 83).fill({ color: 0xffffff });
+    fill.position.set(cx, ly(91.5));
+    em.addChild(fill);
+    emissive.addChild(em);
+    const parts = [bgPart, st, em];
+    for (const c of parts) c.visible = false;
+    this.door = { parts, flippers, rings, caps, glows, plates, tglows, hole, holeGlow, holeLabel, fill, secs, secsVal: '', shown: false };
+  }
+
+  private updateDoor(s: RenderSnapshot): void {
+    const d = this.door, ds = s.door;
+    if (ds.active !== d.shown) { d.shown = ds.active; for (const c of d.parts) c.visible = ds.active; }
+    if (!ds.active) return;
+    d.flippers.forEach((g, i) => { g.rotation = ds.flipperAngles[i]; });
+    for (let i = 0; i < d.caps.length; i++) {
+      const f = ds.bumperFlash[i] ?? 0, c = ds.bumperCoil[i] ?? 0;
+      d.caps[i].tint = mix(0x19f0ff, 0xffffff, f);
+      d.rings[i].scale.set(1 - 0.1 * c);
+      d.rings[i].tint = mix(0x19f0ff, 0xffffff, f);
+      d.glows[i].alpha = 0.22 + 0.7 * f;
+    }
+    for (let i = 0; i < d.plates.length; i++) {
+      const lit = ds.targets[i], f = ds.targetFlash[i] ?? 0;
+      d.plates[i].tint = mix(lit ? 0xffe95c : 0x4a5378, 0xffffff, f);
+      d.tglows[i].alpha = (lit ? 0.45 : 0) + 0.6 * f;
+    }
+    const blink = ds.jackpotLit && Math.floor(this.time * 6) % 2 === 0;
+    d.hole.tint = ds.jackpotLit ? (blink ? 0xffffff : 0xffe95c) : 0x4a5378;
+    d.holeGlow.alpha = Math.max(ds.jackpotLit ? (blink ? 0.9 : 0.5) : 0, ds.holeFlash * 1.2);
+    d.holeLabel.alpha = ds.jackpotLit ? 1 : 0.45;
+    const frac = Math.max(0, Math.min(1, ds.timeLeft / s.layout.door.time));
+    d.fill.scale.y = frac;
+    d.fill.tint = frac > 0.4 ? 0x5ff8ff : frac > 0.2 ? 0xffb400 : 0xff3b30;
+    const sv = `${Math.ceil(ds.timeLeft)}`;
+    if (sv !== d.secsVal) { d.secsVal = sv; d.secs.text = sv; }
   }
 
   /** The apron status bar: sunken Win95 cells on gunmetal, with the face window raised between the flipper tips. */
@@ -886,7 +999,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.touch = { l: mk(0, 30, 70), r: mk(80, 30, 70), p: mk(85, 14, 30), gl: 0, gr: 0, gp: 0 };
     this.touch.p.position.set(85, 145);
     // score popups (pool)
-    for (let i = 0; i < visualConfig.pixi.pools.popups; i++) { const p = text('', 3.6); p.visible = false; g.addChild(p); this.popups.push(p); }
+    for (let i = 0; i < visualConfig.pixi.pools.popups; i++) { const p = text('', 3.6); p.visible = false; this.popLayer.addChild(p); this.popups.push(p); }
     // launch hint pill
     const hRoot = new Container();
     const pill = new Graphics().roundRect(23, 117.4 - 2.6, 34, 3.4 * 2 + 1.8, 1.6).fill({ color: 0x04050c, alpha: 0.78 })
@@ -1052,14 +1165,23 @@ export class PixiPinballRenderer implements PinballRenderer {
     const fx0 = f.zoom.active ? f.zoom.x : 40, fy0 = f.zoom.active ? f.zoom.y : 80;
     this.zf.x += (fx0 - this.zf.x) * fk;
     this.zf.y += (fy0 - this.zf.y) * fk;
-    const zs = 1 + Math.min(1.2, f.zoom.amount) * 0.06;
+    // in the BBS DOOR GAME the camera cuts to the mini table: world x0.. shown at `view` x, no lock zoom
+    const D = s.layout.door, inDoor = s.door.active, k = inDoor ? D.view : 1;
+    const zs = inDoor ? 1 : 1 + Math.min(1.2, f.zoom.amount) * 0.06;
     const world = this.layers.world;
-    world.scale.set(zs);
+    world.scale.set(zs * k);
     this.stepMicro();
-    world.position.set(sx + this.micro.x + (1 - zs) * this.zf.x, s.layout.header + sy + this.micro.y + (1 - zs) * this.zf.y);
-    // the backglass is not part of the table: undo the camera for the hud so it never shakes or zooms
-    this.hud.scale.set(1 / zs);
-    this.hud.position.set(-world.position.x / zs, -world.position.y / zs);
+    world.position.set(
+      sx + this.micro.x + (inDoor ? -D.x0 * k : (1 - zs) * this.zf.x),
+      s.layout.header + sy + this.micro.y + (inDoor ? -D.y0 * k : (1 - zs) * this.zf.y),
+    );
+    // table-space layers (glass, status bar) undo the door mapping, so they stay put on screen in both tables
+    // (on the main table this is the identity: they shake and zoom with it, as before)
+    for (const l of [this.glass, this.apronLayer]) { l.scale.set(1 / k); l.position.set(inDoor ? D.x0 : 0, inDoor ? D.y0 : 0); }
+    // the backglass is not part of the table: undo the whole camera for the hud so it never shakes or zooms
+    const ws = world.scale.x;
+    this.hud.scale.set(1 / ws);
+    this.hud.position.set(-world.position.x / ws, -world.position.y / ws);
   }
 
   /**
