@@ -23,8 +23,8 @@ import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
 import { MARQUEE_SPEED } from '../sysop';
 import { Ambient, type AmbientState } from '../ambient';
-import { bakeTextures, destroyTextures, type BakedTextures } from './textures';
-import { visualConfig } from './visualConfig';
+import { bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
+import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
 import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
 
@@ -114,6 +114,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   private ambientState = { zone: 0, bumpers: [] as AmbientState['bumpers'], overclock: false, giDip: 0 };
   private built = false;
   private destroyed = false;
+  private rebakeTimer: ReturnType<typeof setTimeout> | 0 = 0;
   private quality = 1;
   private lite = false;
   private time = 0;
@@ -138,6 +139,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   private hazard!: { body: Graphics; glow: Sprite; core: Graphics };
   private gate!: Graphics;
   private plunger!: { rod: Graphics; spring: Graphics; glow: Sprite };
+  private springTop = NaN; // the spring geometry's current top (redrawn only when it moves)
   private gauge!: { root: Container; band: Graphics; fill: Graphics; glow: Sprite };
   private flashers: { dome: Graphics; lit: Graphics; glow: Sprite; wash: Sprite; v: number; n: number; t: number }[] = [];
   private police = 0;
@@ -235,7 +237,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     for (let i = 0; i < 4; i++) this.waves.push({ x: 0, y: 0, t: 0, color: 0xffffff, on: false });
     this.ambient = new Ambient(this.surround, this.gameCanvas);
     this.setupDmd();
-    if (visualConfig.lowPowerMode) this.setQuality(0.8, true);
+    this.setQuality(1, false); // applies the low-power cap if it is on
     const stage = this.gameCanvas.parentElement;
     this.resize(stage?.clientWidth || window.innerWidth, stage?.clientHeight || window.innerHeight);
   }
@@ -295,19 +297,39 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.app.stage.filterArea = this.screenRect;
     this.layers.emissive.filterArea = this.screenRect;
     sizeDomOverlays(s);
+    // the playfield was baked for the stage size at startup: after a big resize / rotation repaint it at the new
+    // density (debounced, so dragging a window edge doesn't rebake every frame)
+    if (this.rebakeTimer) clearTimeout(this.rebakeTimer);
+    this.rebakeTimer = setTimeout(() => this.checkPlayfieldDensity(width, height), 250);
+  }
+
+  /** Rebake the playfield if the stage now needs a noticeably different density (25% or more either way). */
+  private checkPlayfieldDensity(width: number, height: number): void {
+    this.rebakeTimer = 0;
+    if (this.destroyed || !this.tex) return;
+    const want = playfieldDensity(width, height), have = this.tex.meta.pxPerUnit;
+    if (Math.max(want, have) / Math.min(want, have) < 1.25) return;
+    rebakePlayfield(want);
+    this.tex = bakeTextures(); // same set, new playfield + meta
+    if (this.playfield) {
+      this.playfield.texture = this.tex.playfieldBase;
+      this.playfield.setSize(90, 160);
+    }
   }
 
   setQuality(scale: number, lite: boolean): void {
     this.lite = lite || visualConfig.lowPowerMode;
     if (this.ambient) this.ambient.lite = this.lite;
-    if (scale === this.quality) return;
-    this.quality = scale;
+    const q = effectiveQuality(scale);
+    if (q === this.quality) return;
+    this.quality = q;
     if (this.lastW) this.resize(this.lastW, this.lastH);
   }
 
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.rebakeTimer) clearTimeout(this.rebakeTimer);
     this.dmdTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
@@ -582,13 +604,7 @@ export class PixiPinballRenderer implements PinballRenderer {
 
     // plunger: spring + rod/knob (moved by pull) + glow
     const pl = L.plunger;
-    const spring = new Graphics();
-    const n = 8;
-    for (let i = 0; i <= n; i++) {
-      const y = (i / n) * 1, x = i % 2 ? 3 : -3;
-      if (i) spring.lineTo(pl.x + x, y); else spring.moveTo(pl.x, y);
-    }
-    spring.stroke({ width: 0.45, color: 0x9b4dff });
+    const spring = new Graphics(); // geometry drawn in drawSpring() whenever the pull changes (never stretched)
     structure.addChild(spring);
     const rod = new Graphics().roundRect(pl.x - pl.halfW, 0, pl.halfW * 2, pl.halfH * 2, 0.6).fill({ color: 0x2a3146 })
       .stroke({ width: 0.25, color: 0xdfe8ff, alpha: 0.7 }).rect(pl.x - pl.halfW + 0.4, 0.6, pl.halfW * 2 - 0.8, 0.5).fill({ color: 0xffffff });
@@ -891,6 +907,20 @@ export class PixiPinballRenderer implements PinballRenderer {
     // the backglass is not part of the table: undo the camera for the hud so it never shakes or zooms
     this.hud.scale.set(1 / zs);
     this.hud.position.set(-world.position.x / zs, -world.position.y / zs);
+  }
+
+  /**
+   * Plunger coil from y0 (under the knob) to the lane floor. Redrawn (Graphics.clear, no new object) when the pull
+   * moves it, so the stroke width stays constant: a stretched Graphics would thicken the coils into a slab at rest.
+   */
+  private drawSpring(x: number, y0: number, floorY: number): void {
+    const top = Math.round(y0 * 20) / 20; // 0.05 u steps: a held plunger doesn't redraw every frame
+    if (top === this.springTop) return;
+    this.springTop = top;
+    const g = this.plunger.spring, n = 8, len = Math.max(0.4, floorY - top);
+    g.clear().moveTo(x, top);
+    for (let i = 1; i <= n; i++) g.lineTo(x + (i === n ? 0 : i % 2 ? 3 : -3), top + (i / n) * len);
+    g.stroke({ width: 0.45, color: 0x9b4dff, join: 'round' });
   }
 
   /** Damped spring for the impact micro-shake (substepped so long frames stay stable). */
@@ -1284,8 +1314,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     const pl = L.plunger, pg = s.targets.plunger;
     const top = pl.restTop + pg.pull;
     this.plunger.rod.position.set(0, top);
-    this.plunger.spring.position.set(0, top + pl.halfH * 2);
-    this.plunger.spring.scale.y = Math.max(0.1, pl.floorY - top - pl.halfH * 2);
+    this.drawSpring(pl.x, top + pl.halfH * 2, pl.floorY);
     const showGauge = s.phase === 'serve' || pg.charge > 0;
     this.gauge.root.visible = this.gauge.glow.visible = showGauge;
     if (showGauge) {

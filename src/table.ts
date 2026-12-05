@@ -662,7 +662,8 @@ export class Table {
           this.setPhase('serve');
         } else {
           this.sfx('over');
-          this.say('over', 3, true);
+          // a BUSTED game keeps its (long, scrolling) busted line instead of the game-over quip
+          if (!this.busted) this.say('over', 3, true);
           this.setPhase('over');
         }
       }

@@ -6,7 +6,7 @@
  * Plain 2D canvas, ~30 fps, only running while the select screen is visible (and paused when the tab is hidden).
  */
 
-import { art } from './assets';
+import { art, onArtLoad } from './assets';
 
 const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const mixRgb = (a: [number, number, number], b: [number, number, number], t: number): string =>
@@ -53,6 +53,9 @@ export class Tavern {
 
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
+    // reduced motion draws one static frame: repaint it when the painted backdrop finishes decoding
+    // (the animated loop picks the photo up on its own)
+    onArtLoad((name) => { if (name === 'copper-relay-bg' && this.running && this.reduced && !this.photo) this.frame(0); });
   }
 
   /** Switch the accent colours and the motif (0 or 1); they ease over about a quarter of a second. */

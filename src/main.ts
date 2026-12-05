@@ -104,7 +104,8 @@ async function boot(): Promise<void> {
   // never after the player picked the setting by hand). Not saved, so a one-off slow moment doesn't stick.
   const perfGuard = new PerfGuard(visualConfig.pixi.perfGuard.frameMs, visualConfig.pixi.perfGuard.holdS);
   optLow.checked = visualConfig.lowPowerMode;
-  if (visualConfig.lowPowerMode) perfGuard.enabled = false;
+  // any saved manual choice (on or off) or ?lowpower wins over the automatic switch
+  if (visualConfig.lowPowerMode || store.get('nnp-lowpower') !== null) perfGuard.enabled = false;
   optLow.addEventListener('change', () => {
     visualConfig.lowPowerMode = optLow.checked;
     perfGuard.enabled = false;

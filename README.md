@@ -10,7 +10,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
 - **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
 - **Ball save:** drain within 6 seconds of launching and you get the ball back (once per ball; the SAVE light blinks while it's active).
-- **Settings:** Sound, Vibration (Android), CRT (scanlines, phosphor flicker and vignette; on by default, turn it off for a clean look) and Low power toggles on the start / pause screen. They are remembered between visits. Low power drops the CRT filter and softens the bloom; it also switches itself on for the session if the game runs slower than about 45 fps for 2 seconds of play (unless you have set it yourself).
+- **Settings:** Sound, Vibration (Android), CRT (scanlines, phosphor flicker and vignette; on by default, turn it off for a clean look) and Low power toggles on the start / pause screen. They are remembered between visits. Low power lowers the resolution a little, drops the CRT effect and softens the bloom; it also switches itself on for the session if the game runs slower than about 45 fps for 2 seconds of play (unless you have ever set it yourself).
 - 3 balls per game. Bumpers (the "56K modem boosters") score 100 and slingshots 10, times a multiplier (+1 every 5 bumper hits, max x8) and combos: chain hits fast and the pitch climbs; at 8 you get **DIAL-UP OVERCLOCK** (2x score for 8 s).
 
 ### Net-Warp
@@ -103,7 +103,7 @@ The game and the picture are separated by a small contract in `src/render/`. The
 
 URL switches:
 - `?renderer=canvas` or `?renderer=pixi` forces a backend and remembers the choice (`nnp-renderer` in localStorage). `?renderer=auto` forgets it.
-- `?lowpower` turns the Low power setting on: a reduced resolution, no surround rain and, on Pixi, no CRT filter and a cheaper bloom (quality 2).
+- `?lowpower` turns the Low power setting on: resolution capped at 0.8, no surround rain, no CRT effect on either backend and, on Pixi, a cheaper bloom (quality 2).
 - `?fps` shows a small FPS / quality / LOW PWR readout under the backglass (Pixi).
 
 The CRT setting toggles the CRT filter on Pixi and the scanline overlay on Canvas.
