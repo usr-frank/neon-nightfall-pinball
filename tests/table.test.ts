@@ -354,6 +354,12 @@ function soak(seed: number, seconds: number) {
   }
   return { ev, maxStill: maxStill / 60, searches: t.ballSearches, empty, maxBalls };
 }
+// Heat: a game that ends on a tilt drain is BUSTED
+{ const { t } = mk(); go(t); run(t, 3); (t as any).ballsLeft = 1; (t as any).tilted = true; put(t, 40, 159); run(t, 0.1);
+  ok(t.busted && t.phase === 'drained', 'tilt drain on the last ball is BUSTED');
+  t.start(); ok(!t.busted, 'start() clears BUSTED'); }
+{ const { t } = mk(); go(t); run(t, 3); (t as any).ballsLeft = 1; put(t, 40, 159); run(t, 0.1); ok(!t.busted, 'a clean last-ball drain is not BUSTED'); }
+
 const tot: Record<string, number> = {};
 for (const seed of [1, 7, 42]) {
   const r = soak(seed, 300);

@@ -28,7 +28,7 @@ export interface TrailPoint { x: number; y: number; speed: number }
 export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number; scroll: boolean; color?: string }
 /** Visual-only event feed (sparks, ripples). Never read by game logic. */
 export interface FxEvent {
-  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock';
+  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt';
   x: number; y: number; // impact point
   nx: number; ny: number; // outward direction
   color: string;
@@ -148,6 +148,8 @@ export class Table {
   overclockUntil = 0;
   tilt = 0;
   tilted = false;
+  /** The game ended on a tilt drain (BUSTED screen). Presentation only. */
+  busted = false;
   alert: Alert | null = null;
   /** Who is playing (select screen). Only changes DMD text and the HUD; rules, physics and scoring are identical for everyone. */
   player: PlayerProfile | null = null;
@@ -491,6 +493,7 @@ export class Table {
     this.overclockUntil = 0;
     this.tilt = 0;
     this.tilted = false;
+    this.busted = false;
     this.warned = false;
     this.saveUsed = false;
     this.ballSaveUntil = 0;
@@ -598,10 +601,12 @@ export class Table {
       this.showAlert('SYSTEM TILT', 'warn', 3, 4);
       this.say('tilt', 4, true);
       this.sfx('tilt');
+      this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 1, ny: 0, color: '#ff2a2a' });
     } else if (this.tilt >= NUDGE.warnAt && !this.warned) {
       this.warned = true;
       if (!this.callout('tilt', 'warn', 3, 1.6)) this.showAlert('TILT WARNING', 'warn', 1.6, 3);
       this.sfx('warn');
+      this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 0, ny: 0, color: '#ff2a2a' });
     } else if (Math.random() < 0.35) this.say('nudge', 1);
   }
 
@@ -1477,7 +1482,10 @@ export class Table {
       this.beginWarp(0, `BANK +${bonus}`);
       return;
     }
-    this.say(this.clock - this.launchedAt < 6 ? 'drainFast' : 'drain', 2, true);
+    if (this.tilted && this.ballsLeft === 1) {
+      this.busted = true;
+      this.say('busted', 3, true);
+    } else this.say(this.clock - this.launchedAt < 6 ? 'drainFast' : 'drain', 2, true);
     this.ballsLeft--;
     this.timer = GAME.respawnDelay;
     this.setPhase('drained');

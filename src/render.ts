@@ -6,6 +6,7 @@ import { MARQUEE_SPEED } from './sysop';
 import { dmdColumns } from './dmdfont';
 import { drawHazardStripes, drawSkyline, drawTraces } from './art';
 import { Fx } from './fx';
+import { art } from './assets';
 import type { AlertKind, Ball, ShotState, Table, TableInput } from './table';
 
 const LINK_BLUE = '#5b8cff';
@@ -71,8 +72,13 @@ export class Renderer {
     { x: 6.2, y: 8.6, v: 0, n: 0, t: 0, side: 0 },
     { x: 83.8, y: 8.6, v: 0, n: 0, t: 0, side: 1 },
   ];
+  /** Police lights on the flasher domes (tilt): seconds left, and the strobe clock. */
+  private police = 0;
+  private policeT = 0;
   /** Pre-rendered part sprites (bumper chrome, glass), rebuilt at the current resolution on resize. */
   private sprites = new Map<string, HTMLCanvasElement>();
+  /** Art-pack sprites per part (trial switches; a part falls back to its drawn version while its image is loading). */
+  artOn = { ball: true, sling: true, bumper: true, scoop: true };
   private packets = 0; // data packets running along the wireform (phase 0..1)
   private frozen = false; // paused: dt == 0
   private dt = 0;
@@ -608,12 +614,22 @@ export class Renderer {
     for (const e of t.fx) {
       this.fx.spawn(e, pal);
       if (e.kind === 'orbit' || e.kind === 'warp') this.arrowBoost = 1;
+      if (e.kind === 'tilt') { this.police = Math.max(this.police, e.nx ? 3 : 1.1); this.policeT = 0; }
       // flasher cues: [left strobes, right strobes]
       const cue: Partial<Record<typeof e.kind, [number, number]>> = {
         jackpot: [2, 2], skill: [3, 3], knock: [4, 4], warp: [2, 0], lock: [0, 2], breach: [1, 1],
       };
       const f = cue[e.kind];
       if (f) this.flashers.forEach((fl, i) => { if (f[i]) { fl.n = Math.max(fl.n, f[i]); fl.t = Math.min(fl.t, 0); } });
+    }
+    if (this.police > 0) {
+      this.police -= dt;
+      this.policeT -= dt;
+      if (this.policeT <= 0) {
+        this.policeT = 0.14;
+        const k = Math.floor(this.police / 0.14) & 1;
+        this.flashers[k].v = 1;
+      }
     }
     for (const fl of this.flashers) {
       fl.t -= dt;
@@ -792,7 +808,10 @@ export class Renderer {
     c.restore();
   }
 
-  private flasherColor(side: number, pal: Palette): string { return side ? pal.primary : pal.secondary; }
+  private flasherColor(side: number, pal: Palette): string {
+    if (this.police > 0) return side ? '#2a6bff' : '#ff2a2a';
+    return side ? pal.primary : pal.secondary;
+  }
 
   /** The flasher domes: chrome bezel + tinted glass, white-hot when they fire. */
   private drawFlashers(pal: Palette): void {
@@ -1121,6 +1140,39 @@ export class Renderer {
       const [q0, q1, q2] = [ins(p0), ins(p1), ins(p2)];
       const f = s.flash;
 
+      const spr = this.artOn.sling ? art(cx > 40 ? 'slingshot-right' : 'slingshot-left') : null;
+      if (spr) { // art-pack acrylic slingshot assembly: sprite + kick flash + the live rubber band on the collider face
+        const xs = [p0.x, p1.x, p2.x], ys = [p0.y, p1.y, p2.y];
+        const x0 = Math.min(...xs) - 1.1, x1 = Math.max(...xs) + 1.1, y0 = Math.min(...ys) - 1.1, y1 = Math.max(...ys) + 1.1;
+        c.drawImage(spr, x0, y0, x1 - x0, y1 - y0);
+        if (f > 0.02) {
+          c.save();
+          c.beginPath();
+          c.moveTo(p0.x, p0.y); c.lineTo(p1.x, p1.y); c.lineTo(p2.x, p2.y); c.closePath();
+          c.clip();
+          c.globalCompositeOperation = 'lighter';
+          c.globalAlpha = Math.min(0.75, f * 0.7);
+          c.fillStyle = pal.secondary;
+          c.fillRect(x0, y0, x1 - x0, y1 - y0);
+          c.restore();
+        }
+        const bulge = -1.5 * f * Math.cos((1 - f) * Math.PI * 2.6);
+        const mx = (s.a.x + s.b.x) / 2 + s.nx * (0.5 + bulge), my = (s.a.y + s.b.y) / 2 + s.ny * (0.5 + bulge);
+        c.save();
+        c.lineCap = 'round';
+        c.beginPath();
+        c.moveTo(s.a.x + s.nx * 0.5, s.a.y + s.ny * 0.5);
+        c.quadraticCurveTo(mx, my, s.b.x + s.nx * 0.5, s.b.y + s.ny * 0.5);
+        c.strokeStyle = '#090a13';
+        c.lineWidth = 1.5;
+        c.stroke();
+        c.strokeStyle = f > 0.1 ? '#ffffff' : pal.secondary;
+        c.lineWidth = 0.45;
+        c.stroke();
+        c.restore();
+        continue;
+      }
+
       // body: dark translucent plate with a colour wash that flares on impact
       c.beginPath();
       c.moveTo(p0.x, p0.y);
@@ -1290,6 +1342,17 @@ export class Renderer {
       const pull = Math.min(1, b.coil);
       const r = b.r - pull * 0.55;
       const hot = f > 0.25;
+
+      const bspr = this.artOn.bumper ? art('bumper-56k') : null;
+      if (bspr) { // art-pack 56K pop bumper: the coil pulls it down (scale), a hit flashes it in the bumper's colour
+        const w = ((r + 0.3) * 2) / 0.94, h = w * (bspr.naturalHeight / bspr.naturalWidth);
+        const dx = x - w / 2, dy = y - h * 0.46;
+        c.drawImage(bspr, dx, dy, w, h);
+        // the sprite is one fixed colour scheme: a soft underglow keeps each bumper's own colour (and the zone palette)
+        this.bloom(x, y, b.r * 1.35, b.color, 0.2 + Math.min(0.7, f * 0.7));
+        if (hot) this.bloom(x, y, b.r * 0.9, '#ffffff', 0.35);
+        continue;
+      }
 
       // outer chrome ring + dark turbine housing: one pre-rendered sprite (scaled down a touch while pulled)
       const base = this.sprite('bumper-base', b.r, (s) => {
@@ -1738,59 +1801,67 @@ export class Renderer {
     c.ellipse(p.x + 0.55, p.y + 0.95, br * 1.55, br * 1.3, 0, 0, Math.PI * 2);
     c.fill();
 
-    c.save();
-    // polished steel: the brightest object on the table (no shadowBlur; the floor light pool is the glow)
-    const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.42, br * 0.05, p.x, p.y, br * 1.05);
-    g.addColorStop(0, '#ffffff');
-    g.addColorStop(0.2, '#ffffff');
-    g.addColorStop(0.42, '#d3dbee');
-    g.addColorStop(0.66, '#7d8bad');
-    g.addColorStop(0.86, '#353e5e');
-    g.addColorStop(1, '#151a30');
-    c.fillStyle = g;
-    c.beginPath();
-    c.arc(p.x, p.y, br, 0, Math.PI * 2);
-    c.fill();
+    const ballImg = this.artOn.ball ? art('pinball-chrome') : null;
+    if (ballImg) { // art-pack chrome ball: one drawImage instead of the drawn gradients
+      const d = br * 2 * (120 / 116);
+      c.drawImage(ballImg, p.x - d / 2, p.y - d / 2, d, d);
+    } else {
+      c.save();
+      // polished steel: the brightest object on the table (no shadowBlur; the floor light pool is the glow)
+      const g = c.createRadialGradient(p.x - br * 0.36, p.y - br * 0.42, br * 0.05, p.x, p.y, br * 1.05);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.2, '#ffffff');
+      g.addColorStop(0.42, '#d3dbee');
+      g.addColorStop(0.66, '#7d8bad');
+      g.addColorStop(0.86, '#353e5e');
+      g.addColorStop(1, '#151a30');
+      c.fillStyle = g;
+      c.beginPath();
+      c.arc(p.x, p.y, br, 0, Math.PI * 2);
+      c.fill();
 
-    // environment reflection (clipped to the sphere): neon sign glow below, bright horizon, window glint above
-    c.beginPath();
-    c.arc(p.x, p.y, br, 0, Math.PI * 2);
-    c.clip();
-    const env = c.createLinearGradient(p.x, p.y + br * 0.1, p.x, p.y + br);
-    env.addColorStop(0, 'rgba(255,255,255,0.0)');
-    env.addColorStop(0.4, pal.primary);
-    env.addColorStop(1, pal.secondary);
-    c.globalAlpha = 0.42;
-    c.fillStyle = env;
-    c.beginPath();
-    c.ellipse(p.x + br * 0.05, p.y + br * 0.62, br * 0.95, br * 0.55, 0, 0, Math.PI * 2);
-    c.fill();
-    c.globalAlpha = 0.55;
-    c.fillStyle = '#ffffff';
-    c.fillRect(p.x - br, p.y + br * 0.08, br * 2, br * 0.1); // horizon line
-    c.globalAlpha = 0.5;
-    c.beginPath();
-    c.roundRect(p.x - br * 0.62, p.y - br * 0.72, br * 0.58, br * 0.32, br * 0.1);
-    c.fill();
-    c.restore();
+      // environment reflection (clipped to the sphere): neon sign glow below, bright horizon, window glint above
+      c.beginPath();
+      c.arc(p.x, p.y, br, 0, Math.PI * 2);
+      c.clip();
+      const env = c.createLinearGradient(p.x, p.y + br * 0.1, p.x, p.y + br);
+      env.addColorStop(0, 'rgba(255,255,255,0.0)');
+      env.addColorStop(0.4, pal.primary);
+      env.addColorStop(1, pal.secondary);
+      c.globalAlpha = 0.42;
+      c.fillStyle = env;
+      c.beginPath();
+      c.ellipse(p.x + br * 0.05, p.y + br * 0.62, br * 0.95, br * 0.55, 0, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.55;
+      c.fillStyle = '#ffffff';
+      c.fillRect(p.x - br, p.y + br * 0.08, br * 2, br * 0.1); // horizon line
+      c.globalAlpha = 0.5;
+      c.beginPath();
+      c.roundRect(p.x - br * 0.62, p.y - br * 0.72, br * 0.58, br * 0.32, br * 0.1);
+      c.fill();
+      c.restore();
 
-    // specular highlight + coloured rim light + thin dark edge
+    }
+
     c.save();
-    c.fillStyle = '#ffffff';
-    c.globalAlpha = 0.95;
-    c.beginPath();
-    c.ellipse(p.x - br * 0.4, p.y - br * 0.46, br * 0.32, br * 0.19, -0.65, 0, Math.PI * 2);
-    c.fill();
-    c.globalAlpha = 0.7; // secondary glint: the second lamp in the backbox
-    c.beginPath();
-    c.arc(p.x + br * 0.34, p.y - br * 0.5, br * 0.08, 0, Math.PI * 2);
-    c.fill();
-    c.globalAlpha = 0.55;
-    c.strokeStyle = pal.secondary;
-    c.lineWidth = br * 0.09;
-    c.beginPath();
-    c.arc(p.x, p.y, br * 0.9, 0.25, 1.2);
-    c.stroke();
+    if (!ballImg) {
+      c.fillStyle = '#ffffff';
+      c.globalAlpha = 0.95;
+      c.beginPath();
+      c.ellipse(p.x - br * 0.4, p.y - br * 0.46, br * 0.32, br * 0.19, -0.65, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.7; // secondary glint: the second lamp in the backbox
+      c.beginPath();
+      c.arc(p.x + br * 0.34, p.y - br * 0.5, br * 0.08, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 0.55;
+      c.strokeStyle = pal.secondary;
+      c.lineWidth = br * 0.09;
+      c.beginPath();
+      c.arc(p.x, p.y, br * 0.9, 0.25, 1.2);
+      c.stroke();
+    }
     // a flasher firing glints off the steel on the side facing it
     for (const fl of this.flashers) {
       if (fl.v < 0.05) continue;
@@ -1978,7 +2049,10 @@ export class Renderer {
     c.save();
     if (!live) c.globalAlpha = 0.5;
     if (open || st !== 'none') this.bloom(x, y, 15, col, 0.18 + 0.14 * pulse + 0.4 * hold);
-    // chrome lip + recessed bore
+    const sspr = this.artOn.scoop ? art('vortex-saucer') : null;
+    // chrome lip + recessed bore (drawn); the art-pack turbine saucer replaces them when loaded
+    if (sspr) c.drawImage(sspr, x - 5.4, y - 5.4, 10.8, 10.8);
+    else {
     const lip = c.createLinearGradient(x - 5, y - 5, x + 5, y + 5);
     lip.addColorStop(0, '#e9efff');
     lip.addColorStop(0.5, '#6d7aa6');
@@ -1995,6 +2069,7 @@ export class Renderer {
     c.arc(x, y, 4.4, 0, Math.PI * 2);
     c.fillStyle = bore;
     c.fill();
+    }
     // memory-chip pin ring + rotating neon arcs
     c.save();
     c.translate(x, y);

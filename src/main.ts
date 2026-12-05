@@ -208,7 +208,7 @@ async function boot(): Promise<void> {
     overlay.classList.remove('hidden');
     if (m === 'menu') {
       bar.textContent = 'NEON_NIGHTFALL.EXE';
-      title.textContent = 'NEON NIGHTFALL';
+      title.innerHTML = '<div class="logo"><img src="./art/logo.webp" alt="NEON NIGHTFALL" draggable="false" /></div>';
       sub.innerHTML =
         '<table class="keys">' +
         '<tr><th>LEFT / RIGHT HOLD</th><td>Flippers</td></tr>' +
@@ -237,7 +237,7 @@ async function boot(): Promise<void> {
       } else {
         entering = false;
         bar.textContent = 'GAME_OVER.EXE';
-        title.textContent = 'GAME OVER';
+        title.innerHTML = table.busted ? '<img class="busted" src="./art/alley-heat.webp" alt="" onerror="this.remove()"><span>BUSTED</span>' : 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
         sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +
