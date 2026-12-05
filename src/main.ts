@@ -60,6 +60,7 @@ async function boot(): Promise<void> {
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
   const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
   const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
+  const opt3d = document.getElementById('opt-3d') as HTMLInputElement;
 
   const audio = new AudioSynth();
   // shake to nudge (src/motion.ts): a jolt of the phone bumps the table. On by default on phones; iOS (and newer
@@ -153,6 +154,14 @@ async function boot(): Promise<void> {
   optReplay.checked = store.get('nnp-replay') !== '0';
   if (!canReplay) (optReplay.parentElement as HTMLElement).style.display = 'none';
   optReplay.addEventListener('change', () => store.set('nnp-replay', optReplay.checked ? '1' : '0'));
+  // the tilted 3D view (off by default; Pixi only: the Canvas fallback hides the setting)
+  if (renderer.setView3d) {
+    opt3d.checked = store.get('nnp-3d') === '1';
+    renderer.setView3d(opt3d.checked);
+    opt3d.addEventListener('change', () => { store.set('nnp-3d', opt3d.checked ? '1' : '0'); renderer.setView3d?.(opt3d.checked); });
+  } else {
+    (opt3d.parentElement as HTMLElement).style.display = 'none';
+  }
   if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
   if (motionSupported) {

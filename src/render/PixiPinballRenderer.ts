@@ -17,7 +17,7 @@
  * for playfield lamps, the first time a lamp id appears (a fixed set of ~25). `render()` itself only moves, tints
  * and shows / hides pooled objects.
  */
-import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from 'pixi.js';
+import { Application, Container, Graphics, Matrix, PerspectiveMesh, Rectangle, RenderTexture, Sprite, Text, Texture } from 'pixi.js';
 import { AdvancedBloomFilter } from 'pixi-filters';
 import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
@@ -115,6 +115,20 @@ export class PixiPinballRenderer implements PinballRenderer {
   private tex!: BakedTextures;
   private cabinet = new Container();
   private hud = new Container();
+  /**
+   * Optional 3D view (`setView3d`, off by default): the table (cabinet minus the hud) is rendered into `v3rt`
+   * and shown on a PerspectiveMesh that narrows toward the backglass, between two cabinet side walls; the hud moves
+   * to `v3hud` so the backglass stays flat. The canvas box is unchanged, so Input maps touches exactly as before.
+   */
+  private v3on = false;
+  private v3root = new Container();
+  private v3hud = new Container();
+  private v3walls = new Graphics();
+  private v3neon = new Graphics();
+  private v3mesh: PerspectiveMesh | null = null;
+  private v3rt: RenderTexture | null = null;
+  private v3xf = new Matrix();
+  private hudIndex = -1;
   private glass = new Container();
   private bloom: AdvancedBloomFilter | null = null;
   private screenRect = new Rectangle();
@@ -284,7 +298,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     });
     this.app.ticker?.stop(); // the game loop drives rendering (render(snapshot, dt))
     this.tex = bakeTextures();
-    this.app.stage.addChild(this.cabinet);
+    this.app.stage.addChild(this.cabinet, this.v3root);
+    this.v3root.visible = false;
+    this.v3root.addChild(this.v3walls, this.v3neon, this.v3hud);
     const L = (): Container => new Container();
     this.layers = { world: L(), bg: L(), insert: L(), structure: L(), emissive: L(), ball: L(), overlay: L() };
     const { world } = this.layers;
@@ -345,7 +361,16 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateSurface(s, pal);
     this.updateGlass(s);
     this.updateGrade();
-    this.app.render();
+    if (this.v3on && this.v3rt) {
+      // pass 1: the table into the texture (shifted up by the header); pass 2: the stage (mesh, walls, flat hud)
+      this.v3neon.tint = hex(pal.primary);
+      this.cabinet.visible = true;
+      this.app.renderer.render({ container: this.cabinet, target: this.v3rt, clear: true, clearColor: 0x05060a, transform: this.v3xf });
+      this.cabinet.visible = false;
+      this.app.render();
+    } else {
+      this.app.render();
+    }
 
     const a = this.ambientState;
     a.zone = s.zone;
@@ -375,6 +400,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.app.stage.filterArea = this.screenRect;
     this.layers.emissive.filterArea = this.screenRect;
     sizeDomOverlays(s);
+    this.v3root.scale.set(s);
+    if (this.v3on) this.sizeView3d();
     // the playfield was baked for the stage size at startup: after a big resize / rotation repaint it at the new
     // density (debounced, so dragging a window edge doesn't rebake every frame)
     if (this.rebakeTimer) clearTimeout(this.rebakeTimer);
@@ -412,6 +439,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.dmdTex?.destroy(true);
     this.faceTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
+    this.v3rt?.destroy(true);
+    this.v3rt = null;
     this.destroyHero();
     this.tableParts?.destroy();
     this.tableParts = null;
@@ -1777,9 +1806,64 @@ export class PixiPinballRenderer implements PinballRenderer {
     // (on the main table this is the identity: they shake and zoom with it, as before)
     for (const l of [this.glass, this.apronLayer]) { l.scale.set(1 / k); l.position.set(inDoor ? D.x0 : 0, inDoor ? D.y0 : 0); }
     // the backglass is not part of the table: undo the whole camera for the hud so it never shakes or zooms
+    if (this.v3on) { this.hud.scale.set(1); this.hud.position.set(0, 0); return; } // flat in v3hud
     const ws = world.scale.x;
     this.hud.scale.set(1 / ws);
     this.hud.position.set(-world.position.x / ws, -world.position.y / ws);
+  }
+
+  /** Optional tilted "3D view" of the table (the backglass, input and gameplay are unchanged). */
+  setView3d(on: boolean): void {
+    if (on === this.v3on || !this.layers || this.destroyed) return;
+    this.v3on = on;
+    const overlay = this.layers.overlay;
+    if (on) {
+      this.hudIndex = overlay.getChildIndex(this.hud);
+      this.v3hud.addChild(this.hud);
+      this.sizeView3d();
+      this.v3root.visible = true;
+    } else {
+      overlay.addChildAt(this.hud, Math.min(this.hudIndex < 0 ? overlay.children.length : this.hudIndex, overlay.children.length));
+      this.v3root.visible = false;
+      this.cabinet.visible = true;
+    }
+  }
+
+  /** (Re)build the render texture at the stage size and place the perspective quad + side walls. */
+  private sizeView3d(): void {
+    const V = visualConfig.pixi.view3d, sc = this.cabinet.scale.x || 1, res = this.app.renderer.resolution;
+    const W = 90, H = 160, top = 27; // table width / height, header height (world units)
+    const w = Math.max(1, Math.round(W * sc)), h = Math.max(1, Math.round(H * sc));
+    let old: RenderTexture | null = null;
+    if (!this.v3rt || this.v3rt.width !== w || this.v3rt.height !== h || this.v3rt.source.resolution !== res) {
+      old = this.v3rt;
+      this.v3rt = RenderTexture.create({ width: w, height: h, resolution: res, antialias: true });
+    }
+    // the render transform replaces the cabinet's own (scale = CSS px per unit), so it carries the scale too
+    this.v3xf.identity().scale(sc, sc).translate(0, -top * sc);
+    const inset = W * (1 - V.topScale) / 2, y0 = top + V.drop;
+    if (!this.v3mesh) {
+      this.v3mesh = new PerspectiveMesh({ texture: this.v3rt, verticesX: V.mesh[0], verticesY: V.mesh[1] });
+      this.v3root.addChildAt(this.v3mesh, 0);
+    } else {
+      this.v3mesh.texture = this.v3rt;
+    }
+    this.v3mesh.setCorners(inset, y0, W - inset, y0, W, top + H, 0, top + H);
+    old?.destroy(true); // after the mesh let go of it
+    // the cabinet's inner side walls in the wedges beside the tilted playfield: dark panels, a lit chrome lip
+    const g = this.v3walls.clear(), n = this.v3neon.clear();
+    for (const side of [0, 1]) {
+      const x = (v: number): number => (side ? W - v : v);
+      g.poly([x(0), top, x(inset), y0, x(0), top + H]).fill({ color: 0x07080d });
+      for (let i = 1; i <= 4; i++) { // a soft falloff from the lip into the dark wall
+        const k = i / 4 * 0.9;
+        g.poly([x(inset * (1 - k)), top + V.drop * (1 - k), x(inset), y0, x(0), top + H, x(-0.01), top + H]).fill({ color: 0x1a2030, alpha: 0.12 });
+      }
+      g.moveTo(x(inset), y0).lineTo(x(0), top + H).stroke({ width: 0.7, color: 0x9aa4b8, alpha: 0.85 });
+      g.moveTo(x(inset) + (side ? 0.45 : -0.45), y0).lineTo(x(0) + (side ? 0.45 : -0.45), top + H).stroke({ width: 0.25, color: 0xffffff, alpha: 0.5 });
+      n.moveTo(x(inset * 0.55), top + V.drop * 0.55).lineTo(x(-0.2), top + H).stroke({ width: 0.35, color: 0xffffff, alpha: 0.55 });
+    }
+    if (V.drop > 0) g.rect(inset, top, W - 2 * inset, V.drop).fill({ color: 0x07080d });
   }
 
   /**

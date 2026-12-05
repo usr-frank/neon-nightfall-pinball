@@ -136,6 +136,12 @@ export const visualConfig = {
      */
     table: { enabled: true },
     /**
+     * Optional "3D view" (pause-screen setting, `nnp-3d`, off by default): the table is drawn tilted away from the
+     * player. `topScale` = width of the far (backglass) edge vs the near edge, `drop` = how far the far edge sits
+     * below the backglass (world units), `mesh` = PerspectiveMesh subdivisions (x, y).
+     */
+    view3d: { topScale: 0.8, drop: 1.5, mesh: [10, 24] as [number, number] },
+    /**
      * Animated backglass (backglass.ts, `backglass` + `backglass-maps` from assets/blender/build_backglass.py) behind
      * the header: blinking windows / LEDs, sweeping beams, floor pulses. `gain` = brightness, `giDip` = how much a big
      * coil (GI dip) dims it.

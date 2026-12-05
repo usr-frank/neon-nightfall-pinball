@@ -369,6 +369,8 @@ export interface PinballRenderer {
   resize(width: number, height: number): void;
   /** Dynamic resolution from the frame governor (1 = full) and whether to drop decorative animation. */
   setQuality(scale: number, lite: boolean): void;
+  /** Optional tilted perspective view of the table (Pixi only; touch mapping and gameplay unchanged). */
+  setView3d?(on: boolean): void;
   /** Free everything. The renderer must not be used afterwards. */
   destroy(): void;
 }
