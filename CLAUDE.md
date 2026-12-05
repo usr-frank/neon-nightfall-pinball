@@ -31,7 +31,7 @@ Dev server only: `window.__nnp` exposes the `Table`, `window.__nnpR` the active 
 - `vite.config.ts` — `base: './'` plus the `nnp-service-worker` build plugin that emits `dist/sw.js` (see PWA).
 - `src/governor.ts` — `FrameGovernor` (DOM-free): dynamic resolution from CPU work per frame (see Remaster tech).
 - `src/main.ts` — bootstrap, overlay (menu / game over / pause / EXPLOITS.DB, Sound + Vibration + Low power + Auto replay toggles), career panel + DMD announcements, arcade initials entry + top-5 board, haptics, install prompt, service-worker registration, rAF loop.
-- `tests/table.test.ts` + `tests/snapshot.test.ts` + `tests/perfguard.test.ts` + `tests/face.test.ts` + `tests/replay.test.ts` + `tests/motion.test.ts` + `tests/run.mjs` — headless rule tests, renderer-contract tests, dead-spot sweep, bot soak, status face and instant replay (`npm test`, also run in CI before deploy).
+- `tests/table.test.ts` + `tests/snapshot.test.ts` + `tests/perfguard.test.ts` + `tests/face.test.ts` + `tests/replay.test.ts` + `tests/motion.test.ts` + `tests/door.test.ts` + `tests/run.mjs` — headless rule tests, renderer-contract tests, dead-spot sweep, bot soak, status face and instant replay (`npm test`, also run in CI before deploy).
 
 ## Renderer contract
 - main.ts builds `snapshots.build(table, input, { hint, paused })` after `table.update` every frame and calls `renderer.render(snapshot, dt)` on a `PinballRenderer` (Pixi, or Canvas 2D as the fallback). main owns the resize listeners (`renderer.resize(stage w, h)`); the governor calls `renderer.setQuality(scale, lite)`.
@@ -152,8 +152,29 @@ ROOT ACCESS (wizard)
 ```
 Keys/locks/breaches persist across balls and reset only in `start()`.
 
+### BBS DOOR GAME (mini-playfield) — `DOOR`, `doorWalls()` in constants.ts
+```
+WWW set complete (zone 0, not already in the door) -> doorLit ("DOOR OPEN: ROLL THE MIDDLE W", middle lane lamp chases cyan)
+  persists across balls (reset only by start()); captures nothing for DOOR.litGrace (1 s) after lighting
+  ball crosses the MIDDLE lane x (SKILL.laneX[1]) at the top, while lit, single ball, multi 'none', zone 0, not tilted
+    -> enterDoor(): stats.doors++, beginWarp(2, 'BBS DOOR GAME') (WARP.duration 1.8 s, the dial-up tunnel)
+       midpoint: openDoor(): inDoor = true, doorT = 25 s, zoneMult = DOOR.mult (3), bank = 0, ball spawned at the door entry,
+                 ball gravityScale 0.66 (shown 1.6x, it falls about as fast on screen)
+phase 'play' inside: mini flippers (DOOR.flipper, length 9.5, radius 1.1) follow the MAIN flipper angles (same buttons,
+  same solenoid model, one sound); assist() takes the mini pivots / length / radius while inDoor.
+  mini bumpers (kicker kind 'door', i 0..2): like the real ones x DOOR.kickScale 0.8, +100 x mult; B-B-S round standups (i 3..5):
+  +250 first hit (light the letter), +50 after; all three -> doorJackpotLit ("SYSOP ONLINE")
+  ball over the SYSOP hole while lit -> +doorJackpotValue (7500 + 2500 x doorJackpots this visit) x mult, stats.miniJackpots++,
+  letters reset, hit-stop, 'jackpot' fx/sfx/anim. Points inside go to `bank` (like zone 1).
+  out: drain (local y > DOOR.drainY 99) or doorT <= 0 -> leaveDoor(): +WARP.returnBonus + bank x WARP.bankShare,
+       multiplier / combo / overclock reset, beginWarp(0) (1.3 s; midpoint: inDoor = false, spawnBall() in the lane) -> 'serve',
+       ballsLeft unchanged. A TILTED drain: inDoor = false, drainBall() = a normal loss (bank forfeited).
+```
+- **Physics island**: the door is built once in the constructor (`buildDoor`) at world `DOOR.x0` 300 / `y0` 0 (local 50 x 100): one wall polyline (inlane guides end just above the pivots, an arch on top, the only exit is the centre drain), 3 bumper balls r 3.4, 3 target balls r 1.7 (round so nothing rests on them), two kinematic mini flippers (`makeFlipper(pivot, angle, length, radius)`). It never touches the main table, which keeps its physics, layout and tests unchanged. `tests/door.test.ts`: entry (grace, multiball), mini flippers fire, B-B-S + SYSOP jackpot + escalation, bank, drain / time-up / tilted drain, a dead-spot sweep and a 2-minute random-flip soak (never escapes, never stuck).
+- **Rendering**: `RenderSnapshot.layout.door` (world geometry, `view` 1.6) + `snapshot.door` (active, lit, timeLeft, targets, jackpotLit, jackpotValue x mult, flashes, coils, mini flipper angles). While `door.active` the camera cuts to the island: Pixi `camera()` sets `world.scale = view`, `position = -x0 x view` (no lock zoom); the table-space layers (`glass`: hint, touch glow, warp tunnel, vignette; `apronLayer`: the status bar, under flippers and balls) get the inverse (`scale 1/view`, `position (x0, y0)`), so they sit where they always do; score popups live in `popLayer` (world space); the hud undoes the whole camera. `buildDoor` / `updateDoor`: ANSI grid board (in bg, above the playfield sprite, under the light pools), gunmetal + neon walls, bumper caps / rings / glows, B-B-S plates, the SYSOP hole, mini flippers, and the clock column in the strip right of the board (table x 80..90). Canvas: `Renderer.drawDoor` replaces the main-table block (door space for the board, balls, fx, popups; table space for the status bar, clock, hint, touch glow, tension, warp). The warp overlay handles target 2 (Canvas: zone-0 palette, "Dialing THE BACK ROOM BBS"). The face follows the ball in screen terms (the builder maps door balls by `view`). Replay highlights: `doors` (BBS DOOR GAME, 5), `miniJackpots` (SYSOP JACKPOT, 7).
+
 ### Scoring progression (base × `totalMult`)
-sling 10 · bumper 100 · core 250 · orbit/link pass 50 · lane 50 (WWW 1000) · lock 1000 · chain 500×step · skill shot 5000 · zone-1 jackpot 2500 · multiball jackpot 5000+ · super 25000+ · ROOT shots 2000 (×3 mult) · root bonus 10000×runs · zone-1 return 1000 + ½ bank.
+sling 10 · bumper 100 · core 250 · orbit/link pass 50 · lane 50 (WWW 1000, and it lights the DOOR) · door (x3): mini bumper 100, B-B-S 250, SYSOP 7500+2500/visit, return 1000 + ½ bank · lock 1000 · chain 500×step · skill shot 5000 · zone-1 jackpot 2500 · multiball jackpot 5000+ · super 25000+ · ROOT shots 2000 (×3 mult) · root bonus 10000×runs · zone-1 return 1000 + ½ bank.
 **Replay knocker**: `REPLAY.scores` = [25000, 100000]; crossing one gives `ballsLeft++` (extra ball), alert, anim 'knock', sfx `knock` (loud synthesized solenoid crack + cabinet boom) — every score change goes through `Table.gain()`.
 
 ### Multi-ball plumbing
@@ -192,7 +213,7 @@ Game over with a top-5 score (`nnp-scores` JSON `[{n,s}]`, `nnp-init` last initi
 - `#stage` is inset by `env(safe-area-inset-*)`; the renderer sizes the canvas from `#stage`, not the window.
 
 ## Career (persistent goals) — `src/career.ts`
-- `Table.stats: GameStats` (reset in `start()`, never read by rules) counts per game: warps, skills, locks, multiballs, mbJackpots, supers, cacheJackpots, breaches, roots, replays, overclocks, wwwSets, maxChain, maxStreak, bumpers, tilts. Add a counter where the event happens when a new exploit/mission needs one.
+- `Table.stats: GameStats` (reset in `start()`, never read by rules) counts per game: warps, skills, locks, multiballs, mbJackpots, supers, cacheJackpots, breaches, roots, replays, overclocks, wwwSets, maxChain, maxStreak, bumpers, tilts, doors, miniJackpots. Add a counter where the event happens when a new exploit/mission needs one.
 - `RANKS` (9, LURKER 0 → ROOT 14000 REP), `EXPLOITS` (18, `{id, name, hint, rep, test(stats)}`), `MISSIONS` (12). Stats seen by tests = `CareerStats` (GameStats + score + over).
 - REP: first-time exploits (`rep` each), daily mission `DAILY_REP` 150 (once per local date; `streak` counts consecutive days and reads 0 once a day is missed), and at game over `floor(score / SCORE_PER_REP 1000)`.
 - Daily mission = `MISSIONS[(dayNumber * 7919) mod 12]` (same for everyone on a date, every mission within 12 days).
