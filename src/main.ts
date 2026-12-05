@@ -237,7 +237,7 @@ async function boot(): Promise<void> {
       } else {
         entering = false;
         bar.textContent = 'GAME_OVER.EXE';
-        title.textContent = 'GAME OVER';
+        title.innerHTML = table.busted ? '<img class="busted" src="./art/alley-heat.webp" alt="" onerror="this.remove()"><span>BUSTED</span>' : 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
         sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +

@@ -72,6 +72,9 @@ export class Renderer {
     { x: 6.2, y: 8.6, v: 0, n: 0, t: 0, side: 0 },
     { x: 83.8, y: 8.6, v: 0, n: 0, t: 0, side: 1 },
   ];
+  /** Police lights on the flasher domes (tilt): seconds left, and the strobe clock. */
+  private police = 0;
+  private policeT = 0;
   /** Pre-rendered part sprites (bumper chrome, glass), rebuilt at the current resolution on resize. */
   private sprites = new Map<string, HTMLCanvasElement>();
   /** Art-pack sprites per part (trial switches; a part falls back to its drawn version while its image is loading). */
@@ -611,12 +614,22 @@ export class Renderer {
     for (const e of t.fx) {
       this.fx.spawn(e, pal);
       if (e.kind === 'orbit' || e.kind === 'warp') this.arrowBoost = 1;
+      if (e.kind === 'tilt') { this.police = Math.max(this.police, e.nx ? 3 : 1.1); this.policeT = 0; }
       // flasher cues: [left strobes, right strobes]
       const cue: Partial<Record<typeof e.kind, [number, number]>> = {
         jackpot: [2, 2], skill: [3, 3], knock: [4, 4], warp: [2, 0], lock: [0, 2], breach: [1, 1],
       };
       const f = cue[e.kind];
       if (f) this.flashers.forEach((fl, i) => { if (f[i]) { fl.n = Math.max(fl.n, f[i]); fl.t = Math.min(fl.t, 0); } });
+    }
+    if (this.police > 0) {
+      this.police -= dt;
+      this.policeT -= dt;
+      if (this.policeT <= 0) {
+        this.policeT = 0.14;
+        const k = Math.floor(this.police / 0.14) & 1;
+        this.flashers[k].v = 1;
+      }
     }
     for (const fl of this.flashers) {
       fl.t -= dt;
@@ -795,7 +808,10 @@ export class Renderer {
     c.restore();
   }
 
-  private flasherColor(side: number, pal: Palette): string { return side ? pal.primary : pal.secondary; }
+  private flasherColor(side: number, pal: Palette): string {
+    if (this.police > 0) return side ? '#2a6bff' : '#ff2a2a';
+    return side ? pal.primary : pal.secondary;
+  }
 
   /** The flasher domes: chrome bezel + tinted glass, white-hot when they fire. */
   private drawFlashers(pal: Palette): void {
