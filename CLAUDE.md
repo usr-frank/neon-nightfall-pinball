@@ -5,7 +5,7 @@ Keep `README.md` up to date when behaviour, controls or setup change, and tell t
 ## Stack
 Vite 5 + TypeScript (strict) + Canvas 2D + `@dimforge/rapier2d-compat` (WASM embedded, `await RAPIER.init()`).
 `npm run build` = `tsc --noEmit && vite build`. `npm test` = headless Table tests (esbuild + Node, ~5s). Deploy: `.github/workflows/deploy.yml` (push to `main` → GitHub Pages). `vite.config.ts` has `base: './'`.
-Dev server only: `window.__nnp` exposes the `Table` and `window.__nnpR` the `Renderer` for debugging/screenshots (gated by `import.meta.env.DEV`).
+Dev server only: `window.__nnp` exposes the `Table`, `window.__nnpR` the Canvas `Renderer`, `window.__nnpSnap` the `SnapshotBuilder` and `window.__nnpLast` the latest `RenderSnapshot`, for debugging/screenshots (gated by `import.meta.env.DEV`).
 
 ## File layout
 - `index.html` — locked viewport (`user-scalable=no`), `touch-action: none`, fixed body, `#amb` surround canvas (z 0) under `#game` (z 1), Win95-style DOM overlay (`#overlay`, z 2, Launch/Restart).
@@ -19,6 +19,7 @@ Dev server only: `window.__nnp` exposes the `Table` and `window.__nnpR` the `Ren
 - `src/sysop.ts` — the machine's attitude: SysOp / hacker one-liners per event (`pick(key)`), plus DMD marquee timing shared with the renderer.
 - `src/fx.ts` — `Fx` particle system (sparks, pixel confetti, ripples) fed by the visual-only `Table.fx` event queue (`FxEvent`, cap 48); never affects physics.
 - `src/art.ts` — seeded static art: PCB traces, hazard stripes, skyline/server racks.
+- `src/render/` — **renderer contract** (see Renderer contract): `types.ts` (`RenderSnapshot`, `TableStaticLayout`, `PinballRenderer`), `snapshot.ts` (`SnapshotBuilder`, `buildStaticLayout`; DOM-free), `visualConfig.ts` (palette, bloom/flasher, CRT, trail, wireform, `lowPowerMode`), `canvas2d.ts` (`Canvas2DRenderer` wrapping `Renderer` + `Ambient`).
 - `src/render.ts` — Canvas renderer: cached static neon layer per zone, rain/matrix, perspective grid floor, DMD, Win95 HUD, portal/jackpot/firewall, chrome ball + trail, touch glow, warp tunnel + dial-up dialog, CRT scanline/vignette overlay.
 - `src/dmdfont.ts` — 5x7 bitmap font for the dot-matrix display.
 - `src/ambient.ts` — `Ambient`: the Hor+ surround on the `#amb` canvas behind `#game` (skyline continuing the playfield's horizon y=86, haze, wet grid street, rain, cabinet light spill from bumper flashes/overclock, dimmed by `giDip`). CSS-pixel resolution, ≤ 30 fps, rebuilt when the stage/canvas size or zone changes; skips everything when the letterbox is < 6 px.
@@ -27,7 +28,15 @@ Dev server only: `window.__nnp` exposes the `Table` and `window.__nnpR` the `Ren
 - `vite.config.ts` — `base: './'` plus the `nnp-service-worker` build plugin that emits `dist/sw.js` (see PWA).
 - `src/governor.ts` — `FrameGovernor` (DOM-free): dynamic resolution from CPU work per frame (see Remaster tech).
 - `src/main.ts` — bootstrap, overlay (menu / game over / pause / EXPLOITS.DB, Sound + Vibration + CRT toggles), career panel + DMD announcements, arcade initials entry + top-5 board, haptics, install prompt, service-worker registration, rAF loop.
-- `tests/table.test.ts` + `tests/run.mjs` — headless rule tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
+- `tests/table.test.ts` + `tests/snapshot.test.ts` + `tests/run.mjs` — headless rule tests, renderer-contract tests, dead-spot sweep and bot soak (`npm test`, also run in CI before deploy).
+
+## Renderer contract (PixiJS migration, step 1)
+- main.ts builds `snapshots.build(table, input, { hint, paused })` after `table.update` every frame and calls `renderer.render(snapshot, dt)` on a `PinballRenderer` (Canvas2D today). main owns the resize listeners (`renderer.resize(stage w, h)`); the governor calls `renderer.setQuality(scale, lite)`; the CRT toggle writes `visualConfig.crt.enabled`.
+- `SnapshotBuilder` is the **only** consumer of `Table.fx`: it drains the queue into `feedback.recentHitEvents` (+ `intensity`), so each event reaches the renderer once. `lastHitMs` (game-clock ms, `-Infinity` = never) is derived from rising edges of `flash` / `coreFlash`, so no collision handler changed. Ball `x/y` in the snapshot are the interpolated draw positions (`rx/ry`); flipper `angle` is `leftDraw/rightDraw`. The static layout is deep-frozen and shared by reference.
+- **Legacy path**: `Canvas2DRenderer` still reads most state from the `Table` it was created with (only dt, controls, hint, hit events and settings come from the snapshot), which keeps the Canvas output pixel-identical (verified by a deterministic frame diff against main). A PixiJS backend must read only the snapshot; anything it is missing goes into `types.ts` + `snapshot.ts`, not a Table reference.
+- Lamps (`LampSnapshot`: id, group, x/y anchor, colour, `off|on|blink`, `rateHz`, `phase`, `level`) mirror `Renderer.drawInserts` / `drawLanes` / `drawLock` / `drawSave`; when adding an insert, add its lamp too.
+- `visualConfig` values are read by render.ts (wireform, flasher strobe/wash, police colours, shot colours, CRT, DPR cap): change them there. Zone palettes stay in `constants.ts` (the Table uses them for bumper colours) and are re-exported.
+- `tests/snapshot.test.ts`: layout completeness + immutability, interpolated positions, lamps, lastHitMs on a real bumper kick, events delivered exactly once, zone swap, and a 40 s seeded game that is bit-identical with and without snapshots.
 
 ## Layout (backglass header)
 Canvas is `W x CANVAS_H` (90 x 187): `HEADER = 27` units of backglass (NET-LINK.EXE window, DMD, `[||]` pause button `PAUSE_BTN`) above the 90x160 table. Renderer translates the table down by `HEADER`; `Input.tableY` maps pointer y back to table space (header taps ignored except pause via `onTap`). Physics coordinates are unchanged. Backglass is drawn last, unshaken. Inserts (arrows, target badges, combo ring, WARP lettering) are in `Renderer.drawInserts`.

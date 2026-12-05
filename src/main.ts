@@ -1,11 +1,13 @@
 import RAPIER from '@dimforge/rapier2d-compat';
-import { Ambient } from './ambient';
 import { AudioSynth, type Sfx } from './audio';
 import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './career';
 import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
-import { Renderer } from './render';
+import { Canvas2DRenderer } from './render/canvas2d';
+import { SnapshotBuilder } from './render/snapshot';
+import type { PinballRenderer } from './render/types';
+import { visualConfig } from './render/visualConfig';
 import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
 import { profile } from './characters';
@@ -71,13 +73,23 @@ async function boot(): Promise<void> {
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
   };
   const table = new Table(RAPIER, sfx);
-  const renderer = new Renderer(canvas);
-  const ambient = new Ambient(document.getElementById('amb') as HTMLCanvasElement, canvas);
+  // Rendering goes through the PinballRenderer contract: the game builds a read-only RenderSnapshot every frame
+  // and the backend (Canvas 2D today) draws it. The simulation never sees the renderer.
+  visualConfig.lowPowerMode = new URLSearchParams(location.search).has('lowpower');
+  visualConfig.crt.enabled = store.get('nnp-crt') !== '0';
+  const canvas2d = new Canvas2DRenderer(canvas, document.getElementById('amb') as HTMLCanvasElement, table);
+  const renderer: PinballRenderer = canvas2d;
+  await renderer.init();
+  const snapshots = new SnapshotBuilder(table);
+  const stage = canvas.parentElement as HTMLElement;
+  const fit = (): void => renderer.resize(stage.clientWidth, stage.clientHeight);
+  window.addEventListener('resize', fit);
+  window.visualViewport?.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', () => setTimeout(fit, 100));
   const governor = new FrameGovernor();
-  renderer.crtOn = store.get('nnp-crt') !== '0';
-  optCrt.checked = renderer.crtOn;
-  optCrt.addEventListener('change', () => { renderer.crtOn = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: renderer }); // debug hooks (dev server only)
+  optCrt.checked = visualConfig.crt.enabled;
+  optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: canvas2d.debug, __nnpSnap: snapshots }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
@@ -355,13 +367,13 @@ async function boot(): Promise<void> {
     }
     // launch hint in the player's own controls (no "SPACE" on a phone)
     const hint = table.phase === 'serve' && !paused ? `${input.touchUI ? 'HOLD THE LANE' : 'HOLD SPACE'}\nRELEASE IN THE GREEN` : '';
-    renderer.draw(table, paused ? 0 : dt, input, hint);
-    ambient.draw(table, paused ? 0 : dt);
+    const snapshot = snapshots.build(table, input, { hint, paused });
+    if (import.meta.env.DEV) (window as any).__nnpLast = snapshot;
+    renderer.render(snapshot, paused ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {
-        renderer.setQuality(governor.scale);
-        ambient.lite = governor.lite;
+        renderer.setQuality(governor.scale, governor.lite);
       }
     } else governor.reset();
     requestAnimationFrame(frame);

@@ -85,6 +85,15 @@ npm test         # headless physics/rules tests, dead-spot sweep and a bot soak 
 npm run preview
 ```
 
+### Rendering architecture
+The game and the picture are separated by a small contract in `src/render/`, the first step towards a PixiJS (WebGL) renderer:
+- `types.ts`: `RenderSnapshot`, a read-only description of one frame (balls, flippers, bumpers, slings, targets, lamps, score and feedback, DMD, warp), `TableStaticLayout` (walls and parts, built once) and the `PinballRenderer` interface (`init`, `render(snapshot, dt)`, `resize(w, h)`, `setQuality`, `destroy`).
+- `snapshot.ts`: `SnapshotBuilder` turns the live table into a snapshot each frame. It never touches physics; hit times (`lastHitMs`) come from the parts' flash levels.
+- `visualConfig.ts`: palette, glow, CRT, trail length, wireform shape and `lowPowerMode` in one place.
+- `canvas2d.ts`: the current Canvas 2D renderer behind that interface. It looks pixel-for-pixel the same as before.
+
+Add `?lowpower` to the URL to start at a reduced resolution without the surround rain (it only changes anything on high-DPI screens).
+
 ## Deploy
 
 Pushing to `main` runs `.github/workflows/deploy.yml`, which runs the tests, builds and publishes `dist/` to GitHub Pages

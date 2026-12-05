@@ -1,0 +1,307 @@
+/**
+ * Renderer contract: everything a renderer needs to draw one frame, as plain read-only data.
+ *
+ * The game (Rapier physics + rules in `Table`) produces a `RenderSnapshot` every frame through
+ * `SnapshotBuilder` (src/render/snapshot.ts); a `PinballRenderer` turns it into pixels. Nothing in here
+ * can reach back into the simulation, so a renderer (Canvas 2D today, PixiJS next) can never change the game.
+ *
+ * Units: world units (1u = 6.14 mm, ball diameter 4.4u). +y is DOWN. The table is `layout.width` x
+ * `layout.height` (90 x 160); the backglass header (`layout.header` units) sits above it on screen.
+ * Angles are radians in screen space (+ = clockwise). Times are game-clock milliseconds (`timeMs`): the
+ * game clock stops while paused and during hit-stop / warp freezes, so hit flashes freeze with it.
+ */
+
+export interface Vec2 { readonly x: number; readonly y: number }
+export type Polyline = readonly Vec2[];
+
+// ---------------------------------------------------------------------------------------------------------
+// Static layout: built once (see `buildStaticLayout`), shared by reference by every snapshot.
+// ---------------------------------------------------------------------------------------------------------
+
+export interface ZoneLayout {
+  readonly id: number;
+  readonly name: string;
+  readonly tag: string;
+  readonly bumpers: readonly { readonly id: string; readonly x: number; readonly y: number; readonly r: number; readonly color: string }[];
+}
+
+/** Static geometry of the cabinet. The game has no ramps: "rails" are the walls plus the visual-only wireform. */
+export interface TableStaticLayout {
+  readonly width: number; // 90
+  readonly height: number; // 160
+  /** Backglass strip above the table, in world units (27). The full canvas is width x (header + height). */
+  readonly header: number;
+  /** Right edge of the play area (80); the plunger lane is x in [playRight, width]. */
+  readonly playRight: number;
+  readonly ballRadius: number;
+  /** Physics wall polylines (outer wall + arch + lane, right inlane guide). */
+  readonly walls: readonly Polyline[];
+  /** Visual-only chrome bridge over the upper playfield (quadratic curve p0 -> c -> p1; no collider). */
+  readonly wireform: { readonly p0: Vec2; readonly c: Vec2; readonly p1: Vec2 };
+  readonly flippers: readonly {
+    readonly id: 'left' | 'right';
+    readonly pivot: Vec2;
+    readonly length: number;
+    readonly radius: number; // half thickness
+    readonly restAngle: number;
+    readonly upAngle: number;
+  }[];
+  readonly slings: readonly {
+    readonly id: 'sling-left' | 'sling-right';
+    readonly points: Polyline; // triangle
+    readonly face: readonly [Vec2, Vec2]; // rubber kicking face
+    readonly normal: Vec2; // outward face normal
+  }[];
+  /** Centre "server tower" bash toy: convex hull in absolute coordinates. */
+  readonly core: { readonly x: number; readonly y: number; readonly hull: Polyline };
+  /** Memory-bank scoop (right orbit). */
+  readonly lock: { readonly x: number; readonly y: number; readonly r: number; readonly feed: Vec2; readonly banks: number };
+  /** Warp portal at the left orbit exit (zone 0). */
+  readonly portal: { readonly x: number; readonly y: number; readonly r: number };
+  /** CACHE jackpot target (zone 1). */
+  readonly jackpot: { readonly x: number; readonly y: number; readonly r: number };
+  /** Zone-1 sweeping firewall bar: centre x moves within x0 +/- amp at height y. */
+  readonly hazard: { readonly x0: number; readonly y: number; readonly halfW: number; readonly halfH: number; readonly amp: number };
+  /** One-way lane gate segment. */
+  readonly gate: { readonly a: Vec2; readonly b: Vec2 };
+  readonly plunger: {
+    readonly x: number; readonly restTop: number; readonly halfW: number; readonly halfH: number;
+    readonly maxPull: number; readonly laneLeft: number; readonly floorY: number;
+  };
+  /** WWW rollover lanes at the top of the arch. */
+  readonly lanes: { readonly y: number; readonly xs: readonly number[] };
+  /** Drain line (y) below the flippers. */
+  readonly drainY: number;
+  /** Per-zone bumper sets and names (the table swaps zone on a warp). */
+  readonly zones: readonly ZoneLayout[];
+  /** Backglass pause button hotspot, header coordinates. */
+  readonly pauseButton: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Per-frame dynamic state
+// ---------------------------------------------------------------------------------------------------------
+
+export type GamePhase = 'menu' | 'serve' | 'play' | 'drained' | 'warp' | 'over';
+export type ShotLight = 'none' | 'chain' | 'jackpot' | 'super' | 'lock' | 'root';
+
+export interface TrailSample { readonly x: number; readonly y: number; readonly speed: number }
+
+export interface BallSnapshot {
+  readonly id: number;
+  /** Interpolated DRAW position (between the last two 120 Hz physics states). Rules use physics positions; draw this. */
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly radius: number;
+  readonly speed: number;
+  /** Lock-scoop suspense: 0 = free, else 0..1 through the hold (ball is frozen in the scoop). */
+  readonly held: number;
+  /** Oldest first, newest last; at most `visualConfig.trail.length` samples. */
+  readonly trail: readonly TrailSample[];
+}
+
+export interface FlipperSnapshot {
+  readonly id: 'left' | 'right';
+  /** Pivot. */
+  readonly x: number;
+  readonly y: number;
+  /** Interpolated draw angle of the bat (left: rest 0.559 down .. -0.384 up; right = PI - left). */
+  readonly angle: number;
+  readonly length: number;
+  readonly radius: number;
+  /** Button held (also true while tilted: the button is down but the coil is dead, see `feedback.tilted`). */
+  readonly isPressed: boolean;
+  /** Coil is driving the bat upward this frame. */
+  readonly isRising: boolean;
+}
+
+export interface BumperSnapshot {
+  readonly id: string; // `bumper-<zone>-<i>`
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  readonly color: string;
+  /** 0..1 light level after a kick (decays). */
+  readonly flash: number;
+  /** 0..1 ring pull-down while the coil fires. */
+  readonly coil: number;
+  /** Game-clock ms of the last kick; -Infinity if never hit (so `timeMs - lastHitMs` is always safe). */
+  readonly lastHitMs: number;
+}
+
+export interface SlingSnapshot {
+  readonly id: 'sling-left' | 'sling-right';
+  readonly points: Polyline;
+  readonly face: readonly [Vec2, Vec2];
+  readonly normal: Vec2;
+  readonly color: string;
+  readonly flash: number;
+  readonly lastHitMs: number;
+}
+
+/** Stateful targets and toys (one of each on this table). */
+export interface TargetsSnapshot {
+  readonly core: {
+    readonly id: 'core';
+    readonly x: number; readonly y: number; readonly hull: Polyline;
+    /** Direct hits toward the next breach (0..hitsPerLock). */
+    readonly progress: number;
+    readonly hitsPerLock: number;
+    readonly flash: number;
+    readonly lastHitMs: number;
+  };
+  readonly lock: {
+    readonly id: 'lock';
+    readonly lit: boolean; // open for a lock
+    readonly locks: number; // banks filled (0..3)
+    readonly holding: boolean;
+    readonly holdProgress: number; // 0..1
+  };
+  readonly portal: { readonly id: 'portal'; readonly active: boolean; readonly lit: boolean; readonly charge: number; readonly need: number };
+  readonly jackpot: { readonly id: 'jackpot'; readonly active: boolean; readonly lit: boolean; readonly hits: number; readonly hitsToLight: number };
+  readonly hazard: { readonly id: 'firewall'; readonly active: boolean; readonly x: number };
+  readonly gate: { readonly id: 'gate'; readonly closed: boolean };
+  readonly plunger: { readonly id: 'plunger'; readonly pull: number; readonly charge: number; readonly skillBand: { readonly lo: number; readonly hi: number } };
+  readonly lanes: readonly { readonly id: string; readonly lit: boolean; readonly flash: number }[];
+}
+
+export type LampState = 'off' | 'on' | 'blink';
+export type LampGroup = 'shot' | 'lane' | 'target' | 'rootkey' | 'lock' | 'mode' | 'save';
+
+/**
+ * A playfield lamp (insert, lane light, mission lamp). `level` is the intended brightness this frame (0..1,
+ * already including the blink); renderers may smooth it into a filament fade. For a blinking lamp, `phase`
+ * (0..1) and `rateHz` describe the blink so chases can be staggered.
+ */
+export interface LampSnapshot {
+  readonly id: string;
+  readonly group: LampGroup;
+  readonly x: number;
+  readonly y: number;
+  readonly color: string;
+  readonly state: LampState;
+  readonly rateHz: number;
+  readonly phase: number;
+  readonly level: number;
+}
+
+export type HitKind =
+  | 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt';
+
+/** A visual hit event this frame (spark / ripple / flasher cue). Each is delivered in exactly one snapshot. */
+export interface HitEvent {
+  readonly kind: HitKind;
+  readonly x: number;
+  readonly y: number;
+  /** Outward direction of the impact (for sparks); for 'tilt', nx = 1 is a full TILT, 0 a warning. */
+  readonly nx: number;
+  readonly ny: number;
+  readonly color: string;
+  /** 0..1 how big the moment is (sling 0.3 .. knocker 1). */
+  readonly intensity: number;
+  /** Source centre (bumpers). */
+  readonly cx?: number;
+  readonly cy?: number;
+}
+
+export interface FeedbackSnapshot {
+  readonly score: number;
+  /** The multiplier actually applied to scoring (streak x zone x overclock x root). */
+  readonly multiplier: number;
+  readonly streakMultiplier: number;
+  readonly zoneMultiplier: number;
+  readonly combo: number;
+  readonly overclock: boolean;
+  readonly ballsLeft: number;
+  /** Tilt bob 0..1+ (warning at 0.7, TILT at 1). */
+  readonly tiltLevel: number;
+  readonly tiltWarning: boolean;
+  readonly tilted: boolean;
+  readonly busted: boolean;
+  /** Camera micro-shake: offset = dir * amp * cos(t * 75). */
+  readonly cameraShake: { readonly dx: number; readonly dy: number; readonly amp: number };
+  /** Camera push-in (lock suspense): amount 0..1.2 about focus (x, y); `active` while a ball is held. */
+  readonly zoom: { readonly amount: number; readonly x: number; readonly y: number; readonly active: boolean };
+  /** General illumination brown-out 0..1 when a big coil fires. */
+  readonly giDip: number;
+  /** Danger heartbeat (lock suspense / last-ball tension) 0..1. */
+  readonly dangerPulse: number;
+  readonly recentHitEvents: readonly HitEvent[];
+  readonly chain: { readonly count: number; readonly timeLeft: number; readonly litShot: 'LO' | 'RO' | 'CORE' };
+  readonly shots: { readonly LO: ShotLight; readonly RO: ShotLight; readonly CORE: ShotLight };
+  readonly ballSave: { readonly active: boolean; readonly timeLeft: number };
+  readonly skill: { readonly armed: boolean; readonly flash: number };
+  readonly mode: 'none' | 'mb' | 'root';
+  readonly multiball: { readonly superLit: boolean; readonly jackpotValue: number };
+  readonly root: { readonly timeLeft: number; readonly keys: { readonly lock: boolean; readonly core: boolean; readonly mainframe: boolean } };
+  /** Zone-1 points banked for the return. */
+  readonly bank: number;
+}
+
+export type DmdAlertKind = 'info' | 'good' | 'jackpot' | 'warn' | 'warp' | 'sysop';
+export type DmdAnimKind = 'lock' | 'mb' | 'skill' | 'root' | 'rootend' | 'breach' | 'knock' | 'jackpot';
+
+/** Backglass dot-matrix display + HUD. */
+export interface DmdSnapshot {
+  readonly alert: {
+    readonly text: string; readonly kind: DmdAlertKind; readonly t: number; readonly dur: number;
+    readonly scroll: boolean; readonly color?: string;
+  } | null;
+  /** Full-display takeover animation. */
+  readonly anim: { readonly kind: DmdAnimKind; readonly t: number; readonly dur: number; readonly n: number } | null;
+  readonly player: { readonly handle: string; readonly tag: string; readonly color: string } | null;
+}
+
+export interface WarpSnapshot {
+  readonly active: boolean;
+  readonly progress: number; // 0..1
+  readonly target: number; // destination zone
+  readonly swapped: boolean; // the zone already switched (past the midpoint)
+  readonly message: string;
+}
+
+export interface PopupSnapshot { readonly x: number; readonly y: number; readonly text: string; readonly color: string; readonly age: number }
+
+export interface RenderSnapshot {
+  /** Increments every snapshot. */
+  readonly frame: number;
+  /** Game clock (ms). Use it for hit flashes and lamp phases. */
+  readonly timeMs: number;
+  /** Interpolation factor the ball/flipper draw positions were computed with (0..1). */
+  readonly alpha: number;
+  /** The game is paused (the host also passes dt = 0): freeze animation, keep the frame up. */
+  readonly paused: boolean;
+  readonly phase: GamePhase;
+  readonly zone: number;
+  readonly layout: TableStaticLayout;
+  readonly balls: readonly BallSnapshot[];
+  readonly flippers: readonly [FlipperSnapshot, FlipperSnapshot];
+  readonly bumpers: readonly BumperSnapshot[];
+  readonly slings: readonly SlingSnapshot[];
+  readonly targets: TargetsSnapshot;
+  readonly lamps: readonly LampSnapshot[];
+  readonly feedback: FeedbackSnapshot;
+  readonly dmd: DmdSnapshot;
+  readonly warp: WarpSnapshot;
+  readonly popups: readonly PopupSnapshot[];
+  /** Controls currently held (touch-zone glow, launch hint). */
+  readonly controls: { readonly left: boolean; readonly right: boolean; readonly plunger: boolean };
+  /** Launch hint text ('' = none; '\n' separates lines). */
+  readonly hint: string;
+}
+
+/** A renderer backend (Canvas 2D now, PixiJS later). The host owns the loop and calls these. */
+export interface PinballRenderer {
+  /** Create GPU / canvas resources. Resolves when the first frame can be drawn. */
+  init(): Promise<void>;
+  /** Draw one frame. `dt` is the real frame time in seconds (0 while paused). */
+  render(snapshot: RenderSnapshot, dt: number): void;
+  /** The stage (CSS px) changed size. */
+  resize(width: number, height: number): void;
+  /** Dynamic resolution from the frame governor (1 = full) and whether to drop decorative animation. */
+  setQuality(scale: number, lite: boolean): void;
+  /** Free everything. The renderer must not be used afterwards. */
+  destroy(): void;
+}
