@@ -11,6 +11,9 @@
  * game clock stops while paused and during hit-stop / warp freezes, so hit flashes freeze with it.
  */
 
+import type { FaceSnapshot } from '../face';
+export type { FaceSnapshot } from '../face';
+
 export interface Vec2 { readonly x: number; readonly y: number }
 export type Polyline = readonly Vec2[];
 
@@ -295,6 +298,26 @@ export interface RenderSnapshot {
   readonly controls: { readonly left: boolean; readonly right: boolean; readonly plunger: boolean };
   /** Launch hint text ('' = none; '\n' separates lines). */
   readonly hint: string;
+  /** The player's reactive status face on the apron (src/face.ts); null when nobody is playing. */
+  readonly face: FaceSnapshot | null;
+  /** Set only on frames of an instant replay (src/replay.ts): what the REPLAY overlay shows. */
+  readonly replay?: ReplayOverlay;
+}
+
+/** The instant-replay overlay (game-over highlight reel). */
+export interface ReplayOverlay {
+  /** The moment's name (e.g. SUPER JACKPOT) and the points it was worth. */
+  readonly title: string;
+  readonly points: number;
+  /** Clip index (0-based) and count. */
+  readonly index: number;
+  readonly count: number;
+  /** 0..1 through this clip. */
+  readonly progress: number;
+  /** Playback speed right now (1 = real time; < 1 = slow motion around the moment). */
+  readonly speed: number;
+  /** 0..1 fade to black between clips. */
+  readonly fade: number;
 }
 
 /** A renderer backend (Canvas 2D now, PixiJS later). The host owns the loop and calls these. */

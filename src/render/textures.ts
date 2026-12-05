@@ -111,11 +111,11 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   const w = cv.width, h = cv.height;
   const r = rng(0xc0ffee);
 
-  // 1. obsidian base: cool near-black with a slight top-to-bottom lift (lit from the backglass end)
+  // 1. lacquered base: deep lit blue (not black), a little brighter toward the backglass end
   const base = c.createLinearGradient(0, 0, 0, h);
-  base.addColorStop(0, '#0b0e18');
-  base.addColorStop(0.55, '#080a12');
-  base.addColorStop(1, '#05060b');
+  base.addColorStop(0, '#1d2446');
+  base.addColorStop(0.55, '#161b36');
+  base.addColorStop(1, '#10142a');
   c.fillStyle = base;
   c.fillRect(0, 0, w, h);
 
@@ -215,22 +215,44 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   }
 
   // 5. PCB traces: the same seeded layout as the Canvas renderer's printed art, in a muted steel tone
-  drawTraces(c, { ...pal, grid: '#6f8fb3' }, 0);
+  drawTraces(c, { ...pal, grid: '#7f9fc6' }, 0);
+
+  // 6. general illumination: soft pools where the lamps under the plastics light the lacquer (same spots as the
+  //    Canvas surface, scaled by visualConfig.lighting.gi)
+  c.globalCompositeOperation = 'lighter';
+  const gi = visualConfig.lighting.gi;
+  const pool = (x: number, y: number, rad: number, col: string, a: number): void => {
+    const g = c.createRadialGradient(x, y, 0, x, y, rad);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.globalAlpha = Math.min(1, a * gi);
+    c.fillStyle = g;
+    c.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  };
+  pool(40, 40, 46, '#c8d6ff', 0.06); // key light from the backglass end
+  pool(40, 46, 38, pal.violet, 0.16);
+  pool(40, 80, 24, pal.primary, 0.08);
+  pool(14, 112, 22, pal.secondary, 0.08);
+  pool(66, 112, 22, pal.secondary, 0.08);
+  pool(40, 138, 28, pal.primary, 0.07);
+  c.globalAlpha = 1;
+  c.globalCompositeOperation = 'source-over';
 
   c.restore();
 
-  // 6. edge vignette (screen-space-ish, on the texture): darken the rails so the neon in the middle pops
+  // 7. edge vignette (screen-space-ish, on the texture): shade the rails a little so the neon in the middle pops
+  const vk = visualConfig.lighting.vignette;
   const v = c.createRadialGradient(w / 2, h * 0.52, Math.min(w, h) * 0.3, w / 2, h * 0.52, Math.max(w, h) * 0.66);
   v.addColorStop(0, 'rgba(0,0,0,0)');
-  v.addColorStop(0.7, 'rgba(0,0,0,0.35)');
-  v.addColorStop(1, 'rgba(0,0,0,0.78)');
+  v.addColorStop(0.7, `rgba(0,0,0,${0.35 * vk})`);
+  v.addColorStop(1, `rgba(0,0,0,${0.78 * vk})`);
   c.fillStyle = v;
   c.fillRect(0, 0, w, h);
   const side = c.createLinearGradient(0, 0, w, 0);
-  side.addColorStop(0, 'rgba(0,0,0,0.45)');
+  side.addColorStop(0, `rgba(0,0,0,${0.45 * vk})`);
   side.addColorStop(0.08, 'rgba(0,0,0,0)');
   side.addColorStop(0.92, 'rgba(0,0,0,0)');
-  side.addColorStop(1, 'rgba(0,0,0,0.45)');
+  side.addColorStop(1, `rgba(0,0,0,${0.45 * vk})`);
   c.fillStyle = side;
   c.fillRect(0, 0, w, h);
   return cv;

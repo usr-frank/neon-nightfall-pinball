@@ -27,6 +27,7 @@ import { bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type 
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
 import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
+import { FACE_H, FACE_W, faceKey, paintFace } from '../faceArt';
 
 const SHADOW = { x: 0.55, y: 0.95 }; // the one light rig shared with the Canvas renderer
 const TEXT_SS = 6; // Text is rasterised at TEXT_SS px per world unit (x renderer resolution), then scaled down
@@ -192,6 +193,20 @@ export class PixiPinballRenderer implements PinballRenderer {
   private hudTilt: Graphics[] = [];
   private hudLeds: { dot: Graphics; label: Text }[] = [];
   private hudLabels: { tilt: Text; mem: Text } | null = null;
+  // instant replay overlay (hud, unshaken)
+  private rp!: {
+    root: Container; fade: Graphics; band: Graphics; bar: Graphics; dot: Graphics; track: Graphics;
+    count: Text; countVal: string; slow: Text; title: Text; titleVal: string; skip: Text;
+  };
+  // apron status bar + pixel face
+  private faceCanvas = document.createElement('canvas');
+  private faceImg: ImageData | null = null;
+  private faceTex!: Texture;
+  private apron!: {
+    face: Sprite; frame: Graphics; glow: Sprite; noSignal: Text; key: string;
+    balls: Text; ballsVal: string; mult: Text; multVal: string; tag: Text; tagVal: string;
+    keys: Graphics[]; tilt: Graphics[];
+  };
 
   constructor(private gameCanvas: HTMLCanvasElement, private surround: HTMLCanvasElement) {}
 
@@ -230,13 +245,19 @@ export class PixiPinballRenderer implements PinballRenderer {
     const cf = pc.crtFilter;
     this.crt = new CRTFilter({
       curvature: cf.curvature, lineWidth: cf.lineWidth, lineContrast: cf.lineContrast, noise: cf.noise,
-      vignetting: cf.vignetting, vignettingAlpha: cf.vignettingAlpha,
+      vignetting: cf.vignetting, vignettingAlpha: cf.vignettingAlpha * visualConfig.lighting.vignette,
     });
     this.applyFilters();
     this.reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     for (let i = 0; i < 4; i++) this.waves.push({ x: 0, y: 0, t: 0, color: 0xffffff, on: false });
     this.ambient = new Ambient(this.surround, this.gameCanvas);
     this.setupDmd();
+    this.faceCanvas.width = FACE_W;
+    this.faceCanvas.height = FACE_H;
+    this.faceImg = this.faceCanvas.getContext('2d')!.createImageData(FACE_W, FACE_H);
+    this.faceTex = Texture.from({ resource: this.faceCanvas, scaleMode: 'nearest' }, true);
+    this.faceTex.source.scaleMode = 'nearest'; // crisp face pixels at any size
+    this.faceTex.source.autoGenerateMipmaps = false;
     this.setQuality(1, false); // applies the low-power cap if it is on
     const stage = this.gameCanvas.parentElement;
     this.resize(stage?.clientWidth || window.innerWidth, stage?.clientHeight || window.innerHeight);
@@ -261,6 +282,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.events(s, pal);
     this.updateBg(s);
     this.updateInserts(s, pal);
+    this.updateApron(s, pal);
     this.updateStructure(s, pal);
     this.updateEmissive(s, pal);
     this.updateBalls(s);
@@ -331,6 +353,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.destroyed = true;
     if (this.rebakeTimer) clearTimeout(this.rebakeTimer);
     this.dmdTex?.destroy(true);
+    this.faceTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     destroyTextures();
@@ -431,6 +454,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.multText = text('x1', 3.4, '#ffffff');
     this.multText.position.set(mx, my - 0.2);
     insert.addChild(this.multText);
+    this.buildApron(insert);
 
     // ---------- structureLayer
     // rails: gunmetal body + lit bevel + crisp rim highlight
@@ -730,6 +754,105 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.buildHud(L);
   }
 
+  /** The apron status bar: sunken Win95 cells on gunmetal, with the face window raised between the flipper tips. */
+  private buildApron(parent: Container): void {
+    const A = visualConfig.apron, b = A.bar, f = A.face;
+    const root = new Container();
+    parent.addChild(root);
+    const sunk = (g: Graphics, x: number, y: number, w: number, h: number, fill: number): Graphics =>
+      g.rect(x, y, w, h).fill({ color: fill })
+        .moveTo(x, y + h).lineTo(x, y).lineTo(x + w, y).stroke({ width: 0.22, color: 0x05060c })
+        .moveTo(x + w, y).lineTo(x + w, y + h).lineTo(x, y + h).stroke({ width: 0.22, color: 0x7d86a8 });
+    const bar = new Graphics()
+      .roundRect(b.x, b.y, b.w, b.h, 0.8).fill({ color: 0x2a3150 })
+      .roundRect(b.x, b.y, b.w, b.h, 0.8).stroke({ width: 0.3, color: 0x8c96c0, alpha: 0.9 })
+      .moveTo(b.x + 0.8, b.y + 0.35).lineTo(b.x + b.w - 0.8, b.y + 0.35).stroke({ width: 0.25, color: 0xc8d0f0, alpha: 0.5 });
+    const cy = b.y + 0.7, ch = b.h - 1.3;
+    sunk(bar, 3, cy, 10.5, ch, 0x0b0d18); // BALL
+    sunk(bar, 14.5, cy, 9.5, ch, 0x0b0d18); // MULT
+    sunk(bar, 25, cy, 8.6, ch, 0x0b0d18); // TAG
+    sunk(bar, 46.4, cy, 14.6, ch, 0x0b0d18); // KEYS
+    sunk(bar, 62, cy, 15, ch, 0x0b0d18); // TILT
+    root.addChild(bar);
+    const lbl = (s: string, x: number): void => { const t = text(s, 1.15, '#8f9ac4'); t.position.set(x, b.y + 1.55); root.addChild(t); };
+    lbl('BALL', 8.25); lbl('MULT', 19.25); lbl('P1', 29.3); lbl('ROOT KEYS', 53.7); lbl('TILT', 69.5);
+    const balls = text('3', 3.6, A.ballColor); balls.position.set(8.25, b.y + 4.25); root.addChild(balls);
+    const mult = text('x1', 2.8, '#ffe95c'); mult.position.set(19.25, b.y + 4.25); root.addChild(mult);
+    const tag = text('', 2.4, '#ffffff'); tag.position.set(29.3, b.y + 4.25); root.addChild(tag);
+    const keys: Graphics[] = [];
+    'LCM'.split('').forEach((k, i) => {
+      const x = 48.4 + i * 4.3;
+      const g = new Graphics().roundRect(x, b.y + 2.4, 3, 3.1, 0.35).fill({ color: 0xffffff })
+        .rect(x + 0.5, b.y + 2.85, 2, 0.5).fill({ color: 0x000000, alpha: 0.35 });
+      root.addChild(g);
+      keys.push(g);
+      const t = text(k, 1.5, '#05060c'); t.position.set(x + 1.5, b.y + 4.35); root.addChild(t);
+    });
+    const tilt: Graphics[] = [];
+    for (let i = 0; i < 6; i++) {
+      const g = new Graphics().rect(63.4 + i * 2.2, b.y + 2.5, 1.6, 2.9).fill({ color: 0xffffff });
+      root.addChild(g);
+      tilt.push(g);
+    }
+    // face window: a raised bevel in the player's colour, the face scaled up pixel-perfect
+    const frame = new Graphics();
+    const glow = sprite(this.tex.glowSprite, root, { add: true });
+    glow.position.set(f.x + f.w / 2, f.y + f.h / 2);
+    glow.setSize(f.w * 2.4, f.h * 1.9);
+    glow.alpha = 0.35;
+    root.addChild(frame);
+    const face = new Sprite(this.faceTex);
+    const k = Math.min((f.w - 1) / FACE_W, (f.h - 1) / FACE_H);
+    face.scale.set(k);
+    face.position.set(f.x + (f.w - FACE_W * k) / 2, f.y + f.h - 0.5 - FACE_H * k);
+    face.roundPixels = true;
+    root.addChild(face);
+    const noSignal = text('NO\nCARRIER', 1.3, '#5f6a90');
+    noSignal.position.set(f.x + f.w / 2, f.y + f.h / 2);
+    root.addChild(noSignal);
+    this.apron = { face, frame, glow, noSignal, key: '-', balls, ballsVal: '', mult, multVal: '', tag, tagVal: '', keys, tilt };
+    this.drawFaceFrame('#5f6a90');
+  }
+
+  private drawFaceFrame(color: string): void {
+    const f = visualConfig.apron.face, c = hex(color);
+    this.apron.frame.clear()
+      .roundRect(f.x - 0.35, f.y - 0.35, f.w + 0.7, f.h + 0.7, 0.9).fill({ color: 0x1a1f36 })
+      .roundRect(f.x, f.y, f.w, f.h, 0.6).fill({ color: 0x070912 })
+      .roundRect(f.x - 0.35, f.y - 0.35, f.w + 0.7, f.h + 0.7, 0.9).stroke({ width: 0.35, color: c })
+      .moveTo(f.x + 0.3, f.y + f.h).lineTo(f.x + 0.3, f.y + 0.3).lineTo(f.x + f.w - 0.3, f.y + 0.3)
+      .stroke({ width: 0.2, color: 0xffffff, alpha: 0.35 });
+  }
+
+  /** Apron: repaint the face only when its state changes; numbers only when they change. */
+  private updateApron(s: RenderSnapshot, pal: Palette): void {
+    const a = this.apron, fb = s.feedback;
+    const key = faceKey(s.face);
+    if (key !== a.key) {
+      a.key = key;
+      a.face.visible = !!s.face;
+      a.noSignal.visible = !s.face;
+      if (s.face && this.faceImg) {
+        paintFace(this.faceImg.data, s.face);
+        this.faceCanvas.getContext('2d')!.putImageData(this.faceImg, 0, 0);
+        this.faceTex.source.update();
+      }
+      this.drawFaceFrame(s.face?.color ?? '#5f6a90');
+      a.glow.tint = hex(s.face?.expr === 'god' ? '#ffe95c' : s.face?.expr === 'dead' ? '#ff2a2a' : s.face?.color ?? pal.primary);
+    }
+    a.glow.alpha = s.face ? 0.28 + (s.face.expr === 'grin' || s.face.expr === 'god' ? 0.25 : 0) : 0.1;
+    const bv = String(Math.max(0, fb.ballsLeft));
+    if (bv !== a.ballsVal) { a.ballsVal = bv; a.balls.text = bv; }
+    const mv = `x${fb.multiplier}`;
+    if (mv !== a.multVal) { a.multVal = mv; a.mult.text = mv; }
+    const tv = s.dmd.player?.tag ?? '---';
+    if (tv !== a.tagVal) { a.tagVal = tv; a.tag.text = tv; a.tag.tint = hex(s.dmd.player?.color ?? '#ffffff'); }
+    const k = fb.root.keys, have = [k.lock, k.core, k.mainframe];
+    a.keys.forEach((g, i) => { g.tint = have[i] ? 0xffe95c : 0x3a4060; });
+    const lit = Math.min(6, Math.round(fb.tiltLevel * 6));
+    a.tilt.forEach((g, i) => { g.tint = i < lit ? (fb.tilted || i >= 4 ? 0xff3b30 : 0xffb400) : 0x2a3150; });
+  }
+
   /** Flipper bat in local space (pivot at the origin, pointing +x), tapering to 0.6 r at the tip like the collider. */
   private bat(g: Graphics, len: number, r: number, grow: number): Graphics {
     const tipR = r * 0.6, tip = len - tipR;
@@ -764,7 +887,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     g.addChild(sheen);
     this.vignette = sprite(T.vignette, g, { anchor: 0 });
     this.vignette.setSize(L.width, L.height);
-    this.vignette.alpha = 0.75;
+    this.vignette.alpha = 0.75 * visualConfig.lighting.vignette;
     this.danger = new Graphics().rect(0, 0, L.width, L.height).fill({ color: 0xff1e3c });
     this.danger.alpha = 0;
     g.addChild(this.danger);
@@ -858,10 +981,50 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
     // DMD: bezel + a small canvas texture redrawn only when its content changes
     h.addChild(bevel(new Graphics(), DMD_BOX.x, DMD_BOX.y, DMD_BOX.w, DMD_BOX.h, 0x07090f, false));
+    this.buildReplayUi(L);
     const dmd = new Sprite(this.dmdTex);
     dmd.position.set(DMD_BOX.x + (DMD_BOX.w - DMD_COLS * DMD_PITCH) / 2, DMD_BOX.y + (DMD_BOX.h - DMD_ROWS * DMD_PITCH) / 2);
     dmd.setSize(DMD_COLS * DMD_PITCH, DMD_ROWS * DMD_PITCH);
     h.addChild(dmd);
+  }
+
+  private buildReplayUi(L: TableStaticLayout): void {
+    const HDR = L.header, root = new Container();
+    root.visible = false;
+    const fade = new Graphics().rect(0, HDR, L.width, L.height).fill({ color: 0x000000 });
+    const track = new Graphics().rect(0, 0, L.width, 1.4).fill({ color: 0xffffff, alpha: 0.06 })
+      .rect(0, 0.5, L.width, 0.25).fill({ color: 0xffffff, alpha: 0.08 });
+    const band = new Graphics().rect(0, HDR, L.width, 8.6).fill({ color: 0x000000, alpha: 0.62 })
+      .rect(0, HDR + 8.3, L.width, 0.3).fill({ color: 0xffffff, alpha: 0.18 });
+    const bar = new Graphics().rect(0, 0, 1, 0.3).fill({ color: 0xff3b30 });
+    bar.position.set(0, HDR + 8.3);
+    const dot = new Graphics().circle(3.2, HDR + 2.4, 0.95).fill({ color: 0xff2a2a });
+    const label = text('INSTANT REPLAY', 1.7, '#ff6a6a', 0); label.position.set(5, HDR + 2.45);
+    const count = text('', 1.7, '#ffffff', 1); count.position.set(88, HDR + 2.45);
+    const slow = text('SLOW-MO', 1.7, '#5ff8ff', 1); slow.position.set(80, HDR + 2.45);
+    const title = text('', 2.7, '#ffe95c'); title.position.set(L.width / 2, HDR + 5.9);
+    const skip = text('TAP TO SKIP', 1.15, '#8f9ac4', 1); skip.position.set(88, HDR + 6.3);
+    root.addChild(fade, track, band, bar, dot, label, count, slow, title, skip);
+    this.hud.addChild(root);
+    this.rp = { root, fade, band, bar, dot, track, count, countVal: '', slow, title, titleVal: '', skip };
+  }
+
+  private updateReplay(s: RenderSnapshot): void {
+    const r = s.replay, v = this.rp;
+    v.root.visible = !!r;
+    if (!r) return;
+    const HDR = s.layout.header;
+    v.fade.alpha = r.fade;
+    v.bar.scale.x = s.layout.width * r.progress;
+    v.dot.visible = Math.floor(this.time * 2.4) % 2 === 0;
+    const slowMo = r.speed < 0.9;
+    v.slow.visible = slowMo && Math.floor(this.time * 3) % 2 === 0;
+    const cv = `${r.index + 1}/${r.count}`;
+    if (cv !== v.countVal) { v.countVal = cv; v.count.text = cv; }
+    const tv = r.points > 0 ? `${r.title}  +${r.points.toLocaleString('en-US')}` : r.title;
+    if (tv !== v.titleVal) { v.titleVal = tv; v.title.text = tv; }
+    v.title.alpha = 0.85 + 0.15 * Math.sin(this.time * 6);
+    v.track.position.set(0, HDR + ((this.time * 38) % s.layout.height));
   }
 
   private setupDmd(): void {
@@ -1607,6 +1770,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   }
 
   private updateHud(s: RenderSnapshot, pal: Palette): void {
+    this.updateReplay(s);
     const f = s.feedback;
     if (f.score !== this.hudScoreVal) { this.hudScoreVal = f.score; this.hudScore.text = String(f.score).padStart(8, '0'); }
     this.hudScore.tint = hex(pal.primary);
