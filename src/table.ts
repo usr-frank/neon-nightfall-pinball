@@ -1,12 +1,19 @@
 import type RAPIERType from '@dimforge/rapier2d-compat';
 import {
-  BUMPER, COMBO, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, MIRROR_X, NUDGE, PHYS, PLUNGER, SLING, WALLS, WARP, ZONES,
+  BUMPER, CHAIN, COMBO, CORE, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, LOCK, MIRROR_X, MULTI, NUDGE, PHYS, PLUNGER, REPLAY, ROOT,
+  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId,
 } from './constants';
 import type { Sfx } from './audio';
+import { pick, quipDuration, type SysopKey } from './sysop';
 
 type Rapier = typeof RAPIERType;
 export type Phase = 'menu' | 'serve' | 'play' | 'drained' | 'warp' | 'over';
-export type AlertKind = 'info' | 'good' | 'jackpot' | 'warn' | 'warp';
+export type AlertKind = 'info' | 'good' | 'jackpot' | 'warn' | 'warp' | 'sysop';
+export type AnimKind = 'lock' | 'mb' | 'skill' | 'root' | 'rootend' | 'breach' | 'knock' | 'jackpot';
+/** Full-DMD takeover animation (rendered by the backglass; purely visual). */
+export interface DmdAnim { kind: AnimKind; t: number; dur: number; n: number }
+export type Multi = 'none' | 'mb' | 'root';
+export type ShotState = 'none' | 'chain' | 'jackpot' | 'super' | 'lock' | 'root';
 
 export interface BumperState { x: number; y: number; r: number; color: string; flash: number }
 export interface SlingState {
@@ -17,14 +24,26 @@ export interface SlingState {
 }
 export interface Popup { x: number; y: number; text: string; color: string; t: number }
 export interface TrailPoint { x: number; y: number; speed: number }
-export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number }
+export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number; scroll: boolean }
 /** Visual-only event feed (sparks, ripples). Never read by game logic. */
 export interface FxEvent {
-  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit';
+  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock';
   x: number; y: number; // impact point
   nx: number; ny: number; // outward direction
   color: string;
   cx?: number; cy?: number; // source centre (bumpers)
+}
+export interface Ball {
+  id: number;
+  body: RAPIERType.RigidBody;
+  collider: RAPIERType.Collider;
+  trail: TrailPoint[];
+  x: number; y: number; vx: number; vy: number; // refreshed every update
+  px: number; // previous x (lane rollover crossings)
+  still: number;
+  cradling: boolean;
+  held: number; // > 0: held in the lock scoop (suspense), seconds left
+  heldDur: number;
 }
 export interface TableInput { left: boolean; right: boolean; plunger: boolean }
 
@@ -42,7 +61,7 @@ export class Table {
   bumpers: BumperState[] = [];
   slings: SlingState[] = [];
   popups: Popup[] = [];
-  trail: TrailPoint[] = [];
+  balls: Ball[] = [];
   onPhase: (p: Phase) => void = () => {};
 
   // --- Net-Warp state ---
@@ -60,6 +79,37 @@ export class Table {
   jackpotHits = 0;
   jackpotLit = false;
   hazardX = 40;
+
+  // --- shots, core tower, lock, multiball, root access ---
+  litShot: ShotId = 'LO'; // the flashing "shoot this next" shot
+  chain = 0;
+  chainT = 0; // s left to make the next shot of the chain
+  coreProgress = 0; // direct hits toward breaching the core (zone 1 / lock)
+  coreFlash = 0;
+  coreHits = 0; // visual: total hits this ball (drives crack pattern seed)
+  lockLit = false;
+  locks = 0; // memory banks filled (0..3)
+  multi: Multi = 'none';
+  mbDone: boolean[] = [false, false, false]; // jackpot shots collected this round (LO, RO, CORE)
+  mbSuper = false;
+  mbLevel = 0;
+  mbPlayed = 0; // key 1 of 3
+  breaches = 0; // key 2 of 3
+  zoneJackpots = 0; // key 3 of 3
+  rootT = 0; // s left of ROOT ACCESS
+  rootRuns = 0;
+  lanes: boolean[] = [false, false, false]; // WWW rollovers
+  laneFlash: number[] = [0, 0, 0];
+  skillBand = { lo: 0.5, hi: 0.65 };
+  skillArmed = false;
+  skillFlash = 0;
+  extraBalls = 0;
+  replayIdx = 0;
+  anim: DmdAnim | null = null;
+  zoom = 0; // 0..1 camera push (lock suspense, big moments)
+  zoomX = 40;
+  zoomY = 60;
+  dangerPulse = 0;
 
   // --- feel state ---
   combo = 0;
@@ -82,7 +132,6 @@ export class Table {
 
   private world: RAPIERType.World;
   private events: RAPIERType.EventQueue;
-  private ball!: RAPIERType.RigidBody;
   private leftBody: RAPIERType.RigidBody;
   private rightBody: RAPIERType.RigidBody;
   private plungerBody: RAPIERType.RigidBody;
@@ -90,8 +139,9 @@ export class Table {
   private hazardCollider: RAPIERType.Collider;
   private fixed: RAPIERType.RigidBody;
   private bumperColliders: RAPIERType.Collider[] = [];
-  private kickers = new Map<number, { kind: 'bumper' | 'sling'; i: number }>();
-  private ballCollider!: RAPIERType.Collider;
+  private kickers = new Map<number, { kind: 'bumper' | 'sling' | 'core'; i: number }>();
+  private byHandle = new Map<number, Ball>();
+  private nextId = 1;
   private acc = 0;
   private timer = 0;
   private prevL = false;
@@ -102,11 +152,20 @@ export class Table {
   private lastHit = -9;
   private nudgeCd = 0;
   private warned = false;
-  private cradling = false;
   private gateCollider!: RAPIERType.Collider;
-  private stillTime = 0;
   private orbitCd = 0;
+  private roCd = 0;
+  private coreCd = 0;
   private warpLitAt = 0;
+  private queue = 0; // balls waiting to be released from the scoop
+  private queueT = 0;
+  private mbSaveUntil = 0;
+  private quipCd = 0;
+  private skillUntil = 0;
+  private launchedAt = 0;
+  private laneResetAt = 0;
+  private rootStartScore = 0;
+  private pendingSay: { key: SysopKey; t: number; prio: number } | null = null;
 
   constructor(private R: Rapier, private sfx: (s: Sfx, n?: number) => void) {
     this.world = new R.World({ x: 0, y: PHYS.gravity });
@@ -169,6 +228,16 @@ export class Table {
       this.kickers.set(c.handle, { kind: 'sling', i });
       this.slings.push({ pts, a, b, nx, ny, flash: 0, cd: 0 });
     });
+    // Centre "server tower": pointed hull so nothing can rest on top of it
+    const hv = new Float32Array(CORE.hull.flatMap((p) => [CORE.x + p.x, CORE.y + p.y]));
+    const hd = R.ColliderDesc.convexHull(hv);
+    if (hd) {
+      const c = this.world.createCollider(
+        hd.setRestitution(0.4).setFriction(0.05).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        this.fixed,
+      );
+      this.kickers.set(c.handle, { kind: 'core', i: 0 });
+    }
   }
 
   /** (Re)build the bumper cluster for a zone. */
@@ -213,28 +282,59 @@ export class Table {
     return body;
   }
 
-  private spawnBall(at?: { x: number; y: number }): void {
+  // ---------- balls ----------
+  private createBall(p: { x: number; y: number }): Ball {
     const R = this.R;
-    if (this.ball) this.world.removeRigidBody(this.ball);
-    const p = at ?? { x: PLUNGER.x, y: PLUNGER.restTop - PHYS.ballRadius - 0.2 };
-    this.ball = this.world.createRigidBody(
+    const body = this.world.createRigidBody(
       R.RigidBodyDesc.dynamic()
         .setTranslation(p.x, p.y)
         .setCcdEnabled(PHYS.ccd)
         .setLinearDamping(PHYS.ballLinearDamping),
     );
-    this.ballCollider = this.world.createCollider(
+    const collider = this.world.createCollider(
       R.ColliderDesc.ball(PHYS.ballRadius)
         .setRestitution(PHYS.ballRestitution)
         .setFriction(PHYS.ballFriction)
         .setDensity(1)
         .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
-      this.ball,
+      body,
     );
-    this.trail = [];
-    this.cradling = false;
-    this.stillTime = 0;
+    const b: Ball = {
+      id: this.nextId++, body, collider, trail: [], x: p.x, y: p.y, vx: 0, vy: 0, px: p.x,
+      still: 0, cradling: false, held: 0, heldDur: 0,
+    };
+    this.byHandle.set(collider.handle, b);
+    this.balls.push(b);
+    return b;
+  }
+
+  private removeBall(b: Ball): void {
+    this.byHandle.delete(b.collider.handle);
+    this.world.removeRigidBody(b.body);
+    this.balls = this.balls.filter((o) => o !== b);
+  }
+
+  private clearBalls(): void {
+    for (const b of [...this.balls]) this.removeBall(b);
+  }
+
+  /** Replace every ball with one fresh ball (in the plunger lane unless `at` is given). */
+  private spawnBall(at?: { x: number; y: number }): void {
+    this.clearBalls();
+    const p = at ?? { x: PLUNGER.x, y: PLUNGER.restTop - PHYS.ballRadius - 0.2 };
+    this.createBall(p);
     this.setGate(false);
+    if (!at) this.newSkillBand();
+  }
+
+  /** Add a ball to a running game from the scoop feed (multiball release, saves, root re-fires). */
+  private addFeedBall(): void {
+    const b = this.createBall({ x: LOCK.feed.x, y: LOCK.feed.y });
+    b.body.setLinvel({ x: -(34 + Math.random() * 26), y: 6 + Math.random() * 10 }, true);
+    this.setGate(true);
+    this.pushFx({ kind: 'release', x: LOCK.feed.x, y: LOCK.feed.y, nx: -1, ny: 0, color: '#ffffff' });
+    this.sfx('release');
+    this.shake(-1, 0, 1);
   }
 
   private setGate(closed: boolean): void {
@@ -242,18 +342,30 @@ export class Table {
     this.gateCollider?.setEnabled(closed);
   }
 
+  private newSkillBand(): void {
+    const c = 0.38 + Math.random() * 0.52;
+    this.skillBand = { lo: c - SKILL.bandW / 2, hi: c + SKILL.bandW / 2 };
+    this.skillArmed = false;
+  }
+
   // ---------- public API ----------
+  /** The ball the HUD and tests follow (the oldest one in play). */
+  private get ball(): RAPIERType.RigidBody {
+    return this.balls[0].body;
+  }
   get ballPos(): { x: number; y: number } {
-    return this.ball.translation();
+    const b = this.balls[0];
+    return { x: b.x, y: b.y };
   }
   get ballVel(): { x: number; y: number } {
-    return this.ball.linvel();
+    const b = this.balls[0];
+    return { x: b.vx, y: b.vy };
   }
   get overclock(): boolean {
     return this.clock < this.overclockUntil;
   }
   get totalMult(): number {
-    return this.multiplier * this.zoneMult * (this.overclock ? COMBO.overclockMult : 1);
+    return this.multiplier * this.zoneMult * (this.overclock ? COMBO.overclockMult : 1) * (this.multi === 'root' ? ROOT.mult : 1);
   }
   /** Bumper hits needed to light the portal for the next warp of this ball. */
   get warpNeed(): number {
@@ -262,18 +374,63 @@ export class Table {
   get warpProgress(): number {
     return this.warpDur > 0 ? 1 - this.warpTimer / this.warpDur : 0;
   }
+  get rootKeys(): { lock: boolean; core: boolean; mainframe: boolean } {
+    return { lock: this.mbPlayed > 0, core: this.breaches >= ROOT.coreBreaches, mainframe: this.zoneJackpots > 0 };
+  }
+  get rootReady(): boolean {
+    const k = this.rootKeys;
+    return k.lock && k.core && k.mainframe;
+  }
+  get jackpotValue(): number {
+    return MULTI.jackpot + MULTI.jackpotStep * this.mbLevel;
+  }
+  /** 0..1: how far the longest-held ball is through its lock suspense. */
+  get holdProgress(): number {
+    let best = 0;
+    for (const b of this.balls) if (b.held > 0) best = Math.max(best, 1 - b.held / b.heldDur);
+    return best;
+  }
+  get holding(): boolean {
+    return this.balls.some((b) => b.held > 0);
+  }
+  /** How a shot should be lit right now. */
+  shotState(id: ShotId): ShotState {
+    if (this.multi === 'mb') {
+      if (this.mbSuper) return id === 'CORE' ? 'super' : 'none';
+      return this.mbDone[SHOT_ORDER.indexOf(id)] ? 'none' : 'jackpot';
+    }
+    if (this.multi === 'root') return 'root';
+    if (id === 'RO' && this.lockLit) return 'lock';
+    return this.litShot === id ? 'chain' : 'none';
+  }
 
   start(): void {
     this.score = 0;
     this.ballsLeft = GAME.balls;
     this.popups = [];
     this.alert = null;
+    this.anim = null;
     this.warpCharge = 0; // link progress carries over between balls, but not between games
     this.warpLit = false;
+    this.locks = 0;
+    this.lockLit = false;
+    this.coreProgress = 0;
+    this.multi = 'none';
+    this.queue = 0;
+    this.mbLevel = 0;
+    this.mbPlayed = 0;
+    this.breaches = 0;
+    this.zoneJackpots = 0;
+    this.rootRuns = 0;
+    this.extraBalls = 0;
+    this.replayIdx = 0;
+    this.chain = 0;
+    this.chainT = 0;
+    this.litShot = 'LO';
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
-    this.launch(0.55); // auto-launch the first ball from the overlay button
+    this.say('start', 2, true);
   }
 
   /** Per-ball reset (new ball or new game). */
@@ -290,6 +447,16 @@ export class Table {
     this.warned = false;
     this.saveUsed = false;
     this.ballSaveUntil = 0;
+    this.multi = 'none';
+    this.queue = 0;
+    this.mbSuper = false;
+    this.mbDone = [false, false, false];
+    this.lanes = [false, false, false];
+    this.laneResetAt = 0;
+    this.skillArmed = false;
+    this.chain = 0;
+    this.chainT = 0;
+    this.zoom = 0;
   }
 
   private setZone(z: number): void {
@@ -306,9 +473,22 @@ export class Table {
     this.onPhase(p);
   }
 
-  showAlert(text: string, kind: AlertKind, dur = 1.6, prio = 1): void {
+  showAlert(text: string, kind: AlertKind, dur = 1.6, prio = 1, scroll = false): void {
     if (this.alert && this.alert.t < this.alert.dur && this.alert.prio > prio) return;
-    this.alert = { text, kind, t: 0, dur, prio };
+    this.alert = { text, kind, t: 0, dur, prio, scroll };
+  }
+
+  /** A SysOp one-liner on the DMD. Rate-limited unless forced; never overrides a higher-priority alert. */
+  private say(key: SysopKey, prio = 1, force = false, extra = ''): void {
+    if (!force && this.quipCd > 0) return;
+    const text = (pick(key) + extra).toUpperCase();
+    const dur = quipDuration(text);
+    this.quipCd = Math.max(3, dur + 1);
+    this.showAlert(text, 'sysop', dur, prio, text.length * 6 > 106);
+  }
+
+  playAnim(kind: AnimKind, dur: number, n = 0): void {
+    this.anim = { kind, t: 0, dur, n };
   }
 
   private pushFx(e: FxEvent): void {
@@ -323,9 +503,11 @@ export class Table {
     this.shakeAmp = Math.min(FEEL.shakeMax, Math.max(this.shakeAmp, amp));
   }
 
+  private inLane(b: Ball): boolean {
+    return b.x > PLUNGER.laneLeft + 1 && b.y > 125;
+  }
   private ballInLane(): boolean {
-    const p = this.ball.translation();
-    return p.x > PLUNGER.laneLeft + 1 && p.y > 125;
+    return this.balls.length > 0 && this.inLane(this.balls[0]);
   }
 
   private launch(power01: number): void {
@@ -333,37 +515,53 @@ export class Table {
     const v = PLUNGER.minPower + (PLUNGER.maxPower - PLUNGER.minPower) * power01;
     this.ball.setLinvel({ x: 0, y: -v }, true);
     if (!this.saveUsed && this.zone === 0) this.ballSaveUntil = this.clock + GAME.ballSave;
+    if (this.phase === 'serve') this.judgeSkill(power01);
+    this.launchedAt = this.clock;
     this.setPhase('play');
-    this.sfx('plunger');
+    this.shake(0, 1, 0.6 + power01 * 1.1); // recoil: the cabinet kicks back as the plunger fires
+    this.sfx('plunger', Math.round(power01 * 10));
+  }
+
+  private judgeSkill(p: number): void {
+    const { lo, hi } = this.skillBand;
+    if (p >= lo && p <= hi) {
+      this.skillArmed = true;
+      this.skillUntil = this.clock + SKILL.window;
+    } else {
+      this.skillArmed = false;
+      if (Math.random() < 0.5) this.say('skillMiss', 1);
+    }
   }
 
   /** Nudge the table. dir: +1 from left (ball goes right), -1 from right, 0 straight up. */
   nudge(dir: number): void {
-    if (this.phase !== 'play' || this.nudgeCd > 0 || this.tilted || this.ballInLane()) return;
+    if (this.phase !== 'play' || this.nudgeCd > 0 || this.tilted || this.balls.every((b) => this.inLane(b) || b.held > 0)) return;
     this.nudgeCd = NUDGE.cooldown;
-    const v = this.ball.linvel();
-    this.ball.setLinvel(
-      { x: v.x + dir * NUDGE.vx + (Math.random() - 0.5) * 4, y: v.y - NUDGE.vy },
-      true,
-    );
+    for (const b of this.balls) {
+      if (b.held > 0 || this.inLane(b)) continue;
+      const v = b.body.linvel();
+      b.body.setLinvel({ x: v.x + dir * NUDGE.vx + (Math.random() - 0.5) * 4, y: v.y - NUDGE.vy }, true);
+    }
     this.shake(dir, -1, 1.1);
     this.sfx('nudge');
     this.tilt += NUDGE.tiltPer;
     if (this.tilt >= NUDGE.tiltAt) {
       this.tilted = true;
       this.showAlert('SYSTEM TILT', 'warn', 3, 4);
+      this.say('tilt', 4, true);
       this.sfx('tilt');
     } else if (this.tilt >= NUDGE.warnAt && !this.warned) {
       this.warned = true;
       this.showAlert('TILT WARNING', 'warn', 1.6, 3);
       this.sfx('warn');
-    }
+    } else if (Math.random() < 0.35) this.say('nudge', 1);
   }
 
   update(frameDt: number, input: TableInput): void {
     this.clockless(frameDt);
     if (this.phase === 'warp') {
       this.updateWarp(frameDt);
+      this.syncBalls();
       return;
     }
     if (this.hitStop > 0) {
@@ -380,10 +578,21 @@ export class Table {
         }
       }
     }
-    const bp = this.ball.translation();
-    const bv = this.ball.linvel();
-    this.trail.push({ x: bp.x, y: bp.y, speed: Math.hypot(bv.x, bv.y) });
-    if (this.trail.length > 18) this.trail.shift();
+    this.syncBalls();
+    for (const b of this.balls) {
+      b.trail.push({ x: b.x, y: b.y, speed: Math.hypot(b.vx, b.vy) });
+      if (b.trail.length > 18) b.trail.shift();
+    }
+
+    // Balls waiting in the scoop feed (multiball / root access / saves) come out one at a time
+    if (this.queue > 0 && this.phase === 'play') {
+      this.queueT -= frameDt;
+      if (this.queueT <= 0) {
+        this.addFeedBall();
+        this.queue--;
+        this.queueT = MULTI.releaseGap;
+      }
+    }
 
     // Timers / game flow (frame rate)
     if (this.phase === 'drained') {
@@ -395,9 +604,18 @@ export class Table {
           this.setPhase('serve');
         } else {
           this.sfx('over');
+          this.say('over', 3, true);
           this.setPhase('over');
         }
       }
+    }
+  }
+
+  private syncBalls(): void {
+    for (const b of this.balls) {
+      const p = b.body.translation();
+      const v = b.body.linvel();
+      b.x = p.x; b.y = p.y; b.vx = v.x; b.vy = v.y;
     }
   }
 
@@ -408,9 +626,26 @@ export class Table {
     for (const p of this.popups) p.t += dt;
     this.popups = this.popups.filter((p) => p.t < 1.2);
     this.shakeAmp *= Math.exp(-dt * FEEL.shakeDecay);
+    this.coreFlash = Math.max(0, this.coreFlash - dt * 3.5);
+    this.skillFlash = Math.max(0, this.skillFlash - dt * 1.6);
+    this.dangerPulse = Math.max(0, this.dangerPulse - dt * 2);
+    for (let i = 0; i < 3; i++) this.laneFlash[i] = Math.max(0, this.laneFlash[i] - dt * 2.2);
+    this.quipCd = Math.max(0, this.quipCd - dt);
     if (this.alert) {
       this.alert.t += dt;
       if (this.alert.t > this.alert.dur) this.alert = null;
+    }
+    if (this.anim) {
+      this.anim.t += dt;
+      if (this.anim.t > this.anim.dur) this.anim = null;
+    }
+    // camera push: tension builds while a ball is held in the scoop, then relaxes with a pulse
+    const held = this.holding;
+    const target = held ? 0.35 + 0.65 * this.holdProgress : 0;
+    this.zoom += (target - this.zoom) * (1 - Math.exp(-dt * (held ? 9 : 5)));
+    if (held) {
+      const hb = this.balls.find((b) => b.held > 0);
+      if (hb) { this.zoomX = hb.x; this.zoomY = hb.y; }
     }
     this.nudgeCd = Math.max(0, this.nudgeCd - dt);
     this.tilt = Math.max(0, this.tilt - NUDGE.tiltDecay * dt);
@@ -457,12 +692,17 @@ export class Table {
   // ---------- simulation ----------
   private step(dt: number, input: TableInput): void {
     this.clock += dt;
+    if (this.pendingSay && this.clock >= this.pendingSay.t) {
+      const ps = this.pendingSay;
+      this.pendingSay = null;
+      this.say(ps.key, ps.prio, true);
+    }
     const playable = this.phase === 'serve' || this.phase === 'play';
     const live = playable && !this.tilted; // tilt kills the flippers
     const L = live && input.left;
     const Rt = live && input.right;
-    if (L && !this.prevL) { this.lPress = this.clock; this.sfx('flip'); }
-    if (Rt && !this.prevR) { this.rPress = this.clock; this.sfx('flip'); }
+    if (L && !this.prevL) { this.lPress = this.clock; this.sfx('flip'); this.shake(0, 1, 0.22); }
+    if (Rt && !this.prevR) { this.rPress = this.clock; this.sfx('flip'); this.shake(0, 1, 0.22); }
     this.prevL = L;
     this.prevR = Rt;
     this.leftHeld = L;
@@ -475,15 +715,6 @@ export class Table {
     this.rightAngle = this.approach(this.rightAngle, rt, dt);
     this.leftBody.setNextKinematicRotation(this.leftAngle);
     this.rightBody.setNextKinematicRotation(this.rightAngle);
-
-    // Forgiving flipper assist (coyote window) + cradling
-    const c1 = this.assist(FLIPPER.leftPivot, this.leftAngle, L && this.leftAngle > -FLIPPER.upAngle + 1e-3, this.clock - this.lPress, L);
-    const c2 = this.assist(FLIPPER.rightPivot, this.rightAngle, Rt && this.rightAngle < Math.PI + FLIPPER.upAngle - 1e-3, this.clock - this.rPress, Rt);
-    const cradle = c1 || c2;
-    if (cradle !== this.cradling) {
-      this.cradling = cradle;
-      this.ball.setLinearDamping(cradle ? FEEL.cradleDamping : PHYS.ballLinearDamping);
-    }
 
     // Plunger
     const charging = playable && input.plunger && this.ballInLane();
@@ -509,83 +740,167 @@ export class Table {
       this.hazardBody.setNextKinematicTranslation({ x: this.hazardX, y: HAZARD.y });
     }
 
+    // Forgiving flipper assist (coyote window) + cradling, per ball
+    for (const b of this.balls) {
+      if (b.held > 0) continue;
+      const c1 = this.assist(b, FLIPPER.leftPivot, this.leftAngle, L && this.leftAngle > -FLIPPER.upAngle + 1e-3, this.clock - this.lPress, L);
+      const c2 = this.assist(b, FLIPPER.rightPivot, this.rightAngle, Rt && this.rightAngle < Math.PI + FLIPPER.upAngle - 1e-3, this.clock - this.rPress, Rt);
+      const cradle = c1 || c2;
+      if (cradle !== b.cradling) {
+        b.cradling = cradle;
+        b.body.setLinearDamping(cradle ? FEEL.cradleDamping : PHYS.ballLinearDamping);
+      }
+    }
+
     this.world.step(this.events);
     this.events.drainCollisionEvents((h1, h2, started) => {
       if (!started) return;
-      const other = h1 === this.ballCollider.handle ? h2 : h2 === this.ballCollider.handle ? h1 : -1;
-      const k = this.kickers.get(other);
-      if (k) this.kick(k.kind, k.i);
+      const b1 = this.byHandle.get(h1), b2 = this.byHandle.get(h2);
+      const b = b1 ?? b2;
+      if (!b || (b1 && b2)) return; // ball-ball contacts are ignored
+      const k = this.kickers.get(b1 ? h2 : h1);
+      if (k && b.held <= 0) this.kick(k.kind, k.i, b);
     });
 
-    // Speed cap
-    const v = this.ball.linvel();
-    const sp = Math.hypot(v.x, v.y);
-    if (sp > PHYS.maxSpeed) this.ball.setLinvel({ x: (v.x / sp) * PHYS.maxSpeed, y: (v.y / sp) * PHYS.maxSpeed }, true);
-
-    const p = this.ball.translation();
     for (const sl of this.slings) sl.cd = Math.max(0, sl.cd - dt);
+    this.coreCd = Math.max(0, this.coreCd - dt);
+
+    // chain clock + root access clock
+    if (this.chainT > 0) {
+      this.chainT -= dt;
+      if (this.chainT <= 0) { this.chain = 0; this.chainT = 0; }
+    }
+    if (this.multi === 'root' && this.phase === 'play') {
+      this.rootT -= dt;
+      if (this.rootT <= 0) { this.endRoot(); }
+    }
+    if (this.laneResetAt > 0 && this.clock > this.laneResetAt) {
+      this.lanes = [false, false, false];
+      this.laneResetAt = 0;
+    }
+    if (this.skillArmed && this.clock > this.skillUntil) this.skillArmed = false;
+
+    for (const b of [...this.balls]) {
+      if (this.ballStep(b, dt)) return; // a warp started
+    }
+    // ROOT ACCESS: all three keys turned, one ball in normal zone-0 play
+    if (this.phase === 'play' && this.multi === 'none' && this.zone === 0 && this.rootReady && this.balls.length === 1 && !this.holding && !this.balls[0].cradling) {
+      this.startRoot();
+    }
+  }
+
+  /** Per-ball rules. Returns true when a warp has started (stop simulating this frame). */
+  private ballStep(b: Ball, dt: number): boolean {
+    if (!this.byHandle.has(b.collider.handle)) return false; // removed earlier this tick (e.g. root access ended)
+    if (b.held > 0) {
+      b.held -= dt;
+      if (b.held <= 0) this.finishHold(b);
+      return false;
+    }
+    const v = b.body.linvel();
+    const sp = Math.hypot(v.x, v.y);
+    if (sp > PHYS.maxSpeed) b.body.setLinvel({ x: (v.x / sp) * PHYS.maxSpeed, y: (v.y / sp) * PHYS.maxSpeed }, true);
+    const p = b.body.translation();
+    b.x = p.x; b.y = p.y; b.vx = v.x; b.vy = v.y;
+    const prevX = b.px;
+    b.px = p.x;
+
     // Close the one-way gate once the ball is clear of the lane
     if (!this.gateClosed && this.phase === 'play' && p.y < GATE.closeAboveY) this.setGate(true);
     // Ball search: a motionless ball that isn't being cradled gets a free kick
-    if (this.phase === 'play' && sp < 2 && !this.cradling && !this.ballInLane()) {
-      this.stillTime += dt;
-      if (this.stillTime > GAME.ballSearchAfter) {
-        this.stillTime = 0;
+    if (this.phase === 'play' && sp < 2 && !b.cradling && !this.inLane(b)) {
+      b.still += dt;
+      if (b.still > GAME.ballSearchAfter) {
+        b.still = 0;
         this.ballSearches++;
-        this.ball.setLinvel({ x: (Math.random() - 0.5) * 40, y: -60 }, true);
+        b.body.setLinvel({ x: (Math.random() - 0.5) * 40, y: -60 }, true);
         this.showAlert('BALL SEARCH', 'info', 1.4, 1);
         this.sfx('nudge');
       }
-    } else this.stillTime = 0;
-    if (this.phase === 'play') {
-      // Lit portal: vortex pull, then capture
-      const hd = Math.hypot(p.x - WARP.hole.x, p.y - WARP.hole.y);
-      const armed = this.zone === 0 && this.warpLit && this.clock - this.warpLitAt > WARP.litGrace;
-      if (armed && hd < WARP.vortexR && hd > 0.01) {
-        const k = WARP.vortexAccel * (1 - hd / WARP.vortexR) * dt;
-        const vv = this.ball.linvel();
-        this.ball.setLinvel({ x: vv.x + ((WARP.hole.x - p.x) / hd) * k, y: vv.y + ((WARP.hole.y - p.y) / hd) * k }, true);
-      }
-      // Orbit pass by the unlit portal (ball travelling down the left orbit) charges the link
-      if (this.zone === 0 && !this.warpLit && hd < WARP.vortexR * 0.7 && this.clock > this.orbitCd) {
-        const vv = this.ball.linvel();
-        if (vv.y > 40) {
-          this.orbitCd = this.clock + 1;
-          this.addScore(WARP.orbitScore, WARP.hole.x + 6, WARP.hole.y - 5, '#5b8cff');
-          this.showAlert('LINK +1', 'info', 0.9, 1);
-          this.pushFx({ kind: 'orbit', x: WARP.hole.x, y: WARP.hole.y, nx: 1, ny: 0, color: '#5b8cff' });
-          this.chargeLink();
-        }
-      }
-      if (armed && hd < WARP.hole.r) {
-        this.warpLit = false;
-        this.warpsThisBall++;
-        this.warpCharge = 0;
-        this.ball.setTranslation({ x: WARP.hole.x, y: WARP.hole.y }, true); // sucked into the portal
-        this.shake(0, -1, 2);
-        this.showAlert('WARP!', 'warp', 1.2, 3);
-        this.pushFx({ kind: 'warp', x: WARP.hole.x, y: WARP.hole.y, nx: 0, ny: -1, color: ZONES[0].palette.accent });
-        this.sfx('warp');
-        this.beginWarp(1, 'GEOCITIES VOID');
-        return;
-      }
-      // Jackpot data-cache (zone 2 only, when lit)
-      if (this.zone === 1 && this.jackpotLit && Math.hypot(p.x - JACKPOT.x, p.y - JACKPOT.y) < JACKPOT.r) {
-        this.jackpotLit = false;
-        this.jackpotHits = 0;
-        this.hitStop = JACKPOT.hitStop;
-        this.shake(0, -1, 2);
-        this.addScore(JACKPOT.value, JACKPOT.x, JACKPOT.y - 8, '#b6ff00'); // paid at the current multiplier...
-        this.zoneMult = JACKPOT.zoneMultAfter; // ...then the zone steps up to 3x
-        this.showAlert('JACKPOT', 'jackpot', 2.4, 3);
-        this.pushFx({ kind: 'jackpot', x: JACKPOT.x, y: JACKPOT.y, nx: 0, ny: -1, color: ZONES[1].palette.accent });
-        this.sfx('jackpot');
-      }
-      // Drain
-      if (p.y > GAME.drainY && p.x < PLUNGER.laneLeft) this.drain();
-      // Ball rolled back down the lane and rests: back to serve
-      else if (this.ballInLane() && sp < 3) this.setPhase('serve');
+    } else b.still = 0;
+    if (this.phase !== 'play') return false;
+
+    const single = this.balls.length === 1 && this.multi === 'none' && this.queue === 0;
+    // Lit portal: vortex pull, then capture (single-ball zone 0 only)
+    const hd = Math.hypot(p.x - WARP.hole.x, p.y - WARP.hole.y);
+    const armed = this.zone === 0 && single && this.warpLit && this.clock - this.warpLitAt > WARP.litGrace;
+    if (armed && hd < WARP.vortexR && hd > 0.01) {
+      const k = WARP.vortexAccel * (1 - hd / WARP.vortexR) * dt;
+      const vv = b.body.linvel();
+      b.body.setLinvel({ x: vv.x + ((WARP.hole.x - p.x) / hd) * k, y: vv.y + ((WARP.hole.y - p.y) / hd) * k }, true);
     }
+    // Left orbit pass (ball travelling down the left lane): charges the link, counts as the LO shot
+    if (hd < WARP.vortexR * 0.7 && this.clock > this.orbitCd && v.y > 40) {
+      this.orbitCd = this.clock + 1;
+      if (this.zone === 0 && !this.warpLit) {
+        this.addScore(WARP.orbitScore, WARP.hole.x + 6, WARP.hole.y - 5, '#5b8cff');
+        this.showAlert('LINK +1', 'info', 0.9, 1);
+        this.chargeLink();
+      }
+      this.pushFx({ kind: 'orbit', x: WARP.hole.x, y: WARP.hole.y, nx: 1, ny: 0, color: '#5b8cff' });
+      this.shot('LO', WARP.hole.x + 6, WARP.hole.y - 7);
+    }
+    if (armed && hd < WARP.hole.r) {
+      this.warpLit = false;
+      this.warpsThisBall++;
+      this.warpCharge = 0;
+      b.body.setTranslation({ x: WARP.hole.x, y: WARP.hole.y }, true); // sucked into the portal
+      this.shake(0, -1, 2);
+      this.showAlert('WARP!', 'warp', 1.2, 3);
+      this.pushFx({ kind: 'warp', x: WARP.hole.x, y: WARP.hole.y, nx: 0, ny: -1, color: ZONES[0].palette.accent });
+      this.sfx('warp');
+      this.beginWarp(1, 'GEOCITIES VOID');
+      return true;
+    }
+
+    // Right orbit / memory-bank scoop
+    const ld = Math.hypot(p.x - LOCK.x, p.y - LOCK.y);
+    const lockOpen = this.zone === 0 && this.lockLit && this.multi === 'none' && this.locks < LOCK.banks && this.balls.length === 1;
+    if (lockOpen && ld < LOCK.pullR && ld > 0.01) {
+      const k = LOCK.pullAccel * (1 - ld / LOCK.pullR) * dt;
+      const vv = b.body.linvel();
+      b.body.setLinvel({ x: vv.x + ((LOCK.x - p.x) / ld) * k, y: vv.y + ((LOCK.y - p.y) / ld) * k }, true);
+    }
+    if (lockOpen && ld < LOCK.r) {
+      this.holdBall(b);
+      return false;
+    }
+    if (ld < LOCK.shotR && this.clock > this.roCd && sp > 40) {
+      this.roCd = this.clock + 1;
+      this.pushFx({ kind: 'orbit', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[this.zone].palette.primary });
+      this.shot('RO', LOCK.x - 6, LOCK.y - 7);
+    }
+
+    // WWW rollover lanes across the top of the arch
+    if (p.y < SKILL.laneY + 3) {
+      SKILL.laneX.forEach((lx, i) => {
+        if ((prevX - lx) * (p.x - lx) < 0) this.rollLane(i, lx);
+      });
+    }
+
+    // Jackpot data-cache (zone 2 only, when lit)
+    if (this.zone === 1 && this.jackpotLit && Math.hypot(p.x - JACKPOT.x, p.y - JACKPOT.y) < JACKPOT.r) {
+      this.jackpotLit = false;
+      this.jackpotHits = 0;
+      this.hitStop = JACKPOT.hitStop;
+      this.shake(0, -1, 2);
+      this.addScore(JACKPOT.value, JACKPOT.x, JACKPOT.y - 8, '#b6ff00'); // paid at the current multiplier...
+      this.zoneMult = JACKPOT.zoneMultAfter; // ...then the zone steps up to 3x
+      this.zoneJackpots++;
+      this.showAlert('JACKPOT', 'jackpot', 2.4, 3);
+      this.pushFx({ kind: 'jackpot', x: JACKPOT.x, y: JACKPOT.y, nx: 0, ny: -1, color: ZONES[1].palette.accent });
+      this.sfx('jackpot');
+      this.playAnim('jackpot', 1.8);
+      this.zoom = Math.max(this.zoom, 0.7);
+    }
+    // Drain
+    if (p.y > GAME.drainY && p.x < PLUNGER.laneLeft) {
+      this.drainBall(b);
+    } else if (this.inLane(b) && sp < 3 && this.balls.length === 1) {
+      // Ball rolled back down the lane and rests: back to serve
+      this.setPhase('serve');
+    }
+    return false;
   }
 
   private approach(cur: number, target: number, dt: number): number {
@@ -600,9 +915,9 @@ export class Table {
    *  physical contact, wider within the coyote window after the press) is pulled toward the flipper's
    *  tip speed so near-misses still become shots. Returns true when the ball should be cradled. */
   private assist(
-    pivot: { x: number; y: number }, angle: number, rising: boolean, pressAge: number, held: boolean,
+    b: Ball, pivot: { x: number; y: number }, angle: number, rising: boolean, pressAge: number, held: boolean,
   ): boolean {
-    const p = this.ball.translation();
+    const p = b.body.translation();
     const dx = p.x - pivot.x, dy = p.y - pivot.y;
     const c = Math.cos(angle), s = Math.sin(angle);
     const along = dx * c + dy * s;
@@ -612,7 +927,7 @@ export class Table {
     const dist = dx * nx + dy * ny;
     if (dist < 0) return false;
     const contact = PHYS.ballRadius + FLIPPER.radius;
-    const v = this.ball.linvel();
+    const v = b.body.linvel();
     const vn = v.x * nx + v.y * ny;
     if (rising && dist > contact + 0.1) {
       const reach = pressAge < FEEL.coyote ? FEEL.assistMarginCoyote : FEEL.assistMargin;
@@ -620,7 +935,7 @@ export class Table {
         const target = FLIPPER.upSpeed * along * FEEL.assistGain;
         if (vn < target) {
           const dv = (target - vn) * FEEL.assistFrac;
-          this.ball.setLinvel({ x: v.x + nx * dv, y: v.y + ny * dv }, true);
+          b.body.setLinvel({ x: v.x + nx * dv, y: v.y + ny * dv }, true);
         }
       }
     }
@@ -639,25 +954,32 @@ export class Table {
     return this.combo;
   }
 
-  private kick(kind: 'bumper' | 'sling', i: number): void {
-    const p = this.ball.translation();
-    const v = this.ball.linvel();
+  private kick(kind: 'bumper' | 'sling' | 'core', i: number, b: Ball): void {
+    const p = b.body.translation();
+    const v = b.body.linvel();
     const boost = this.overclock ? COMBO.overclockKick : 1;
+    if (kind === 'core') {
+      if (this.coreCd > 0) return;
+      this.coreCd = CORE.cooldown;
+      this.hitCore(b, p, v, boost);
+      return;
+    }
     if (kind === 'bumper') {
       const combo = this.registerHit();
-      const b = this.bumpers[i];
-      let dx = p.x - b.x, dy = p.y - b.y;
+      const bu = this.bumpers[i];
+      let dx = p.x - bu.x, dy = p.y - bu.y;
       const d = Math.hypot(dx, dy) || 1;
       dx /= d; dy /= d;
       const sp = Math.min(PHYS.maxSpeed, Math.max(BUMPER.minKick, Math.hypot(v.x, v.y) * 0.9 + 35) * boost);
-      this.ball.setLinvel({ x: dx * sp, y: dy * sp }, true);
-      b.flash = 1;
-      this.pushFx({ kind: 'bumper', x: b.x + dx * b.r, y: b.y + dy * b.r, nx: dx, ny: dy, color: b.color, cx: b.x, cy: b.y });
+      b.body.setLinvel({ x: dx * sp, y: dy * sp }, true);
+      bu.flash = 1;
+      this.pushFx({ kind: 'bumper', x: bu.x + dx * bu.r, y: bu.y + dy * bu.r, nx: dx, ny: dy, color: bu.color, cx: bu.x, cy: bu.y });
       this.shake(dx, dy, 0.9 + sp / 150);
       this.bumperHits++;
       if (this.bumperHits % BUMPER.hitsPerMultiplier === 0 && this.multiplier < BUMPER.maxMultiplier) this.multiplier++;
-      this.addScore(BUMPER.score, b.x, b.y - b.r - 2, b.color);
+      this.addScore(BUMPER.score, bu.x, bu.y - bu.r - 2, bu.color);
       this.sfx('bumper', combo);
+      if (this.multi === 'root') this.rootT = Math.min(ROOT.duration, this.rootT + ROOT.bumperBonus);
       this.chargeObjectives();
     } else {
       const s = this.slings[i];
@@ -672,7 +994,7 @@ export class Table {
       const vn = v.x * s.nx + v.y * s.ny;
       let vx = v.x, vy = v.y;
       if (vn < 0) { vx -= vn * s.nx; vy -= vn * s.ny; }
-      this.ball.setLinvel({ x: vx + s.nx * SLING.kick * boost, y: vy + s.ny * SLING.kick * boost }, true);
+      b.body.setLinvel({ x: vx + s.nx * SLING.kick * boost, y: vy + s.ny * SLING.kick * boost }, true);
       s.flash = 1;
       this.pushFx({ kind: 'sling', x: p.x - s.nx * front, y: p.y - s.ny * front, nx: s.nx, ny: s.ny, color: ZONES[this.zone].palette.secondary });
       this.shake(s.nx, s.ny, 0.8);
@@ -707,22 +1029,304 @@ export class Table {
     }
   }
 
+  // ---------- core tower ----------
+  private hitCore(b: Ball, p: { x: number; y: number }, v: { x: number; y: number }, boost: number): void {
+    let dx = p.x - CORE.x, dy = p.y - CORE.y;
+    const d = Math.hypot(dx, dy) || 1;
+    dx /= d; dy /= d;
+    const sp = Math.min(PHYS.maxSpeed, Math.max(CORE.minKick, Math.hypot(v.x, v.y) * 0.8 + 25) * boost);
+    b.body.setLinvel({ x: dx * sp, y: dy * sp }, true);
+    this.coreFlash = 1;
+    this.coreHits++;
+    const combo = this.registerHit();
+    this.pushFx({ kind: 'core', x: p.x - dx * 2.2, y: p.y - dy * 2.2, nx: dx, ny: dy, color: ZONES[this.zone].palette.accent, cx: CORE.x, cy: CORE.y });
+    this.shake(dx, dy, 1.1 + sp / 200);
+    this.addScore(CORE.score, CORE.x, CORE.y - 8, ZONES[this.zone].palette.accent);
+    this.sfx('core', combo);
+    if (this.multi === 'root') this.rootT = Math.min(ROOT.duration, this.rootT + ROOT.bumperBonus);
+    if (this.zone === 0) this.advanceCore();
+    else this.chargeObjectives();
+    this.shot('CORE', CORE.x, CORE.y - 10);
+  }
+
+  /** One more hit toward breaching the core (lights the lock scoop). */
+  private advanceCore(): void {
+    if (this.lockLit || this.multi !== 'none' || this.locks >= LOCK.banks) return;
+    this.coreProgress++;
+    if (this.coreProgress >= CORE.hitsPerLock) {
+      this.lockLit = true;
+      this.breaches++;
+      this.showAlert('CORE BREACHED! LOCK IS LIT', 'jackpot', 2.4, 3, true);
+      this.playAnim('breach', 1.6);
+      this.sfx('breach');
+      this.pushFx({ kind: 'breach', x: CORE.x, y: CORE.y, nx: 0, ny: -1, color: ZONES[0].palette.accent, cx: CORE.x, cy: CORE.y });
+      this.shake(0, -1, 2);
+      this.zoom = Math.max(this.zoom, 0.55);
+      this.sayAfter('breach', 1.7, 2);
+    } else {
+      this.sfx('crack', this.coreProgress);
+      if (this.coreProgress === 1) this.say('core1', 1);
+    }
+  }
+
+  // ---------- shots + combo chain ----------
+  private shot(id: ShotId, x: number, y: number): void {
+    const idx = SHOT_ORDER.indexOf(id);
+    if (this.multi === 'mb') {
+      if (this.mbSuper) {
+        if (id === 'CORE') this.superJackpot(x, y);
+      } else if (!this.mbDone[idx]) {
+        this.mbDone[idx] = true;
+        const val = this.jackpotValue;
+        this.addScore(val, x, y, '#ffe95c');
+        this.showAlert(`JACKPOT ${val * this.totalMult}`, 'jackpot', 2, 4);
+        this.playAnim('jackpot', 1.6, val);
+        this.sfx('jackpot');
+        this.hitStop = JACKPOT.hitStop;
+        this.shake(0, -1, 2);
+        this.zoom = Math.max(this.zoom, 0.6);
+        this.pushFx({ kind: 'jackpot', x, y: y + 6, nx: 0, ny: -1, color: '#ffe95c' });
+        this.say('jackpot', 4, true);
+        if (this.mbDone.every(Boolean)) {
+          this.mbSuper = true;
+          this.sayAfter('superJp', 1.7, 4);
+        }
+      }
+    } else if (this.multi === 'root') {
+      this.addScore(ROOT.shot, x, y, '#ff2bd6');
+      this.sfx('chain', 6);
+    }
+    // the chain: shoot the flashing light, then the next one, before the clock runs out
+    if (this.chainT <= 0) this.chain = 0;
+    if (id === this.litShot) {
+      this.chain++;
+      this.litShot = SHOT_ORDER[(idx + 1) % SHOT_ORDER.length];
+      this.chainT = CHAIN.window;
+      const step = Math.min(this.chain, CHAIN.maxStep);
+      this.addScore(CHAIN.base * step, x, y - 3.5, '#ffe95c');
+      if (this.multi === 'none') this.showAlert(`CHAIN X${this.chain}`, 'good', 1.3, 2);
+      this.sfx('chain', this.chain);
+      if (this.chain >= 3 && this.chain % 3 === 0) this.say('chain', 1);
+    } else {
+      this.addScore(100, x, y - 3.5, '#9fb4ff');
+    }
+  }
+
+  private superJackpot(x: number, y: number): void {
+    this.mbSuper = false;
+    this.mbDone = [false, false, false];
+    const val = MULTI.superJackpot + MULTI.jackpotStep * this.mbLevel * 2;
+    this.mbLevel++;
+    this.addScore(val, x, y, '#ffffff');
+    this.showAlert(`SUPER JACKPOT ${val * this.totalMult}`, 'jackpot', 2.6, 5);
+    this.playAnim('jackpot', 2.2, val);
+    this.sfx('mbstart');
+    this.hitStop = JACKPOT.hitStop * 1.5;
+    this.shake(0, -1, 2.2);
+    this.zoom = 1;
+    this.pushFx({ kind: 'jackpot', x, y: y + 6, nx: 0, ny: -1, color: '#ffffff' });
+  }
+
+  private rollLane(i: number, lx: number): void {
+    if (this.lanes[i]) return;
+    this.lanes[i] = true;
+    this.laneFlash[i] = 1;
+    this.addScore(50, lx, SKILL.laneY + 6, '#9fb4ff');
+    this.sfx('lane', i);
+    if (this.skillArmed) this.awardSkill();
+    if (this.lanes.every(Boolean)) {
+      this.laneResetAt = this.clock + 0.9;
+      this.addScore(1000, 40, SKILL.laneY + 8, '#ffe95c');
+    }
+  }
+
+  private awardSkill(): void {
+    this.skillArmed = false;
+    this.skillFlash = 1;
+    this.addScore(SKILL.score, 40, SKILL.laneY + 12, '#ffe95c');
+    this.showAlert('SKILL SHOT', 'jackpot', 2.2, 4);
+    this.playAnim('skill', 1.9);
+    this.sfx('skill');
+    this.shake(0, 1, 1.6);
+    this.zoom = Math.max(this.zoom, 0.5);
+    this.pushFx({ kind: 'skill', x: 40, y: SKILL.laneY + 4, nx: 0, ny: 1, color: '#ffe95c' });
+    this.advanceCore();
+    this.sayAfter('skill', 1.9, 3);
+  }
+
+  // ---------- lock scoop -> multiball ----------
+  private holdBall(b: Ball): void {
+    b.body.setTranslation({ x: LOCK.x, y: LOCK.y }, true);
+    b.body.setLinvel({ x: 0, y: 0 }, true);
+    b.body.setEnabled(false);
+    b.x = LOCK.x; b.y = LOCK.y; b.vx = 0; b.vy = 0;
+    const third = this.locks + 1 >= LOCK.banks;
+    b.held = b.heldDur = third ? LOCK.hold + 0.2 : LOCK.hold;
+    this.sfx('lockhold', this.locks + 1);
+    this.playAnim('lock', b.heldDur + 0.9, this.locks + 1);
+    this.pushFx({ kind: 'lock', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[0].palette.accent });
+    this.shake(-1, 0, 1.4);
+    this.zoomX = LOCK.x; this.zoomY = LOCK.y;
+    this.alert = null;
+  }
+
+  private finishHold(b: Ball): void {
+    this.locks++;
+    this.lockLit = false;
+    this.coreProgress = 0;
+    this.addScore(LOCK.score, LOCK.x - 6, LOCK.y - 4, ZONES[0].palette.accent);
+    this.sfx('lock');
+    this.shake(-1, 0, 2);
+    this.zoom = Math.max(this.zoom, 0.9);
+    if (this.locks >= LOCK.banks) {
+      this.startMultiball(b);
+    } else {
+      this.showAlert(`BANK ${this.locks}/${LOCK.banks} LOCKED`, 'good', 2, 3);
+      this.sayAfter('lock', 2, 1);
+      this.spawnBall(); // clears the scoop ball, serves a fresh one to the plunger
+      this.tilt = 0; // a fresh ball is never born tilted
+      this.tilted = false;
+      this.warned = false;
+      this.setPhase('serve');
+    }
+  }
+
+  private startMultiball(held: Ball): void {
+    this.removeBall(held);
+    this.multi = 'mb';
+    this.mbDone = [false, false, false];
+    this.mbSuper = false;
+    this.mbPlayed++;
+    this.mbSaveUntil = this.clock + MULTI.saveTime;
+    this.addFeedBall();
+    this.queue = LOCK.banks - 1;
+    this.queueT = MULTI.releaseGap;
+    this.showAlert('OVERCLOCK MULTIBALL', 'jackpot', 2.8, 5);
+    this.playAnim('mb', 2.8);
+    this.sfx('mbstart');
+    this.zoom = 1;
+    this.shake(-1, 0, 2.2);
+    this.sayAfter('mb', 2.9, 4);
+  }
+
+  private endMultiball(): void {
+    this.multi = 'none';
+    this.mbSuper = false;
+    this.mbDone = [false, false, false];
+    this.locks = 0;
+    this.lockLit = false;
+    this.coreProgress = 0;
+    this.queue = 0;
+    this.sfx('mbend');
+    this.showAlert('MULTIBALL OVER', 'warn', 1.8, 3);
+    this.sayAfter('mbEnd', 1.9, 2);
+  }
+
+  // ---------- ROOT ACCESS wizard mode ----------
+  private startRoot(): void {
+    this.multi = 'root';
+    this.rootT = ROOT.duration;
+    this.rootRuns++;
+    this.rootStartScore = this.score;
+    this.mbPlayed = 0; // the three keys are spent
+    this.breaches = 0;
+    this.zoneJackpots = 0;
+    this.lockLit = false;
+    this.coreProgress = 0;
+    this.queue = 2;
+    this.queueT = 0.6;
+    this.showAlert('ROOT ACCESS', 'jackpot', 3, 5);
+    this.playAnim('root', 3);
+    this.sfx('root');
+    this.zoom = 1;
+    this.shake(0, -1, 2.2);
+    this.dangerPulse = 1;
+    this.sayAfter('root', 3.1, 5);
+  }
+
+  private endRoot(): void {
+    this.multi = 'none';
+    this.queue = 0;
+    for (const b of [...this.balls.slice(1)]) this.removeBall(b);
+    const bonus = ROOT.bonus * this.rootRuns;
+    this.gain(bonus);
+    const got = this.score - this.rootStartScore;
+    this.showAlert(`ROOT SECURED +${got}`, 'jackpot', 3, 5, true);
+    this.playAnim('rootend', 2.6, got);
+    this.sfx('rootend');
+    this.zoom = 0.8;
+    this.sayAfter('rootEnd', 3, 2);
+  }
+
+  /** A SysOp line that appears after a full-DMD animation has finished. */
+  private sayAfter(key: SysopKey, delay: number, prio: number): void {
+    this.pendingSay = { key, t: this.clock + delay, prio };
+  }
+
+  // ---------- scoring ----------
+  private gain(pts: number): void {
+    this.score += pts;
+    while (this.replayIdx < REPLAY.scores.length && this.score >= REPLAY.scores[this.replayIdx]) {
+      this.replayIdx++;
+      this.awardReplay();
+    }
+  }
+
+  /** Replay knocker: an extra ball. */
+  private awardReplay(): void {
+    this.ballsLeft++;
+    this.extraBalls++;
+    this.showAlert('REPLAY! EXTRA BALL', 'jackpot', 3, 5);
+    this.playAnim('knock', 2.4);
+    this.sfx('knock');
+    this.shake(0, 1, 2.2);
+    this.zoom = Math.max(this.zoom, 0.7);
+    this.pushFx({ kind: 'knock', x: 40, y: 80, nx: 0, ny: -1, color: '#ffffff' });
+    this.sayAfter('replay', 2.5, 4);
+  }
+
   private addScore(base: number, x: number, y: number, color: string): void {
     const pts = base * this.totalMult;
-    this.score += pts;
+    this.gain(pts);
     if (this.zone === 1) this.bank += pts;
     this.popups.push({ x, y, text: `+${pts}`, color, t: 0 });
   }
 
-  private drain(): void {
+  // ---------- draining ----------
+  private drainBall(b: Ball): void {
     this.sfx('drain');
     this.shake(0, 1, 1.2);
-    this.ball.setLinvel({ x: 0, y: 0 }, true);
+    // ROOT ACCESS: every drain costs time, the ball is fired straight back in
+    if (this.multi === 'root') {
+      this.addFeedBall();
+      this.removeBall(b);
+      this.rootT -= ROOT.drainPenalty;
+      this.showAlert(`DRAIN -${ROOT.drainPenalty}S`, 'warn', 1.2, 4);
+      this.dangerPulse = 1;
+      if (this.rootT <= 0) this.endRoot();
+      return;
+    }
+    if (this.multi === 'mb') {
+      if (this.clock < this.mbSaveUntil) { // early multiball drains are saved
+        this.addFeedBall();
+        this.removeBall(b);
+        this.showAlert('BALL SAVED', 'good', 1.4, 3);
+        return;
+      }
+      if (this.balls.length + this.queue > 1) {
+        this.removeBall(b);
+        if (this.balls.length + this.queue === 1) this.endMultiball();
+        return;
+      }
+      this.endMultiball(); // last ball: falls through to a normal loss
+    }
+    b.body.setLinvel({ x: 0, y: 0 }, true);
     // Ball save: an early drain gives the ball straight back (once per ball, not when tilted)
     if (this.zone === 0 && !this.tilted && this.clock < this.ballSaveUntil) {
       this.saveUsed = true;
       this.ballSaveUntil = 0;
       this.showAlert('BALL SAVED', 'good', 2, 3);
+      this.say('save', 1);
       this.spawnBall();
       this.setPhase('serve');
       return;
@@ -731,7 +1335,7 @@ export class Table {
     if (this.zone === 1 && !this.tilted) {
       // Drain in the warp zone: bank the bonus and return to the main table; the ball is NOT lost.
       const bonus = WARP.returnBonus + Math.floor(this.bank * WARP.bankShare);
-      this.score += bonus;
+      this.gain(bonus);
       this.bank = 0;
       this.warpCharge = 0;
       this.warpLit = false;
@@ -743,9 +1347,9 @@ export class Table {
       this.beginWarp(0, `BANK +${bonus}`);
       return;
     }
+    this.say(this.clock - this.launchedAt < 6 ? 'drainFast' : 'drain', 2, true);
     this.ballsLeft--;
     this.timer = GAME.respawnDelay;
     this.setPhase('drained');
   }
 }
-

@@ -193,3 +193,54 @@ export const WALLS: [number, number][][] = [
   // right inlane guide
   [[60.6, 140], [80, 122]],
 ];
+
+// ---------- Barroom ruleset (core tower, lock -> multiball, root access, skill shot, replay) ----------
+export type ShotId = 'LO' | 'RO' | 'CORE';
+export const SHOT_ORDER: ShotId[] = ['LO', 'RO', 'CORE'];
+
+/** The centre "Server Tower" bash toy. Static convex hull with a pointed top (so a ball can never rest on it). */
+export const CORE = {
+  x: 40, y: 77,
+  hull: [ // relative to (x, y)
+    { x: 0, y: -5 }, { x: 4.6, y: -1.4 }, { x: 4.6, y: 5 }, { x: -4.6, y: 5 }, { x: -4.6, y: -1.4 },
+  ],
+  hitsPerLock: 3, // direct hits that breach the core and light the lock
+  score: 250,
+  minKick: 70,
+  cooldown: 0.1,
+};
+
+/** Memory-bank scoop on the right orbit (mirror of the warp portal). */
+export const LOCK = {
+  x: 72, y: 54, r: 3.8, // capture radius (lit lock only)
+  pullR: 9, pullAccel: 240,
+  shotR: 6.5, // ball passing within this counts as a right-orbit shot
+  hold: 1.0, // s of "stop-and-go" suspense with the ball held in the scoop
+  banks: 3,
+  score: 1000,
+  feed: { x: 70.5, y: 58 }, // where freed / saved balls re-enter play
+};
+
+export const MULTI = {
+  releaseGap: 0.45, // s between balls released from the scoop
+  saveTime: 12, // s of ball save at the start of multiball
+  jackpot: 5000, // base jackpot (x totalMult)
+  jackpotStep: 2500, // added per completed round
+  superJackpot: 25000,
+};
+
+export const ROOT = {
+  duration: 35, // s of frenzy
+  drainPenalty: 3, // s lost per drained ball (it is re-fired automatically)
+  bumperBonus: 0.35, // s gained per bumper hit
+  mult: 3, // score multiplier while ROOT ACCESS is live
+  shot: 2000, // every orbit / core shot pays this (x totalMult)
+  bonus: 10000, // x number of ROOT runs
+  coreBreaches: 3, // key 3 of 3: breach the core this many times
+};
+
+export const CHAIN = { window: 7, base: 500, maxStep: 8 };
+
+export const SKILL = { bandW: 0.15, score: 5000, laneY: 9, laneX: [32, 40, 48], window: 5 };
+
+export const REPLAY = { scores: [25000, 100000] };

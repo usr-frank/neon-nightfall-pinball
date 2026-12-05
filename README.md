@@ -4,7 +4,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 
 ## Play
 
-- **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; the screen edge glows when pressed). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch).
+- **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; the screen edge glows when pressed). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch). **You plunge every ball yourself** - watch the green band on the power gauge (see *Skill shot*).
 - **Nudge:** swipe up, or tap the top edge of the table (left / centre / right pushes the ball the other way). Nudge too much and the **tilt meter** fills: *TILT WARNING*, then *SYSTEM TILT* kills your flippers for that ball.
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
 - **Pause:** tap the `[||]` button at the top-right of the backglass (or `P`/`Esc`). The game also pauses by itself when you switch apps or take a call.
@@ -16,6 +16,18 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 1. Charge the link in **Neon Street Grid**: every bumper hit, and every shot round the left orbit past the portal, adds one. Three lights the **hyperlink portal** on the left orbit ("WARP READY"). Link progress carries over between balls.
 2. Shoot the left orbit again: the lit portal pulls the ball in for a dial-up hyperspace jump to **Mainframe Core / GeoCities Void**: new colours, a new 4-bumper layout, a sweeping FIREWALL hazard, a 2x score multiplier, and a **JACKPOT** data-cache (lights after 4 bumper hits, pays 2500 and raises the zone to 3x).
 3. Draining in the Void does not cost a ball. You return to the main table with a bank bonus (1000 + half of what you scored in the Void). Each further warp on the same ball needs 3 more charges (3, 6, 9...). Tilting in the Void forfeits the bank and the ball.
+
+### Barroom rules: shoot the flashing light
+The playfield tells you what to do: the arrow inserts chase toward the next shot you should make.
+- **Shot chain:** left orbit -> right orbit -> the centre **CORE**, in that order. Each lit shot you make extends the **CHAIN** (a timer bar counts down) and pays more (500 x chain, up to x8). A wrong shot still pays a little but doesn't advance it.
+- **The CORE** (glowing server tower in the middle) takes direct hits, cracking more each time. Three hits **breach** it and light the **LOCK** (the memory-bank scoop on the right orbit).
+- **Lock -> Multiball:** shoot the lit right orbit and the ball is caught in the scoop - the machine holds its breath for a second (camera push-in, rising tension, DMD loading a memory bank) - then a fresh ball is served. Lock three balls for **OVERCLOCK MULTIBALL**: three balls, a 12 s ball save, and flashing jackpot shots (left orbit, right orbit, core). Collect all three to light the **SUPER JACKPOT** on the core.
+- **ROOT ACCESS** (wizard mode): earn three keys - play a multiball (L), breach the core three times (C), collect a Mainframe jackpot (M) - and the next ball in normal play explodes into a 35 s, 3-ball, x3 score frenzy. Drains cost 3 s but the ball is fired straight back in.
+- **Skill shot:** each ball, a green band lights up on the plunger gauge. Release inside it and the ball's first roll over the **WWW** lanes at the top pays 5000 and charges the core.
+- **Replay knocker:** score 25,000 (and 100,000) and the machine knocks loudly and gives you an **extra ball**.
+- **Arcade initials:** a top-5 score lets you enter three-letter initials (tap the arrows, or type) and shows the leaderboard.
+- **The SysOp:** the machine talks back on the dot-matrix display - fast drains, nudges, skill shots, multiballs - with 90s hacker attitude.
+- **Feel:** every mechanical event has layered synth transients, camera recoil and (on Android) vibration.
 
 ### Look & feel
 - **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.

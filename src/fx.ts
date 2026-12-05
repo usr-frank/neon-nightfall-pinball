@@ -74,6 +74,33 @@ export class Fx {
         for (let i = 0; i < 30; i++) this.confetti(e.x, e.y, -1.57, 3.8, mix);
         this.ripple(e.x, e.y, 4, 26, pal.accent, 0.7);
         break;
+      case 'core': // metal sparks fly off the tower, shock ring around it
+        for (let i = 0; i < 14; i++) this.spark(e.x, e.y, ang, 1.0, i % 2 ? e.color : '#ffffff', 30, 100);
+        for (let i = 0; i < 6; i++) this.confetti(e.x, e.y, ang, 2.2, mix);
+        this.ripple(e.cx ?? e.x, e.cy ?? e.y, 4, 13, e.color, 0.4);
+        break;
+      case 'breach': // the core bursts open
+        for (let i = 0; i < 44; i++) this.spark(e.x, e.y, (i / 44) * 6.28, 0.2, i % 2 ? e.color : '#ffffff', 40, 130);
+        for (let i = 0; i < 24; i++) this.confetti(e.x, e.y, -1.57, 5, mix);
+        this.ripple(e.x, e.y, 3, 24, e.color, 0.6);
+        this.ripple(e.x, e.y, 3, 16, '#ffffff', 0.4);
+        break;
+      case 'lock': // ball swallowed by the scoop: sparks implode, rings
+        for (let i = 0; i < 20; i++) this.spark(e.x + Math.cos(i) * 5, e.y + Math.sin(i) * 5, Math.atan2(-Math.sin(i), -Math.cos(i)), 0.2, i % 2 ? e.color : '#ffffff', 25, 70);
+        this.ripple(e.x, e.y, 10, 2, e.color, 0.6);
+        this.ripple(e.x, e.y, 6, 14, '#ffffff', 0.4);
+        break;
+      case 'release': // ball pops out of the scoop
+        for (let i = 0; i < 16; i++) this.spark(e.x, e.y, Math.PI + (Math.random() - 0.5) * 1.6, 0.4, i % 2 ? pal.accent : '#ffffff', 30, 90);
+        for (let i = 0; i < 6; i++) this.confetti(e.x, e.y, Math.PI, 1.8, mix);
+        this.ripple(e.x, e.y, 2, 11, pal.accent, 0.4);
+        break;
+      case 'skill':
+      case 'knock':
+        for (let i = 0; i < 46; i++) this.spark(e.x + (Math.random() - 0.5) * 26, e.y, (i / 46) * 6.28, 0.25, i % 2 ? e.color : pal.accent, 30, 120);
+        for (let i = 0; i < 34; i++) this.confetti(e.x + (Math.random() - 0.5) * 30, e.y, 1.57, 4.5, ['#ffe95c', ...mix]);
+        this.ripple(e.x, e.y, 4, 30, e.color, 0.7);
+        break;
     }
   }
 
