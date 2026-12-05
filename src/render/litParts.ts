@@ -24,6 +24,8 @@ export const HERO_ATLAS = {
 } as const;
 
 export interface AtlasFrame { readonly x: number; readonly y: number; readonly w: number; readonly h: number }
+/** Atlas size in px and its density (px per world unit). */
+export interface AtlasMeta { readonly w: number; readonly h: number; readonly pxPerUnit: number }
 
 const vertex = /* glsl */ `
 in vec2 aPosition;
@@ -110,7 +112,7 @@ export class LitParts {
   private program: GlProgram;
   private parts: Mesh<Geometry, Shader>[] = [];
 
-  constructor(private color: Texture, private maps: Texture, look: PartLook) {
+  constructor(private color: Texture, private maps: Texture, look: PartLook, private atlas: AtlasMeta = HERO_ATLAS) {
     this.geometry = new Geometry({ attributes: { aPosition: [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5] }, indexBuffer: [0, 1, 2, 0, 2, 3] });
     this.lights = new UniformGroup({
       uLightPos: { value: this.pos, type: 'vec4<f32>', size: MAX_PART_LIGHTS },
@@ -137,7 +139,7 @@ export class LitParts {
     this.parts.push(mesh);
     const U = u.uniforms as Record<string, Float32Array>;
     const frame = (fr: AtlasFrame): void => {
-      const A = HERO_ATLAS;
+      const A = this.atlas;
       U.uFrame[0] = fr.x / A.w; U.uFrame[1] = fr.y / A.h; U.uFrame[2] = fr.w / A.w; U.uFrame[3] = fr.h / A.h;
       U.uSize[0] = fr.w / A.pxPerUnit; U.uSize[1] = fr.h / A.pxPerUnit;
       mesh.scale.set(U.uSize[0], U.uSize[1]);

@@ -139,6 +139,9 @@ export class PlayfieldSurface {
 
   setBase(tex: Texture): void { this.shader.resources.uBase = tex.source; }
 
+  /** Swap the occlusion map (alpha = occlusion over the whole table), e.g. for the Blender-baked one. */
+  setAo(tex: Texture): void { this.shader.resources.uAo = tex.source; }
+
   /** Swap the surface tile (R height, G traces, B albedo); `tileUnits` = world units one tile repeat spans. */
   setDetail(tex: Texture, tileUnits: number, w: number, h: number): void {
     tex.source.addressMode = 'repeat';

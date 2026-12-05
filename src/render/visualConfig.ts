@@ -130,6 +130,12 @@ export const visualConfig = {
      */
     hero: { enabled: true, diffuse: 0.75, specular: 1.1 },
     /**
+     * Blender-baked table hardware (assets/blender/build_table.py): `table-rails` + `table-rails-maps` (steel rails and
+     * chrome posts, lit like the hero parts) replace the drawn rails, `table-ao` replaces the playfield's canvas AO.
+     * Read when the art decodes (not switchable at runtime).
+     */
+    table: { enabled: true },
+    /**
      * Animated backglass (backglass.ts, `backglass` + `backglass-maps` from assets/blender/build_backglass.py) behind
      * the header: blinking windows / LEDs, sweeping beams, floor pulses. `gain` = brightness, `giDip` = how much a big
      * coil (GI dip) dims it.

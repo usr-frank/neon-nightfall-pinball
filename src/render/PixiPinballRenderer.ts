@@ -163,6 +163,12 @@ export class PixiPinballRenderer implements PinballRenderer {
   private heroParts: { core: LitPart; scoop: LitPart; turbine: LitPart; plunger: LitPart } | null = null;
   private heroGlow: { core: Sprite; coreFrames: Texture[]; plunger: Sprite } | null = null;
   private heroStage = -1;
+  /** Blender-baked table hardware (build_table.py): lit rails + posts over the drawn rails, and the baked AO. */
+  private tableParts: LitParts | null = null;
+  private railsGfx: Graphics | null = null;
+  private aoGfx: Graphics | null = null;
+  private tableAo = false;
+  private snapLayout: TableStaticLayout | null = null;
   /** Animated Blender backglass behind the header (backglass.ts); the flat panel until `backglass*` decode. */
   private backglass: Backglass | null = null;
   private hudPanel: Graphics | null = null;
@@ -407,6 +413,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.faceTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     this.destroyHero();
+    this.tableParts?.destroy();
+    this.tableParts = null;
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     this.surface = null; // destroyed with the stage
     this.fxp?.destroy(); this.fxp = null; // its sprites + atlas frames (the atlas source goes with artTex)
@@ -522,6 +530,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   }
 
   private build(L: TableStaticLayout): void {
+    this.snapLayout = L;
     this.built = true;
     const T = this.tex;
     const { bg, insert, structure, emissive, ball } = this.layers;
@@ -532,6 +541,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.playfield.setSize(L.width, L.height);
     this.buildSurface(L);
     const ao = new Graphics();
+    this.aoGfx = ao;
     for (const line of L.walls) { // soft AO along every rail, then the hard cast shadow
       for (const [w, a] of [[3.2, 0.18], [1.8, 0.32]] as const) {
         ao.moveTo(line[0].x + SHADOW.x, line[0].y + SHADOW.y);
@@ -607,6 +617,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       path(0.42, 0.66).stroke({ width: 0.22, color: 0x000000, alpha: 0.7, join: 'round', cap: 'round' });
     }
     structure.addChild(rails);
+    this.railsGfx = rails;
 
     // slingshots: printed plastic body, chrome posts, rubber band on the kicking face
     for (const sl of L.slings) {
@@ -859,7 +870,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       // a thin LED channel set into the rail crown: tight halo, coloured strip, white-hot core
       this.tubes.stroke({ width: 1.3, color: 0xffffff, alpha: 0.1, join: 'round', cap: 'round' });
       this.tubes.stroke({ width: 0.42, color: 0xffffff, join: 'round', cap: 'round' });
-      this.tubeCore.stroke({ width: 0.13, color: 0xffffff, alpha: 0.95, join: 'round', cap: 'round' });
+      // >= ~1.5 device px on a phone: the bloomed layer renders without MSAA, a thinner core broke into dashes
+      this.tubeCore.stroke({ width: 0.2, color: 0xffffff, alpha: 0.85, join: 'round', cap: 'round' });
     }
     emissive.addChildAt(this.tubes, 0);
     emissive.addChildAt(this.tubeCore, 1);
@@ -949,6 +961,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.applyFxArt();
     this.applyHeroArt();
     this.applyBackglassArt();
+    this.applyTableArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
@@ -1045,6 +1058,47 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
   }
 
+  /** Blender-baked table: the AO map replaces the canvas-baked one (and the drawn rail / sling / core shadows), the
+   *  lit rails + posts replace the drawn rails (the neon strip stays on top, in the rails' LED channel). */
+  private applyTableArt(): void {
+    const T = visualConfig.pixi.table;
+    if (!T.enabled) return;
+    const L = this.snapLayout;
+    if (!this.tableAo && this.surface && L) {
+      const img = art('table-ao');
+      if (img) {
+        const t = Texture.from({ resource: img, label: 'nnp.art.table-ao', autoGenerateMipmaps: false, scaleMode: 'linear' }, true);
+        this.artTex.set('table-ao', t);
+        this.surface.setAo(t);
+        this.tableAo = true;
+        // the bake has the rails', slings' and core's shadows: keep only what it doesn't know (wireform, lane recess)
+        const ao = this.aoGfx!;
+        ao.clear();
+        this.rampPath(L, ao, 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
+        ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
+      }
+    }
+    if (this.tableParts || !this.railsGfx) return;
+    const cImg = art('table-rails'), mImg = art('table-rails-maps');
+    if (!cImg || !mImg) return;
+    const mk = (img: HTMLImageElement, name: string): Texture => {
+      const t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+      return t;
+    };
+    try {
+      const lp = new LitParts(mk(cImg, 'table-rails'), mk(mImg, 'table-rails-maps'), visualConfig.pixi.hero, { w: 900, h: 1600, pxPerUnit: 10 });
+      const part = lp.part({ x: 0, y: 0, w: 900, h: 1600 });
+      part.set(45, 80, 0);
+      const st = this.layers.structure;
+      st.addChildAt(part.mesh, st.getChildIndex(this.railsGfx) + 1);
+      this.railsGfx.visible = false;
+      this.tableParts = lp;
+    } catch (e) {
+      console.warn('[nnp] baked rails unavailable, keeping the drawn rails', e);
+    }
+  }
+
   /** Swap the flat header panel for the animated Blender backglass once `backglass` + `backglass-maps` decode. */
   private applyBackglassArt(): void {
     if (this.backglass || !visualConfig.pixi.backglass.enabled || !this.hudPanel) return;
@@ -1081,9 +1135,14 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   /** Place the hero parts, pick the core's damage stage and light them with this frame's live lights. */
   private updateHero(s: RenderSnapshot, pal: Palette): void {
+    if (this.tableParts) {
+      const c = s.targets.core, tp = s.layout.plunger;
+      const st = c.progress >= c.hitsPerLock ? 3 : 0, fl = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
+      this.feedPartLights(this.tableParts, s, pal, st, fl, tp.restTop + s.targets.plunger.pull);
+    }
     const hp = this.heroParts, hg = this.heroGlow, lp = this.hero;
     if (!hp || !hg || !lp) return;
-    const L = s.layout, c = s.targets.core, lk = s.targets.lock, pg = s.targets.plunger, pl = L.plunger;
+    const L = s.layout, c = s.targets.core, pg = s.targets.plunger, pl = L.plunger;
     // breached (progress at hitsPerLock) shows the blown-open bay until the lock resets the core
     const stage = Math.max(0, Math.min(3, c.progress >= c.hitsPerLock ? 3 : c.progress));
     if (stage !== this.heroStage) {
@@ -1106,6 +1165,12 @@ export class PixiPinballRenderer implements PinballRenderer {
     hg.plunger.tint = hex(pal.secondary);
     hg.plunger.alpha = 0.2 + 0.8 * pg.charge;
 
+    this.feedPartLights(lp, s, pal, stage, flicker, top);
+  }
+
+  /** The live lights the Blender-lit parts (hero parts, baked rails) respond to. */
+  private feedPartLights(lp: LitParts, s: RenderSnapshot, pal: Palette, stage: number, flicker: number, top: number): void {
+    const L = s.layout, c = s.targets.core, lk = s.targets.lock, pg = s.targets.plunger, pl = L.plunger;
     lp.begin();
     this.flashers.forEach((fl, i) => {
       if (fl.v > 0.02) lp.add(FLASHERS[i].x, FLASHERS[i].y, 45, 1.3 * fl.v, fl.lit.tint as number, 14);
