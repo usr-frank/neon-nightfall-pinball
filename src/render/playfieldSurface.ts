@@ -35,6 +35,9 @@ out vec4 finalColor;
 uniform sampler2D uBase;
 uniform sampler2D uDetail;
 uniform sampler2D uAo;
+uniform sampler2D uWear;   // clear-coat wear: scratches + smudges (r), tiles every uWearScale
+uniform vec2 uWearScale;
+uniform vec3 uTint;        // per-zone tint of the base
 uniform vec4 uLightPos[${MAX_LIGHTS}];   // x, y (world units), radius, intensity
 uniform vec4 uLightCol[${MAX_LIGHTS}];   // r, g, b, height above the playfield (world units)
 uniform float uCount;
@@ -60,7 +63,8 @@ void main() {
   vec3 nCoat = normalize(vec3(nMetal.xy * 0.12, 1.0));
 
   vec3 V = normalize(vec3(0.0, 0.62, 1.0)); // viewer above the drain end
-  vec3 col = base * (0.75 + 0.5 * tile.b) * (1.0 - ao * uSurf.x);
+  float wear = texture(uWear, vUV * uWearScale).r;
+  vec3 col = base * uTint * (0.75 + 0.5 * tile.b) * (1.0 - ao * uSurf.x);
   vec3 sheen = vec3(0.0);
   vec3 near = vec3(0.0); // light falling close by: etched traces catch it and glow
   vec3 coat = vec3(0.0);
@@ -88,6 +92,8 @@ void main() {
   vec3 env = vec3(0.55, 0.62, 0.78) * (0.35 * band + 0.6 * fres) * uSurf.w;
 
   vec3 lit = col + sheen * uSurf.y * (1.0 - ao * 0.6) + coat * uSurf.z * (1.0 - ao * 0.8) + env * (1.0 - ao);
+  lit -= coat * uSurf.z * (1.0 - ao * 0.8) * wear * 0.55;   // smudged coat reflects less sharply
+  lit += wear * near * 0.16 * (1.0 - ao);                    // scratches catch light passing close by
   lit += tile.g * (uTrace.rgb * 0.06 + near * uTrace.a) * (1.0 - ao);
   finalColor = vec4(lit, 1.0);
 }
@@ -121,10 +127,12 @@ export class PlayfieldSurface {
       uSurf: { value: new Float32Array([tune.ao, tune.sheen, tune.coat, tune.env]), type: 'vec4<f32>' },
       uTime: { value: 0, type: 'f32' },
       uTrace: { value: new Float32Array([0.1, 0.9, 1.0, 0.35]), type: 'vec4<f32>' },
+      uWearScale: { value: new Float32Array([w / 45, h / 45]), type: 'vec2<f32>' },
+      uTint: { value: new Float32Array([1, 1, 1]), type: 'vec3<f32>' },
     });
     this.shader = new Shader({
       glProgram: GlProgram.from({ vertex, fragment, name: 'nnp-playfield-surface' }),
-      resources: { uBase: base.source, uDetail: detail.source, uAo: ao.source, surf: this.uniforms },
+      resources: { uBase: base.source, uDetail: detail.source, uAo: ao.source, uWear: Texture.EMPTY.source, surf: this.uniforms },
     });
     this.mesh = new Mesh({ geometry, shader: this.shader });
   }
@@ -137,6 +145,18 @@ export class PlayfieldSurface {
     this.shader.resources.uDetail = tex.source;
     const u = this.uniforms.uniforms as Record<string, Float32Array>;
     u.uDetailScale[0] = w / tileUnits; u.uDetailScale[1] = h / tileUnits;
+  }
+
+  /** Clear-coat wear map (r: scratches + smudges), repeating every `tileUnits` world units. */
+  setWear(tex: Texture): void {
+    tex.source.addressMode = 'repeat';
+    this.shader.resources.uWear = tex.source;
+  }
+
+  /** Multiply the base colour (per-zone tint), 0xrrggbb. */
+  setTint(color: number): void {
+    const t = (this.uniforms.uniforms as Record<string, Float32Array>).uTint;
+    t[0] = ((color >> 16) & 255) / 255; t[1] = ((color >> 8) & 255) / 255; t[2] = (color & 255) / 255;
   }
 
   /** Ambient trace tint (0xrrggbb) and how strongly traces pick up nearby light. */

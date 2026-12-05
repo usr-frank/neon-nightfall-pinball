@@ -468,6 +468,20 @@ async function boot(): Promise<void> {
     void import('./visualTest').then(({ installVisualTest }) => {
       visualDebug = installVisualTest({
         table,
+        grab: () => {
+          const R = (window as any).__nnpR;
+          const snap = (window as any).__nnpLast;
+          if (!R?.layers || !snap) return null;
+          renderer.render(snap, 0); // draw now so the WebGL buffer is readable in this task
+          const res = R.app.renderer.resolution as number;
+          const w = R.layers.world;
+          const a = w.toGlobal({ x: 0, y: 0 }), b = w.toGlobal({ x: 10, y: 0 });
+          return {
+            canvas: R.app.canvas as HTMLCanvasElement,
+            pxPerUnit: ((b.x - a.x) / 10) * res,
+            toPx: (x: number, y: number) => { const p = w.toGlobal({ x, y }); return { x: p.x * res, y: p.y * res }; },
+          };
+        },
         startGame: () => {
           if (!table.player) table.player = profile(CHARACTERS[0], 'TEST');
           select.hide();

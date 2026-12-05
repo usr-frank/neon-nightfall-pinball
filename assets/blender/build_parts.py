@@ -8,7 +8,7 @@ It rebuilds assets/blender/table-parts.blend from scratch and renders transparen
     flipper-left-body.webp / flipper-left-rubber.webp   (and -right-): 824 x 160, 40 px per world unit,
         pivot at px (80, 80); local +x runs from the pivot to the tip. The rubber is neutral light grey so the
         renderer can tint it (zone colour, white when held).
-    bumper-cap-unlit.webp / bumper-cap-lit.webp: 256 x 256, spans constants.BUMPER radius x 2 + margin
+    bumper-cap-unlit.webp / bumper-cap-lit.webp: 512 x 512 (printed 56K decal on the glass), spans constants.BUMPER radius x 2 + margin
         (same span as textures.ts bakeBumperCap). Untinted metal; the renderer colours it with a glow on top.
 
 Units: 1 Blender unit = 1 world unit of the game. Dimensions mirror src/constants.ts (FLIPPER, BUMPER).
@@ -28,8 +28,8 @@ FL_LEN, FL_R = 18.0, 1.4
 FL_TIP_R = FL_R * 0.6
 REST = 0.559  # left flipper rest angle (rad); the right one is pi - REST
 BUMPER_R = 5.5
-CAP_PX = 256
-CAP_SPAN = BUMPER_R * 2 * (CAP_PX / 2) / (CAP_PX / 2 - 2)
+CAP_PX = 512
+CAP_SPAN = BUMPER_R * 2 * 128 / 126  # same world span as textures.ts bakeBumperCap (256 px, 2 px margin)
 KEY = (-0.5, -0.86)  # screen-space direction the key light comes FROM (x right, y down)
 
 
@@ -273,6 +273,22 @@ def build_bumper(lit):
         bpy.ops.mesh.primitive_uv_sphere_add(radius=0.32, location=((R + inner) / 2 * math.cos(a), (R + inner) / 2 * math.sin(a), 1.12))
         bpy.context.active_object.data.materials.append(material('Post', (0.95, 0.96, 1.0), metallic=1.0, rough=0.1))
         bpy.ops.object.shade_smooth()
+
+    # printed "56K" decal on the glass: pale ink over the smoked glass, dark ink silhouetted when the core is lit
+    font_path = '/System/Library/Fonts/Supplemental/Arial Black.ttf'
+    cu = bpy.data.curves.new(f'label-{name}', 'FONT')
+    cu.body = '56K'
+    if os.path.exists(font_path):
+        cu.font = bpy.data.fonts.load(font_path)
+    cu.size = 1.45
+    cu.align_x = 'CENTER'
+    cu.align_y = 'CENTER'
+    cu.extrude = 0.02
+    label = bpy.data.objects.new(f'label-{name}', cu)
+    label.location = (0, -0.95, 0.9 + inner * 0.38 - 0.02)  # below the dome's top highlight
+    bpy.context.collection.objects.link(label)
+    ink = material('InkDark', (0.04, 0.04, 0.05), rough=0.5) if lit else material('InkPale', (0.85, 0.87, 0.92), rough=0.35, emit=(0.8, 0.85, 1.0), emit_strength=0.35)
+    label.data.materials.append(ink)
 
     kx, ky = KEY
     lights = [sun(f'b{name}-key', (kx, -ky), 50, 3.0), sun(f'b{name}-fill', (-kx, ky), 30, 0.4, (0.75, 0.85, 1.0)),

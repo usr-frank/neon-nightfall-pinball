@@ -2,7 +2,12 @@
 Derive the playfield surface tile (public/art/surface-tile.webp) from a source texture image (e.g. a generated
 "dark brushed metal with etched circuit traces" picture). Runs in Blender's bundled Python (it has numpy + image IO):
 
-    /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P assets/tools/derive_surface_maps.py -- <source.png|jpg|webp>
+    /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P assets/tools/derive_surface_maps.py -- <source> [out.webp] [mode]
+
+mode: "bright" (default: glowing mask = thin bright lines, e.g. etched traces), "dark" (mask = dark holes / slots,
+e.g. vents lit from below), or "wear" (single map: scratches + smudges, written to all three channels).
+Current tiles: surface-tile.webp (bright, zone 1 circuit steel), surface-tile-z2.webp (dark, zone 2 heat-sink vents),
+surface-wear.webp (wear, the clear coat's scratches and smudges).
 
 Output, 512 x 512, seamless in both directions (half-offset + cross-fade of the seams), channels packed for
 src/render/playfieldSurface.ts:
@@ -70,14 +75,23 @@ def main():
     if not argv:
         raise SystemExit('usage: ... -- <source image>')
     out_path = os.path.abspath(argv[1]) if len(argv) > 1 else OUT
+    mode = argv[2] if len(argv) > 2 else 'bright'
     rgb = load(os.path.abspath(argv[0]))
     lum = rgb[:, :, 0] * 0.2126 + rgb[:, :, 1] * 0.7152 + rgb[:, :, 2] * 0.0722
     lum = make_seamless(resize(lum, N))
     lo, hi = np.percentile(lum, 1), np.percentile(lum, 99.5)
     norm = np.clip((lum - lo) / max(hi - lo, 1e-4), 0, 1)
 
+    if mode == 'wear':
+        w = np.clip((norm - np.percentile(norm, 50)) / max(1 - np.percentile(norm, 50), 1e-4), 0, 1) ** 0.8
+        out = np.ones((N, N, 4), dtype=np.float32)
+        out[:, :, 0] = out[:, :, 1] = out[:, :, 2] = w
+        save(out, out_path)
+        print('wrote', out_path, 'wear mean', float(w.mean()))
+        return
     height = blur(norm, 1)
-    detail = norm - blur(norm, 6)  # high-pass: thin lines and pads
+    # high-pass: thin bright lines and pads, or (dark) holes and slots
+    detail = norm - blur(norm, 6) if mode != 'dark' else blur(norm, 6) - norm
     thr = np.percentile(detail, 93)
     traces = np.clip((detail - thr) / max(np.percentile(detail, 99.7) - thr, 1e-4), 0, 1)
     traces = blur(traces, 1) ** 0.8
@@ -85,13 +99,17 @@ def main():
 
     out = np.ones((N, N, 4), dtype=np.float32)
     out[:, :, 0], out[:, :, 1], out[:, :, 2] = height, traces, albedo
+    save(out, out_path)
+    print('wrote', out_path, 'traces coverage', float((traces > 0.3).mean()))
+
+
+def save(out, out_path):
     img = bpy.data.images.new('surface-tile', N, N, alpha=True)
     img.colorspace_settings.name = 'Non-Color'
     img.pixels[:] = out[::-1].ravel()
     img.file_format = 'WEBP'
     img.filepath_raw = out_path
-    img.save(quality=86)  # raw channel data (no view transform); lossy 86 keeps the thin trace lines and ~1/3 the size
-    print('wrote', out_path, 'traces coverage', float((traces > 0.3).mean()))
+    img.save(quality=86)  # raw channel data (no view transform); lossy 86 keeps the thin lines and ~1/3 the size
 
 
 main()

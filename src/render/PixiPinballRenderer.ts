@@ -131,7 +131,9 @@ export class PixiPinballRenderer implements PinballRenderer {
   /** Clear-coat obsidian shader quad over the baked playfield (null: plain sprite, e.g. low power or a GL failure). */
   private surface: PlayfieldSurface | null = null;
   private surfaceMaps: Texture[] = [];
-  private surfaceTiled = false;
+  private surfaceTile = ''; // art name of the surface tile currently bound
+  private surfaceWorn = false;
+  private capArt = false;
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
@@ -440,7 +442,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       const hot = this.capHot[i] ?? 0, lit = Math.max(b.flash, hot);
       sf.add(b.x, b.y, 22, 0.35 + 1.4 * lit, hot > 0.3 ? mix(hex(b.color), 0xffffff, hot * 0.6) : hex(b.color), 12);
     });
-    for (const b of s.balls) sf.add(b.x, b.y, 10, 0.7, 0xdfefff, 5);
+    // the ball's own reflection sits high (5.6 u below it on screen): outside its dark contrast ring (1.15-1.9 r)
+    for (const b of s.balls) sf.add(b.x, b.y, 10, 0.45, 0xdfefff, 9);
     s.slings.forEach((sl, i) => {
       const lit = Math.max(sl.flash, this.slingHot[i] ?? 0);
       if (lit > 0.05) sf.add((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2, 18, 1.1 * lit, hex(sl.color), 5);
@@ -834,6 +837,24 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.applyArt();
   }
 
+  /** Bind the current zone's surface tile + tint (zone 2: heat-sink vents, green gunmetal). */
+  private applySurfaceZone(): void {
+    if (!this.surface) return;
+    const S = visualConfig.pixi.surface, z = Math.max(0, this.zone);
+    const name = S.tiles[z] ?? S.tiles[0];
+    this.surface.setTint(hex(S.tint[z] ?? '#ffffff'));
+    if (name === this.surfaceTile) return;
+    const img = art(name);
+    if (!img) return;
+    let t = this.artTex.get(name);
+    if (!t) {
+      t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+    }
+    this.surface.setDetail(t, S.tileUnits[z] ?? S.tileUnits[0], 90, 160);
+    this.surfaceTile = name;
+  }
+
   /** Swap in the rendered part sprites that have decoded (flipper bats, bumper caps); safe to call repeatedly. */
   private applyArt(): void {
     if (this.destroyed || !this.built) return;
@@ -854,13 +875,14 @@ export class PixiPinballRenderer implements PinballRenderer {
       for (const a of [f.bodyArt, f.ringArt]) { a.setSize(20.6, 4); a.visible = true; }
       f.body.visible = f.ring.visible = false;
     });
-    const tile = get('surface-tile');
-    if (tile && this.surface && !this.surfaceTiled) {
-      this.surfaceTiled = true;
-      this.surface.setDetail(tile, visualConfig.pixi.surface.tileUnits, 90, 160);
-    }
+    this.applySurfaceZone();
+    const wear = get('surface-wear');
+    if (wear && this.surface && !this.surfaceWorn) { this.surfaceWorn = true; this.surface.setWear(wear); }
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
-    if (off && on) for (const b of this.bumpers) { if (b.capOff) b.capOff.texture = off; if (b.capOn) b.capOn.texture = on; }
+    if (off && on && !this.capArt) {
+      this.capArt = true; // the rendered caps carry their own printed 56K decal
+      for (const b of this.bumpers) { if (b.capOff) b.capOff.texture = off; if (b.capOn) b.capOn.texture = on; }
+    }
   }
 
   /** The BBS DOOR GAME table: an ANSI-style dark board with neon walls, mini bumpers, B-B-S, the SYSOP hole, the clock. */
@@ -1261,6 +1283,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.tubes.tint = hex(pal.wall);
     this.tubeCore.tint = mix(hex(pal.wall), 0xffffff, 0.55); // hot core, still reads as the zone colour after bloom
     this.playfield.tint = zone === 1 ? 0xd2f0d8 : 0xffffff;
+    if (this.built) this.applySurfaceZone();
     this.portal.root.visible = this.portal.swirl.visible = this.portal.glow.visible = this.portal.core.visible = zone === 0;
     const z1 = zone === 1;
     this.jackpot.root.visible = this.jackpot.lit.visible = this.jackpot.glow.visible = z1;
@@ -1667,7 +1690,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       const hot = this.capHot[i] ?? 0;
       v.capOn.alpha = Math.min(1, Math.max(b.flash * 1.4, hot));
       v.capOn.tint = hot > 0 ? mix(0xffffff, hex(b.color), 1 - hot) : 0xffffff;
-      v.label.visible = true;
+      v.label.visible = !this.capArt;
       v.label.position.set(b.x, b.y + 0.1);
     });
     for (let i = s.bumpers.length; i < this.bumpers.length; i++) {

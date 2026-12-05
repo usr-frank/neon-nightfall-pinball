@@ -108,7 +108,11 @@ export const visualConfig = {
      * `public/art/surface-tile.webp` (assets/tools/derive_surface_maps.py) replaces the procedural grain once it
      * loads: one repeat spans `tileUnits` world units, its etched traces glow by `traceGlow` near lights.
      */
-    surface: { enabled: true, ao: 0.8, sheen: 0.55, coat: 0.9, env: 0.16, maxLights: 16, lowPowerLights: 6, tileUnits: 30, traceGlow: 0.35 },
+    surface: {
+      enabled: true, ao: 0.8, sheen: 0.55, coat: 0.9, env: 0.16, maxLights: 16, lowPowerLights: 6, traceGlow: 0.35,
+      /** Per zone: surface tile (public/art), world units per repeat, base tint. */
+      tiles: ['surface-tile', 'surface-tile-z2'], tileUnits: [30, 24], tint: ['#ffffff', '#d4e8da'],
+    },
     /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
     showFps: false,
   },

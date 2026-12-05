@@ -6,6 +6,8 @@ import type { Table } from './table';
 
 export interface VisualTestCtx {
   table: Table;
+  /** Render one frame now and return the game canvas plus a world -> canvas-pixel mapping. */
+  grab: () => { canvas: HTMLCanvasElement; toPx: (x: number, y: number) => { x: number; y: number }; pxPerUnit: number } | null;
   /** Leave the menu / select screen and start a fresh game with a default player. */
   startGame: () => void;
 }
@@ -19,6 +21,13 @@ export interface PinballDebug {
   multiballPeak(): void;
   /** Resume physics after idle() / bumperImpact(). */
   thaw(): void;
+  /** Switch the table to zone 0 (NEON STREET GRID) or 1 (MAINFRAME CORE); call before a state. */
+  zone(z: number): void;
+  /**
+   * Ball contrast (CLAUDE.md "Ball contrast" method): for each ball, mean luma of the brightest 10% of its disk
+   * over mean luma of a ring at 1.15-1.9 r, plus the brightest bumper's ring luma. Higher ball ratio = more readable.
+   */
+  contrast(): { balls: number[]; ballLuma: number[]; ringLuma: number[]; bumperLuma: number };
   frozen: boolean;
 }
 
@@ -28,8 +37,10 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
   const t = ctx.table;
   const raw = t as unknown as Anyish;
 
+  let zoneWanted = 0;
   const ensurePlaying = (): void => {
     ctx.startGame();
+    if (zoneWanted !== t.zone) raw.setZone(zoneWanted);
     // skip the serve: ball goes straight into play
     raw.setPhase('play');
   };
@@ -41,6 +52,7 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
     idle() {
       dbg.frozen = false;
       ctx.startGame(); // phase 'serve', ball in the plunger lane
+      if (zoneWanted !== t.zone) raw.setZone(zoneWanted);
       dbg.frozen = true;
     },
     bumperImpact(index = 0) {
@@ -75,6 +87,44 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       raw.setGate?.(false);
     },
     thaw() { dbg.frozen = false; },
+    zone(z: number) { zoneWanted = z ? 1 : 0; if (t.zone !== zoneWanted) raw.setZone(zoneWanted); },
+    contrast() {
+      const g = ctx.grab();
+      if (!g) throw new Error('no renderer frame');
+      const { canvas, toPx, pxPerUnit } = g;
+      const c2 = document.createElement('canvas');
+      c2.width = canvas.width; c2.height = canvas.height;
+      const c = c2.getContext('2d', { willReadFrequently: true })!;
+      c.drawImage(canvas, 0, 0);
+      const img = c.getImageData(0, 0, c2.width, c2.height).data;
+      const luma = (x: number, y: number): number => {
+        const i = (Math.round(y) * c2.width + Math.round(x)) * 4;
+        return 0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2];
+      };
+      const sample = (cx: number, cy: number, r0: number, r1: number): number[] => {
+        const out: number[] = [];
+        for (let y = Math.floor(cy - r1); y <= cy + r1; y++) for (let x = Math.floor(cx - r1); x <= cx + r1; x++) {
+          const d = Math.hypot(x - cx, y - cy);
+          if (d >= r0 && d <= r1 && x >= 0 && y >= 0 && x < c2.width && y < c2.height) out.push(luma(x, y));
+        }
+        return out;
+      };
+      const mean = (a: number[]): number => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+      const ballLuma: number[] = [], ringLuma: number[] = [], balls: number[] = [];
+      for (const b of t.balls) {
+        const p = toPx(b.rx, b.ry), r = PHYS.ballRadius * pxPerUnit;
+        const disk = sample(p.x, p.y, 0, r * 0.95).sort((a, z) => z - a);
+        const top = mean(disk.slice(0, Math.max(1, Math.round(disk.length * 0.1))));
+        const ring = mean(sample(p.x, p.y, r * 1.15, r * 1.9));
+        ballLuma.push(+top.toFixed(1)); ringLuma.push(+ring.toFixed(1)); balls.push(+(top / Math.max(1, ring)).toFixed(2));
+      }
+      let bumperLuma = 0;
+      for (const b of t.bumpers) {
+        const p = toPx(b.x, b.y);
+        bumperLuma = Math.max(bumperLuma, mean(sample(p.x, p.y, b.r * 0.9 * pxPerUnit, b.r * 1.3 * pxPerUnit)));
+      }
+      return { balls, ballLuma, ringLuma, bumperLuma: +bumperLuma.toFixed(1) };
+    },
   };
   (window as unknown as Anyish).__pinballDebug = dbg;
   return dbg;
