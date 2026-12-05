@@ -57,7 +57,6 @@ async function boot(): Promise<void> {
   const btn = document.getElementById('ov-btn') as HTMLButtonElement;
   const optSound = document.getElementById('opt-sound') as HTMLInputElement;
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
-  const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
   const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
   const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
 
@@ -88,7 +87,6 @@ async function boot(): Promise<void> {
   const params = new URLSearchParams(location.search);
   visualConfig.lowPowerMode = params.has('lowpower') || store.get('nnp-lowpower') === '1';
   visualConfig.pixi.showFps = params.has('fps');
-  visualConfig.crt.enabled = store.get('nnp-crt') !== '0';
   const stage = canvas.parentElement as HTMLElement;
   // PixiJS (WebGL) by default; Canvas 2D when WebGL fails or `?renderer=canvas` asks for it
   const choice = await createRenderer({
@@ -125,8 +123,6 @@ async function boot(): Promise<void> {
   optReplay.checked = store.get('nnp-replay') !== '0';
   if (!canReplay) (optReplay.parentElement as HTMLElement).style.display = 'none';
   optReplay.addEventListener('change', () => store.set('nnp-replay', optReplay.checked ? '1' : '0'));
-  optCrt.checked = visualConfig.crt.enabled;
-  optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
   if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
