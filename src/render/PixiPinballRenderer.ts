@@ -23,7 +23,9 @@ import { COMBO, PHYS, ROOT, type Palette } from '../constants';
 import { dmdColumns } from '../dmdfont';
 import { MARQUEE_SPEED } from '../sysop';
 import { Ambient, type AmbientState } from '../ambient';
-import { bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
+import { bakeDetailTile, bakeOcclusion, bakeTextures, destroyTextures, playfieldDensity, rebakePlayfield, type BakedTextures } from './textures';
+import { PlayfieldSurface } from './playfieldSurface';
+import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
 import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
@@ -126,12 +128,18 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   // ---- scene parts (created once) ----
   private playfield!: Sprite;
+  /** Clear-coat obsidian shader quad over the baked playfield (null: plain sprite, e.g. low power or a GL failure). */
+  private surface: PlayfieldSurface | null = null;
+  private surfaceMaps: Texture[] = [];
+  private surfaceTiled = false;
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
   private bumpers: { shadow: Sprite; capOff: Sprite; capOn: Sprite; glow: Sprite; ring: Graphics; label: Text; hot: Sprite; pool: Sprite }[] = [];
   private slings: { face: Graphics; band: Graphics; flash: Graphics; glow: Sprite; stripes: Graphics }[] = [];
-  private flippers: { shadow: Graphics; body: Graphics; ring: Graphics; glow: Sprite }[] = [];
+  private flippers: { shadow: Graphics; body: Graphics; ring: Graphics; glow: Sprite; bodyArt: Sprite; ringArt: Sprite }[] = [];
+  /** Rendered part sprites from public/art (Blender: assets/blender/build_parts.py); drawn shapes until they decode. */
+  private artTex = new Map<string, Texture>();
   private core!: { body: Graphics; cracks: Graphics[]; leds: Graphics[]; outline: Graphics; glow: Sprite };
   private lock!: { turbine: Graphics; glow: Sprite; ring: Graphics };
   private portal!: { root: Container; swirl: Graphics; glow: Sprite; core: Graphics; label: Text };
@@ -292,6 +300,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateOverlay(s, pal);
     this.updateHud(s, pal);
     this.updateFps();
+    this.updateSurface(s, pal);
     this.app.render();
 
     const a = this.ambientState;
@@ -340,6 +349,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.playfield.texture = this.tex.playfieldBase;
       this.playfield.setSize(90, 160);
     }
+    this.surface?.setBase(this.tex.playfieldBase);
   }
 
   setQuality(scale: number, lite: boolean): void {
@@ -359,6 +369,10 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.faceTex?.destroy(true);
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
+    this.surface = null; // destroyed with the stage
+    for (const t of this.surfaceMaps.splice(0)) t.destroy(true);
+    for (const t of this.artTex.values()) t.destroy(true);
+    this.artTex.clear();
     destroyTextures();
     this.bloom = null;
     this.ambient = null;
@@ -389,6 +403,58 @@ export class PixiPinballRenderer implements PinballRenderer {
   // scene build (once)
   // =============================================================================================================
 
+  /** The clear-coat playfield quad (see playfieldSurface.ts). Falls back to the plain baked sprite on failure. */
+  private buildSurface(L: TableStaticLayout): void {
+    const S = visualConfig.pixi.surface;
+    if (!S.enabled) return;
+    try {
+      const detail = bakeDetailTile();
+      const ao = bakeOcclusion({
+        width: L.width, height: L.height, walls: L.walls,
+        polys: [...L.slings.map((sl) => sl.points), L.core.hull],
+        discs: [{ x: L.lock.x, y: L.lock.y, r: 5.2 }],
+      });
+      this.surfaceMaps.push(detail, ao);
+      this.surface = new PlayfieldSurface(this.tex.playfieldBase, detail, ao, L.width, L.height, S);
+      this.layers.bg.addChildAt(this.surface.mesh, this.layers.bg.getChildIndex(this.playfield) + 1);
+      this.playfield.visible = false;
+    } catch (err) {
+      console.warn('[nnp] playfield surface shader unavailable, using the flat playfield', err);
+      this.surface = null;
+      this.playfield.visible = true;
+    }
+  }
+
+  /** Feed this frame's lights to the clear-coat shader: balls, bumpers, flashers, slings, core, lit shot lamps. */
+  private updateSurface(s: RenderSnapshot, pal: Palette): void {
+    const sf = this.surface;
+    if (!sf) return;
+    const S = visualConfig.pixi.surface;
+    sf.max = visualConfig.lowPowerMode ? S.lowPowerLights : S.maxLights;
+    sf.begin();
+    // flashers first: the biggest lights in the cabinet
+    this.flashers.forEach((fl, i) => {
+      if (fl.v > 0.02) sf.add(FLASHERS[i].x, FLASHERS[i].y + 10, 60, 1.6 * fl.v, fl.lit.tint as number, 16);
+    });
+    s.bumpers.forEach((b, i) => {
+      const hot = this.capHot[i] ?? 0, lit = Math.max(b.flash, hot);
+      sf.add(b.x, b.y, 22, 0.35 + 1.4 * lit, hot > 0.3 ? mix(hex(b.color), 0xffffff, hot * 0.6) : hex(b.color), 12);
+    });
+    for (const b of s.balls) sf.add(b.x, b.y, 10, 0.7, 0xdfefff, 5);
+    s.slings.forEach((sl, i) => {
+      const lit = Math.max(sl.flash, this.slingHot[i] ?? 0);
+      if (lit > 0.05) sf.add((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2, 18, 1.1 * lit, hex(sl.color), 5);
+    });
+    const c = s.targets.core;
+    sf.add(s.layout.core.x, s.layout.core.y, 18, 0.25 + 1.2 * c.flash, hex(c.progress >= 2 ? '#ff3b5c' : pal.primary), 8);
+    // the brightest lit inserts (shot arrows, targets) as small low lights
+    for (const v of this.lamps.values()) {
+      for (const p of v.parts) if (p.lv > 0.6) sf.add(p.x, p.y, 7, 0.35 * p.lv, p.on.tint as number, 2.5);
+    }
+    sf.setTrace(hex(pal.primary), visualConfig.pixi.surface.traceGlow);
+    sf.commit(this.time);
+  }
+
   private build(L: TableStaticLayout): void {
     this.built = true;
     const T = this.tex;
@@ -398,6 +464,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     // ---------- bgLayer: baked playfield + static shadows / ambient occlusion
     this.playfield = sprite(T.playfieldBase, bg, { anchor: 0 });
     this.playfield.setSize(L.width, L.height);
+    this.buildSurface(L);
     const ao = new Graphics();
     for (const line of L.walls) { // soft AO along every rail, then the hard cast shadow
       for (const [w, a] of [[3.2, 0.18], [1.8, 0.32]] as const) {
@@ -465,9 +532,13 @@ export class PixiPinballRenderer implements PinballRenderer {
         for (let i = 1; i < line.length; i++) rails.lineTo(line[i].x + dx, line[i].y + dy);
         return rails;
       };
-      path(0, 0).stroke({ width: 1.9, color: 0x161b29, join: 'round', cap: 'round' });
-      path(0, 0).stroke({ width: 1.2, color: 0x4b5675, join: 'round', cap: 'round' });
-      path(-0.18, -0.28).stroke({ width: 0.3, color: 0xdfe8ff, alpha: 0.75, join: 'round', cap: 'round' });
+      // brushed steel rail: dark outer edge, steel body, satin crown, key-light bevel (top left), shade (bottom right)
+      path(0, 0).stroke({ width: 2.5, color: 0x07080c, join: 'round', cap: 'round' });
+      path(0, 0).stroke({ width: 2.1, color: 0x3b4150, join: 'round', cap: 'round' });
+      path(0.16, 0.26).stroke({ width: 1.2, color: 0x232733, join: 'round', cap: 'round' });
+      path(-0.12, -0.2).stroke({ width: 1.0, color: 0x8a93a6, join: 'round', cap: 'round' });
+      path(-0.3, -0.48).stroke({ width: 0.32, color: 0xf4f7ff, alpha: 0.9, join: 'round', cap: 'round' });
+      path(0.42, 0.66).stroke({ width: 0.22, color: 0x000000, alpha: 0.7, join: 'round', cap: 'round' });
     }
     structure.addChild(rails);
 
@@ -510,7 +581,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       b.label.alpha = 0.7;
       structure.addChild(b.label);
       b.glow = sprite(T.glowSprite, emissive, { add: true });
-      b.ring = new Graphics().circle(0, 0, 4.6).stroke({ width: 0.55, color: 0xffffff });
+      b.ring = new Graphics().circle(0, 0, 3.45).stroke({ width: 0.5, color: 0xffffff }); // LED ring at the glass rim
       emissive.addChild(b.ring);
       b.hot = sprite(T.glowSprite, emissive, { add: true, visible: false }); // white-hot cap flash on a kick
       b.pool = sprite(T.glowSprite, this.poolLayer, { add: true, visible: false });
@@ -682,9 +753,14 @@ export class PixiPinballRenderer implements PinballRenderer {
       body.moveTo(f.radius * 0.9, f.radius * 0.45).lineTo(f.length - 1.4, f.radius * 0.25).stroke({ width: 0.3, color: 0x8f9ab8, alpha: 0.6 });
       body.circle(0, 0, 0.75).fill({ color: 0xc9d4ee }).circle(-0.2, -0.22, 0.28).fill({ color: 0xffffff });
       structure.addChild(body);
+      // Blender-rendered bat (pearl body + tintable rubber): 824 x 160 px at 40 px/u, pivot at px (80, 80)
+      const ringArt = new Sprite(Texture.EMPTY), bodyArt = new Sprite(Texture.EMPTY);
+      for (const a of [ringArt, bodyArt]) { a.anchor.set(80 / 824, 0.5); a.visible = false; }
+      structure.addChildAt(ringArt, structure.getChildIndex(ring) + 1);
+      structure.addChildAt(bodyArt, structure.getChildIndex(body) + 1);
       const glow = sprite(T.glowSprite, emissive, { add: true });
       glow.setSize(26, 26);
-      this.flippers.push({ shadow: sh, body, ring, glow });
+      this.flippers.push({ shadow: sh, body, ring, glow, bodyArt, ringArt });
     }
     structure.addChild(ramp); // above the flippers / bumpers: it is an overhead part
 
@@ -714,9 +790,10 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.tubeCore.moveTo(line[0].x, line[0].y);
       for (let i = 1; i < line.length; i++) { this.tubes.lineTo(line[i].x, line[i].y); this.tubeCore.lineTo(line[i].x, line[i].y); }
       // soft halo underlay (reads as glow even with the bloom filter off) + the tube itself
-      this.tubes.stroke({ width: 2.4, color: 0xffffff, alpha: 0.12, join: 'round', cap: 'round' });
-      this.tubes.stroke({ width: 0.9, color: 0xffffff, join: 'round', cap: 'round' });
-      this.tubeCore.stroke({ width: 0.16, color: 0xffffff, alpha: 0.9, join: 'round', cap: 'round' });
+      // a thin LED channel set into the rail crown: tight halo, coloured strip, white-hot core
+      this.tubes.stroke({ width: 1.3, color: 0xffffff, alpha: 0.1, join: 'round', cap: 'round' });
+      this.tubes.stroke({ width: 0.42, color: 0xffffff, join: 'round', cap: 'round' });
+      this.tubeCore.stroke({ width: 0.13, color: 0xffffff, alpha: 0.95, join: 'round', cap: 'round' });
     }
     emissive.addChildAt(this.tubes, 0);
     emissive.addChildAt(this.tubeCore, 1);
@@ -753,6 +830,37 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.buildDoor(L);
     this.buildOverlay(L);
     this.buildHud(L);
+    onArtLoad(() => this.applyArt());
+    this.applyArt();
+  }
+
+  /** Swap in the rendered part sprites that have decoded (flipper bats, bumper caps); safe to call repeatedly. */
+  private applyArt(): void {
+    if (this.destroyed || !this.built) return;
+    const get = (name: string): Texture | null => {
+      let t = this.artTex.get(name);
+      if (t) return t;
+      const img = art(name);
+      if (!img) return null;
+      t = Texture.from({ resource: img, label: `nnp.art.${name}`, autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+      this.artTex.set(name, t);
+      return t;
+    };
+    this.flippers.forEach((f, i) => {
+      const side = i === 0 ? 'left' : 'right';
+      const body = get(`flipper-${side}-body`), rubber = get(`flipper-${side}-rubber`);
+      if (!body || !rubber || f.bodyArt.visible) return;
+      f.bodyArt.texture = body; f.ringArt.texture = rubber;
+      for (const a of [f.bodyArt, f.ringArt]) { a.setSize(20.6, 4); a.visible = true; }
+      f.body.visible = f.ring.visible = false;
+    });
+    const tile = get('surface-tile');
+    if (tile && this.surface && !this.surfaceTiled) {
+      this.surfaceTiled = true;
+      this.surface.setDetail(tile, visualConfig.pixi.surface.tileUnits, 90, 160);
+    }
+    const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
+    if (off && on) for (const b of this.bumpers) { if (b.capOff) b.capOff.texture = off; if (b.capOn) b.capOn.texture = on; }
   }
 
   /** The BBS DOOR GAME table: an ANSI-style dark board with neon walls, mini bumpers, B-B-S, the SYSOP hole, the clock. */
@@ -999,7 +1107,11 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.touch = { l: mk(0, 30, 70), r: mk(80, 30, 70), p: mk(85, 14, 30), gl: 0, gr: 0, gp: 0 };
     this.touch.p.position.set(85, 145);
     // score popups (pool)
-    for (let i = 0; i < visualConfig.pixi.pools.popups; i++) { const p = text('', 3.6); p.visible = false; this.popLayer.addChild(p); this.popups.push(p); }
+    for (let i = 0; i < visualConfig.pixi.pools.popups; i++) {
+      const p = text('', 3.0);
+      p.style.stroke = { color: 0x000000, width: 0.55 * TEXT_SS, join: 'round' }; // dark outline: readable over neon, never a bright blob
+      p.visible = false; this.popLayer.addChild(p); this.popups.push(p);
+    }
     // launch hint pill
     const hRoot = new Container();
     const pill = new Graphics().roundRect(23, 117.4 - 2.6, 34, 3.4 * 2 + 1.8, 1.6).fill({ color: 0x04050c, alpha: 0.78 })
@@ -1420,9 +1532,10 @@ export class PixiPinballRenderer implements PinballRenderer {
         const c = w.lv > p.lv ? mix(col, w.color, Math.min(1, (w.lv - p.lv) * 1.5)) : col;
         p.off.visible = p.on.visible = p.glow.visible = true;
         p.off.tint = col;
-        p.on.tint = p.glow.tint = p.pool.tint = c;
+        p.glow.tint = p.pool.tint = c;
+        p.on.tint = mix(c, 0xffffff, 0.45 * lv); // filament core runs white-hot at full power
         p.on.alpha = lv;
-        p.glow.alpha = lv * 0.55;
+        p.glow.alpha = lv * 0.75;
         p.pool.visible = lv > 0.02;
         p.pool.alpha = lv * poolA;
       });
@@ -1475,17 +1588,19 @@ export class PixiPinballRenderer implements PinballRenderer {
     const T = this.tex;
     const v: LampView = { group: l.group, parts: [], label: null, labelText: '' };
     const part = (draw: (g: Graphics) => Graphics, gx: number, gy: number, gr: number): void => {
-      const off = draw(new Graphics()).fill({ color: 0x05060c, alpha: 0.85 });
-      draw(off).stroke({ width: 0.18, color: 0xffffff, alpha: 0.35 });
+      // unlit insert: dim coloured plastic over a dark backing (tinted per lamp), chrome trim ring
+      const off = draw(new Graphics()).fill({ color: 0x05060c, alpha: 0.9 });
+      draw(off).fill({ color: 0x3a3a3a, alpha: 0.55 });
+      draw(off).stroke({ width: 0.2, color: 0xffffff, alpha: 0.45 });
       const on = draw(new Graphics()).fill({ color: 0xffffff });
       on.alpha = 0;
       insert.addChild(off, on);
       const glow = sprite(T.glowSprite, emissive, { add: true });
       glow.position.set(gx, gy);
-      glow.setSize(gr * 5, gr * 5);
+      glow.setSize(gr * 3.4, gr * 3.4);
       const pool = sprite(T.glowSprite, this.poolLayer, { add: true, visible: false });
       pool.position.set(gx, gy);
-      pool.setSize(gr * 8, gr * 8);
+      pool.setSize(gr * 10, gr * 10);
       v.parts.push({ off, on, glow, pool, x: gx, y: gy, lv: 0 });
     };
     const arrow = (x: number, y: number, sz: number) => (g: Graphics) =>
@@ -1567,8 +1682,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     // flippers
     s.flippers.forEach((f, i) => {
       const v = this.flippers[i];
-      for (const g of [v.body, v.ring]) { g.position.set(f.x, f.y); g.rotation = f.angle; }
-      v.ring.tint = f.isPressed ? 0xffffff : hex(pal.primary);
+      for (const g of [v.body, v.ring, v.bodyArt, v.ringArt]) { g.position.set(f.x, f.y); g.rotation = f.angle; }
+      v.ring.tint = v.ringArt.tint = f.isPressed ? 0xffffff : hex(pal.primary);
     });
     // core tower
     const c = s.targets.core;
@@ -1626,19 +1741,19 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.ring.visible = v.glow.visible = true;
       v.ring.position.set(b.x, b.y);
       v.ring.tint = c;
-      v.ring.alpha = 0.45 + 0.55 * b.flash;
+      v.ring.alpha = 0.7 + 0.3 * b.flash;
       v.ring.scale.set((1 - 0.07 * b.coil) * (b.r / 5.5));
       v.glow.position.set(b.x, b.y);
       v.glow.tint = c;
-      v.glow.alpha = 0.4 + 0.6 * b.flash;
-      const gs = b.r * (3.2 + 1.2 * b.flash);
+      v.glow.alpha = 0.42 + 0.4 * b.flash; // coloured light inside the smoked dome: each bumper keeps its colour
+      const gs = b.r * (1.9 + 0.8 * b.flash);
       v.glow.setSize(gs, gs);
       // white-hot cap flash right after a kick
       const hot = this.capHot[i] ?? 0;
       v.hot.visible = hot > 0.01;
       if (v.hot.visible) {
         v.hot.position.set(b.x, b.y);
-        const hs = b.r * 2 * (1.05 + 0.25 * hot);
+        const hs = b.r * 2 * (0.8 + 0.2 * hot);
         v.hot.setSize(hs, hs);
         v.hot.alpha = hot;
         v.ring.tint = mix(c, 0xffffff, hot);
@@ -1802,7 +1917,7 @@ export class PixiPinballRenderer implements PinballRenderer {
         seg.tint = sp < 0.6 ? mix(slow0, slow1, sp / 0.6)
           : sp < 0.75 ? mix(slow1, fast0, (sp - 0.6) / 0.15)
             : mix(fast0, fast1, ((sp - 0.75) / 0.25) ** 2);
-        seg.alpha = Math.min(1, k * (0.15 + 0.6 * sp) * (1 + 0.5 * h.fast));
+        seg.alpha = Math.min(1, k * (0.3 + 0.6 * sp) * (1 + 0.5 * h.fast));
       }
     });
   }
@@ -1840,8 +1955,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       p.visible = true;
       if (p.text !== src.text) p.text = src.text;
       p.tint = hex(src.color);
-      p.position.set(src.x, src.y - k * 10);
-      p.alpha = 1 - k;
+      p.position.set(src.x + ((i % 3) - 1) * 2.2, src.y - k * 10); // fan out popups born on the same spot
+      p.alpha = 1 - k * k;
     });
     // launch hint
     const h = this.hint;

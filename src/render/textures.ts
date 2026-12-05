@@ -111,11 +111,12 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   const w = cv.width, h = cv.height;
   const r = rng(0xc0ffee);
 
-  // 1. lacquered base: deep lit blue (not black), a little brighter toward the backglass end
+  // 1. obsidian base: neutral near-black with a faint cool lift toward the backglass end. Colour on the table
+  //    comes from light (lamps, pools, the clear-coat shader), not from the paint.
   const base = c.createLinearGradient(0, 0, 0, h);
-  base.addColorStop(0, '#1d2446');
-  base.addColorStop(0.55, '#161b36');
-  base.addColorStop(1, '#10142a');
+  base.addColorStop(0, '#16181f');
+  base.addColorStop(0.5, '#0f1116');
+  base.addColorStop(1, '#0a0b0f');
   c.fillStyle = base;
   c.fillRect(0, 0, w, h);
 
@@ -127,7 +128,7 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
     for (let x = 0; x < 128; x++) {
       const v = Math.min(255, row + r() * 26);
       const i = (y * 128 + x) * 4;
-      img.data[i] = v * 0.85; img.data[i + 1] = v * 0.92; img.data[i + 2] = v; img.data[i + 3] = 255;
+      img.data[i] = v * 0.94; img.data[i + 1] = v * 0.96; img.data[i + 2] = v; img.data[i + 3] = 255; // neutral steel
     }
   }
   tc.putImageData(img, 0, 0);
@@ -136,7 +137,7 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   bc.drawImage(tile, 0, 0, 1280, 128);
   c.save();
   c.globalCompositeOperation = 'lighter';
-  c.globalAlpha = 0.24;
+  c.globalAlpha = 0.17;
   const pat = c.createPattern(brush, 'repeat');
   if (pat) { // native scale: no resampling of a full-screen pattern
     c.fillStyle = pat;
@@ -170,7 +171,7 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   const [hexTile, hc] = canvas(tw, th);
   hc.scale(TILE_PPU, TILE_PPU);
   hc.lineWidth = 0.09;
-  hc.strokeStyle = '#78aadc';
+  hc.strokeStyle = '#8c96aa';
   hc.beginPath();
   for (let row = -1; row <= 2; row++) {
     for (let col = -1; col <= 1; col++) {
@@ -193,7 +194,7 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
     for (let i = 0; i < bands; i++) {
       const y0 = Math.round((i * h) / bands), y1 = Math.round(((i + 1) * h) / bands);
       const k = (i + 0.5) / bands;
-      c.globalAlpha = k < 0.65 ? 0.16 - (0.06 * k) / 0.65 : 0.1 - (0.06 * (k - 0.65)) / 0.35;
+      c.globalAlpha = 0.7 * (k < 0.65 ? 0.16 - (0.06 * k) / 0.65 : 0.1 - (0.06 * (k - 0.65)) / 0.35);
       c.fillRect(0, y0, w, y1 - y0);
     }
     c.restore();
@@ -215,7 +216,9 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
   }
 
   // 5. PCB traces: the same seeded layout as the Canvas renderer's printed art, in a muted steel tone
-  drawTraces(c, { ...pal, grid: '#7f9fc6' }, 0);
+  c.globalAlpha = 0.6;
+  drawTraces(c, { ...pal, grid: '#7d8494' }, 0);
+  c.globalAlpha = 1;
 
   // 6. general illumination: soft pools where the lamps under the plastics light the lacquer (same spots as the
   //    Canvas surface, scaled by visualConfig.lighting.gi)
@@ -229,8 +232,8 @@ function bakePlayfield(ppu: number, pal: Palette): HTMLCanvasElement {
     c.fillStyle = g;
     c.fillRect(x - rad, y - rad, rad * 2, rad * 2);
   };
-  pool(40, 40, 46, '#c8d6ff', 0.06); // key light from the backglass end
-  pool(40, 46, 38, pal.violet, 0.16);
+  pool(40, 40, 46, '#c8d6ff', 0.05); // key light from the backglass end
+  pool(40, 46, 38, pal.violet, 0.07);
   pool(40, 80, 24, pal.primary, 0.08);
   pool(14, 112, 22, pal.secondary, 0.08);
   pool(66, 112, 22, pal.secondary, 0.08);
@@ -592,6 +595,108 @@ export function rebakePlayfield(pxPerUnit: number): Texture {
   oldCanvas.width = oldCanvas.height = 0;
   baked = { ...cur, playfieldBase: tex, meta: { ...cur.meta, pxPerUnit, bakeMs: performance.now() - t0 } };
   return tex;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// surface maps for the clear-coat shader (playfieldSurface.ts): a tiling brushed-grain height map and a blurred
+// ambient-occlusion mask. Owned by the caller (destroy them with the surface).
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * 256 x 256 tiling surface tile, packed like public/art/surface-tile.webp (R height, G emissive traces, B albedo
+ * detail): long horizontal brushed grain plus a few deeper scratches, no traces. Seamless
+ * in both directions (rows are independent; the horizontal smoothing wraps). Address mode 'repeat'.
+ */
+export function bakeDetailTile(): Texture {
+  const N = 256;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = N;
+  const c = cv.getContext('2d')!;
+  const r = rng(0xb105f00d);
+  const img = c.createImageData(N, N);
+  const row = new Float32Array(N), tmp = new Float32Array(N);
+  for (let y = 0; y < N; y++) {
+    const bias = r() * 0.35;
+    for (let x = 0; x < N; x++) row[x] = r();
+    for (let pass = 0; pass < 3; pass++) { // wrap-around box blur along x (running sum, 13 taps): long grain
+      let s = 0;
+      for (let k = -6; k <= 6; k++) s += row[(k + N) % N];
+      for (let x = 0; x < N; x++) {
+        tmp[x] = s / 13;
+        s += row[(x + 7) % N] - row[(x - 6 + N) % N];
+      }
+      row.set(tmp);
+    }
+    const scratch = r() < 0.04 ? 0.35 : 0;
+    for (let x = 0; x < N; x++) {
+      const v = Math.min(1, 0.25 + bias + (row[x] - 0.5) * 1.6 + scratch);
+      const i = (y * N + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = Math.round(v * 255);
+      img.data[i + 3] = 255;
+    }
+  }
+  // soften across rows (wrapping) so the grain reads as satin, not as static
+  const d = img.data, out = new Uint8ClampedArray(d.length);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = (y * N + x) * 4;
+      const v = (d[(((y + N - 1) % N) * N + x) * 4] + 2 * d[i] + d[(((y + 1) % N) * N + x) * 4]) / 4;
+      out[i] = v; out[i + 1] = 0; out[i + 2] = 128; out[i + 3] = 255; // R height, G traces (none), B neutral albedo
+    }
+  }
+  img.data.set(out);
+  c.putImageData(img, 0, 0);
+  const tex = Texture.from({ resource: cv, label: 'nnp.detailTile', autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+  tex.source.addressMode = 'repeat';
+  return tex;
+}
+
+type Pt = { readonly x: number; readonly y: number };
+
+/**
+ * Ambient occlusion around everything that stands on the playfield: rails, slings, the core tower, the scoop.
+ * Painted with canvas shadow blur at a low density (soft by nature), alpha = how occluded. Offset a little away
+ * from the key light (top left), like the cast shadows.
+ */
+export function bakeOcclusion(opts: {
+  width: number; height: number; walls: readonly (readonly Pt[])[]; polys: readonly (readonly Pt[])[];
+  discs: readonly { x: number; y: number; r: number }[];
+}): Texture {
+  const ppu = 3;
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(opts.width * ppu);
+  cv.height = Math.round(opts.height * ppu);
+  const c = cv.getContext('2d')!;
+  c.scale(ppu, ppu);
+  const draw = (blur: number, width: number, alpha: number, off: number): void => {
+    c.save();
+    c.shadowColor = `rgba(0,0,0,${alpha})`;
+    c.shadowBlur = blur * ppu;
+    // draw the shapes far off-canvas and throw only their shadow back onto it
+    const far = 4000;
+    c.shadowOffsetX = far * ppu + off * 0.55 * ppu;
+    c.shadowOffsetY = off * 0.95 * ppu;
+    c.translate(-far, 0);
+    c.strokeStyle = c.fillStyle = '#000';
+    c.lineJoin = c.lineCap = 'round';
+    c.lineWidth = width;
+    for (const line of opts.walls) {
+      c.beginPath();
+      line.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
+      c.stroke();
+    }
+    for (const poly of opts.polys) {
+      c.beginPath();
+      poly.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
+      c.closePath();
+      c.fill();
+    }
+    for (const d of opts.discs) { c.beginPath(); c.arc(d.x, d.y, d.r, 0, Math.PI * 2); c.fill(); }
+    c.restore();
+  };
+  draw(5, 2.6, 0.55, 0.8); // wide, soft contact occlusion
+  draw(1.6, 2.2, 0.7, 0.4); // tight crevice where the part meets the surface
+  return Texture.from({ resource: cv, label: 'nnp.occlusion', autoGenerateMipmaps: false, scaleMode: 'linear' }, true);
 }
 
 /** The baked textures; throws if `bakeTextures()` has not run (or they were destroyed). */

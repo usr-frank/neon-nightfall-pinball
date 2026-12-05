@@ -71,7 +71,7 @@ export const visualConfig = {
   /** PixiJS backend: post-processing (pixi-filters v6). In `lowPowerMode` bloom runs at `lowPower.bloomQuality`. */
   pixi: {
     /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
-    bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
+    bloom: { enabled: true, threshold: 0.5, bloomScale: 1.05, brightness: 1.1, blur: 5, quality: 4 },
     /** Pool sizes (allocated once at init). Trail segments per ball = `trail.max - 1`. */
     pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
     /**
@@ -102,6 +102,13 @@ export const visualConfig = {
     lowPower: { bloomQuality: 2 },
     /** Auto downgrade: average frame interval above `frameMs` for `holdS` seconds of play -> lowPowerMode. */
     perfGuard: { frameMs: 22, holdS: 2 },
+    /**
+     * Clear-coat obsidian playfield shader (playfieldSurface.ts): AO strength, broad brushed-metal sheen, sharp
+     * clear-coat reflections, environment band. Lights per frame: `maxLights` (`lowPowerLights` in low power).
+     * `public/art/surface-tile.webp` (assets/tools/derive_surface_maps.py) replaces the procedural grain once it
+     * loads: one repeat spans `tileUnits` world units, its etched traces glow by `traceGlow` near lights.
+     */
+    surface: { enabled: true, ao: 0.8, sheen: 0.55, coat: 0.9, env: 0.16, maxLights: 16, lowPowerLights: 6, tileUnits: 30, traceGlow: 0.35 },
     /** Small FPS / quality readout on the backglass (`?fps` in the URL). */
     showFps: false,
   },

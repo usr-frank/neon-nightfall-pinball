@@ -11,7 +11,7 @@ import type { PinballRenderer } from './render/types';
 import { visualConfig } from './render/visualConfig';
 import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
-import { profile } from './characters';
+import { CHARACTERS, profile } from './characters';
 import { SelectScreen } from './select';
 import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
 import { MotionNudge } from './motion';
@@ -462,13 +462,32 @@ async function boot(): Promise<void> {
   // phone call, app switch, tab change: never keep playing unattended
   document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
 
+  // dev-only: ?visualTest=1 stages idle / bumper impact / multiball states for screenshots (src/visualTest.ts)
+  let visualDebug: { frozen: boolean } | null = null;
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('visualTest') === '1') {
+    void import('./visualTest').then(({ installVisualTest }) => {
+      visualDebug = installVisualTest({
+        table,
+        startGame: () => {
+          if (!table.player) table.player = profile(CHARACTERS[0], 'TEST');
+          select.hide();
+          show('none');
+          saved = false;
+          summary = null;
+          recorder.reset();
+          table.start();
+        },
+      });
+    });
+  }
+
   let last = performance.now();
   const frame = (now: number): void => {
     const frameMs = now - last;
     const dt = Math.min(0.05, frameMs / 1000);
     last = now;
     const t0 = performance.now();
-    if (!paused) table.update(dt, input);
+    if (!paused && !visualDebug?.frozen) table.update(dt, input);
     const live = !paused && (table.phase === 'play' || table.phase === 'serve');
     audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
     audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
