@@ -59,7 +59,7 @@ export const visualConfig = {
     h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4,
   },
 
-  /** PixiJS backend: post-processing (pixi-filters v6). Both filters switch off in `lowPowerMode`. */
+  /** PixiJS backend: post-processing (pixi-filters v6). In `lowPowerMode` the CRT filter is off and bloom runs at `lowPower.bloomQuality`. */
   pixi: {
     /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
     bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
@@ -105,7 +105,14 @@ export const visualConfig = {
    * frame governor still steps quality down on its own when a device struggles. `?lowpower` in the URL turns it on.
    */
   lowPowerMode: false,
+  /** Resolution cap while `lowPowerMode` is on (both backends; the frame governor can still go lower). */
+  lowPowerScale: 0.8,
 };
+
+/** The resolution scale a backend should use: the governor's, capped while low-power mode is on. */
+export function effectiveQuality(scale: number): number {
+  return visualConfig.lowPowerMode ? Math.min(scale, visualConfig.lowPowerScale) : scale;
+}
 
 export type VisualConfig = typeof visualConfig;
 

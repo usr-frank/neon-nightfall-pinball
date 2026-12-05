@@ -11,7 +11,7 @@ import { Renderer } from '../render';
 import { Ambient } from '../ambient';
 import type { Table } from '../table';
 import type { PinballRenderer, RenderSnapshot } from './types';
-import { visualConfig } from './visualConfig';
+import { effectiveQuality, visualConfig } from './visualConfig';
 
 export class Canvas2DRenderer implements PinballRenderer {
   private renderer: Renderer | null = null;
@@ -27,13 +27,13 @@ export class Canvas2DRenderer implements PinballRenderer {
   async init(): Promise<void> {
     this.renderer = new Renderer(this.game);
     this.ambient = new Ambient(this.surround, this.game);
-    if (visualConfig.lowPowerMode) this.setQuality(0.8, true);
+    this.setQuality(1, false); // applies the low-power cap if it is on
   }
 
   render(snapshot: RenderSnapshot, dt: number): void {
     const r = this.renderer, a = this.ambient;
     if (!r || !a) return;
-    r.crtOn = visualConfig.crt.enabled;
+    r.crtOn = visualConfig.crt.enabled && !visualConfig.lowPowerMode; // low power drops the CRT on both backends
     r.draw(this.legacy, dt, snapshot.controls, snapshot.hint, snapshot.feedback.recentHitEvents);
     a.draw(this.legacy, dt);
   }
@@ -43,7 +43,7 @@ export class Canvas2DRenderer implements PinballRenderer {
   }
 
   setQuality(scale: number, lite: boolean): void {
-    this.renderer?.setQuality(scale);
+    this.renderer?.setQuality(effectiveQuality(scale));
     if (this.ambient) this.ambient.lite = lite || visualConfig.lowPowerMode;
   }
 

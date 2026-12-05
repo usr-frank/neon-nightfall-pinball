@@ -58,6 +58,7 @@ export interface BakeOptions {
 }
 
 let baked: BakedTextures | null = null;
+let bakedPal: Palette | null = null;
 const canvases: HTMLCanvasElement[] = [];
 
 /** Deterministic PRNG: the playfield looks the same on every device and reload. */
@@ -86,13 +87,17 @@ function upload(cv: HTMLCanvasElement, label: string, mipmaps: boolean): Texture
   return Texture.from({ resource: cv, label, autoGenerateMipmaps: mipmaps, scaleMode: 'linear' }, true);
 }
 
-function defaultDensity(): number {
+/**
+ * Playfield density (px per world unit) for a stage of cssW x cssH CSS px: on-screen density x DPR, clamped
+ * 4..9 (5 in low-power mode). Without a size it measures `#stage`.
+ */
+export function playfieldDensity(cssW?: number, cssH?: number): number {
   if (visualConfig.lowPowerMode) return 5;
   if (typeof window === 'undefined') return 8;
   const stage = document.getElementById('stage');
-  const cssW = stage?.clientWidth || window.innerWidth;
-  const cssH = stage?.clientHeight || window.innerHeight;
-  const perUnit = Math.min(cssW / W, cssH / (H + 27)); // the table + backglass header fit the stage
+  const w = cssW || stage?.clientWidth || window.innerWidth;
+  const h = cssH || stage?.clientHeight || window.innerHeight;
+  const perUnit = Math.min(w / W, h / (H + 27)); // the table + backglass header fit the stage
   const dpr = Math.min(window.devicePixelRatio || 1, visualConfig.bloom.maxDpr);
   return Math.min(9, Math.max(4, Math.round(perUnit * dpr * 2) / 2));
 }
@@ -505,8 +510,9 @@ function bakeVignette(): HTMLCanvasElement {
 export function bakeTextures(opts: BakeOptions = {}): BakedTextures {
   if (baked) return baked;
   const t0 = performance.now();
-  const ppu = opts.pxPerUnit ?? defaultDensity();
+  const ppu = opts.pxPerUnit ?? playfieldDensity();
   const pal = opts.palette ?? visualConfig.palette.zones[0];
+  bakedPal = pal;
   const playfield = bakePlayfield(ppu, pal);
   const ball = bakeBall();
   const glow = bakeGlow();
@@ -539,6 +545,31 @@ export function bakeTextures(opts: BakeOptions = {}): BakedTextures {
     else cv.width = cv.height = 0;
   }
   return baked;
+}
+
+/**
+ * Repaint only the playfield at a new density (after a resize / rotation made the old one too coarse or needlessly
+ * big). Every other texture keeps its identity, so sprites using them stay valid. Returns the new playfield
+ * texture (the old one is destroyed: point the playfield sprite at the new one), or the current one if the density
+ * is unchanged.
+ */
+export function rebakePlayfield(pxPerUnit: number): Texture {
+  const cur = getTextures();
+  if (pxPerUnit === cur.meta.pxPerUnit) return cur.playfieldBase;
+  const t0 = performance.now();
+  const oldCanvas = cur.playfieldBase.source.resource as HTMLCanvasElement;
+  const before = canvases.length;
+  const cv = bakePlayfield(pxPerUnit, bakedPal ?? visualConfig.palette.zones[0]);
+  // release the scratch canvases this bake made, and the old playfield's backing store
+  for (const c of canvases.splice(before)) if (c !== cv) c.width = c.height = 0;
+  canvases.push(cv);
+  const i = canvases.indexOf(oldCanvas);
+  if (i >= 0) canvases.splice(i, 1);
+  const tex = upload(cv, 'nnp.playfieldBase', false);
+  cur.playfieldBase.destroy(true);
+  oldCanvas.width = oldCanvas.height = 0;
+  baked = { ...cur, playfieldBase: tex, meta: { ...cur.meta, pxPerUnit, bakeMs: performance.now() - t0 } };
+  return tex;
 }
 
 /** The baked textures; throws if `bakeTextures()` has not run (or they were destroyed). */
