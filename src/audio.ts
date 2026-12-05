@@ -5,7 +5,14 @@ export type Sfx =
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
   | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock';
 
-/** Pure Web Audio oscillator synth: no audio files. */
+/** Recorded samples (public/sfx). Short latency-critical ones are WAV, the longer ones MP3. */
+const SAMPLES: Record<string, string> = {
+  'flipper-up': 'wav', 'flipper-down': 'wav', 'bumper-56k': 'wav', 'slingshot-snap': 'wav', 'core-hit': 'wav',
+  'ball-drain': 'mp3', 'coin-drop': 'mp3', 'heat-siren': 'mp3', 'multiball-blackout': 'mp3',
+  'plunger-launch': 'mp3', 'skill-shot': 'mp3', 'tilt-buzz': 'mp3', 'vortex-kickout': 'mp3',
+};
+
+/** Web Audio synth with recorded samples layered in. Every sound still has its synthesized version, used until (or if) its sample loads. */
 export class AudioSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -13,6 +20,7 @@ export class AudioSynth {
   private noiseBuf: AudioBuffer | null = null;
   private hums: (null | { o: OscillatorNode; g: GainNode })[] = [null, null];
   private lastEos = 0;
+  private bufs = new Map<string, AudioBuffer>();
   muted = false;
 
   /** Call from a user gesture (pointerdown/up, touchend, keydown). */
@@ -42,8 +50,73 @@ export class AudioSynth {
       s.buffer = b;
       s.connect(this.ctx.destination);
       s.start(0);
+      this.loadSamples();
     }
     if (this.ctx.state !== 'running') void this.ctx.resume();
+  }
+
+  /** Fetch + decode every sample once; a failure just leaves that sound synthesized. */
+  private loadSamples(): void {
+    const c = this.ctx;
+    if (!c) return;
+    for (const [name, ext] of Object.entries(SAMPLES)) {
+      fetch(`./sfx/${name}.${ext}`)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+        .then((ab) => new Promise<AudioBuffer>((res, rej) => c.decodeAudioData(ab, res, rej)))
+        .then((b) => { this.bufs.set(name, b); })
+        .catch(() => { /* keep the synth fallback */ });
+    }
+  }
+
+  /** Play a loaded sample. Returns false if it is not (yet) available. */
+  private sample(name: string, vol = 1, rate = 1, delay = 0): boolean {
+    const c = this.ctx, b = this.bufs.get(name);
+    if (!b) return false;
+    if (!c || !this.master || c.state !== 'running' || this.muted) return true;
+    const src = c.createBufferSource();
+    src.buffer = b;
+    src.playbackRate.value = rate;
+    const g = c.createGain();
+    g.gain.value = vol;
+    src.connect(g).connect(this.master);
+    src.start(c.currentTime + delay);
+    return true;
+  }
+
+  /** Route an event to its recorded sample. Returns true when the sample handled it (the synth is skipped). */
+  private playSample(name: Sfx, n: number, pitch: number): boolean {
+    const soft = Math.min(1.6, Math.pow(pitch, 0.35)); // combo pitch climb, tamed for recordings
+    switch (name) {
+      case 'flip': {
+        if (!this.bufs.has('flipper-up')) return false;
+        const now = performance.now();
+        if (now - this.lastFlip < 60) return true;
+        this.lastFlip = now;
+        return this.sample('flipper-up', 0.95);
+      }
+      case 'eos': return this.bufs.has('flipper-up'); // the recorded kick already includes the end-of-stroke clack
+      case 'flipdown': return this.sample('flipper-down', 0.8);
+      case 'bumper': return this.sample('bumper-56k', 0.95, soft);
+      case 'sling': return this.sample('slingshot-snap', 0.9, Math.min(1.3, Math.pow(pitch, 0.2)));
+      case 'plunger': return this.sample('plunger-launch', 0.6 + 0.4 * (n / 10));
+      case 'core': return this.sample('core-hit', 0.95, soft);
+      case 'release': return this.sample('vortex-kickout', 0.8);
+      case 'drain': return this.sample('ball-drain', 0.9);
+      case 'skill': return this.sample('skill-shot', 0.9);
+      case 'warn': return this.sample('tilt-buzz', 0.8);
+      case 'tilt': {
+        if (!this.bufs.has('tilt-buzz') || !this.bufs.has('heat-siren')) return false;
+        this.sample('tilt-buzz', 0.9);
+        return this.sample('heat-siren', 0.8, 1, 0.12); // the police lights come on
+      }
+      case 'mbstart': return this.sample('multiball-blackout', 0.95);
+      case 'confirm': { // coin clink, then the cabinet powers up
+        if (!this.sample('coin-drop', 0.9)) return false;
+        [392, 523, 659, 784].forEach((f, i) => this.tone('square', f, f, 0.09, 0.14, 0.5 + i * 0.07));
+        return true;
+      }
+      default: return false;
+    }
   }
 
   setMuted(m: boolean): void {
@@ -121,6 +194,7 @@ export class AudioSynth {
   /** `n` = combo count; escalates pitch ~1 semitone per consecutive hit (max 2 octaves). */
   play(name: Sfx, n = 0): void {
     const pitch = Math.pow(2, Math.min(Math.max(0, n - 1), 24) / 12);
+    if (this.playSample(name, n, pitch)) return;
     switch (name) {
       case 'flip': {
         const now = performance.now();
