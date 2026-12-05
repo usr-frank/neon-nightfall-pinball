@@ -1,7 +1,7 @@
 /** Headless tests for the DMD-free game core (Table). Run with `npm test`. */
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Table } from '../src/table';
-import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN } from '../src/constants';
+import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN, PHYS, FLIPPER, BUMPER } from '../src/constants';
 await RAPIER.init();
 let fails = 0;
 console.log('# rules');
@@ -161,6 +161,49 @@ const hitTower = (t: Table) => { put(t, CORE.x + 0.5, CORE.y - 9, 0, 70); run(t,
   }
   (GAME as any).ballSearchAfter = saved;
   ok(rests.length === 0, `no dead spots anywhere on either zone ${rests.join(' ')}`); }
+
+// ---------- real-machine mechanics ----------
+console.log('# mechanics');
+ok(PHYS.gravity === 85, 'gravity derived from a 27 mm ball on a 6.5 deg playfield is 85 u/s^2');
+
+// flipper stroke ~40 ms (full-power kick pulse), one EOS clack per press, one drop thud on release
+{ const { t, log } = mk(); go(t); run(t, 2); T(t).phase = 'play';
+  const L = { left: true, right: false, plunger: false };
+  let ms = 0; while (t.leftAngle > -FLIPPER.upAngle + 1e-6 && ms < 200) { t.update(1 / 1000, L); ms++; }
+  ok(ms >= 30 && ms <= 55, `flipper stroke takes ~40 ms, quantised to the 8.3 ms physics step (${ms} ms)`);
+  for (let i = 0; i < 30; i++) t.update(1 / 60, L);
+  ok(log.filter((s) => s === 'eos').length === 1, 'end-of-stroke clack fires once per press');
+  log.length = 0; run(t, 0.3);
+  ok(log.filter((s) => s === 'flipdown').length === 1 && t.leftAngle === FLIPPER.restAngle, 'release drops the flipper back onto its rest stop once'); }
+
+// weak hold: a hard hit pushes a held flipper down, the hold winding brings it back
+{ const { t } = mk(); go(t); run(t, 2); T(t).phase = 'play';
+  const L = { left: true, right: false, plunger: false };
+  for (let i = 0; i < 20; i++) t.update(1 / 60, L);
+  const a = FLIPPER.upAngle, mx = FLIPPER.leftPivot.x + 10 * Math.cos(a), my = FLIPPER.leftPivot.y - 10 * Math.sin(a);
+  put(t, mx, my - 14, 0, 190); let dip = 0;
+  for (let i = 0; i < 30; i++) { t.update(1 / 120, L); dip = Math.max(dip, T(t).flipDip[0]); }
+  ok(dip > 0.02, `a fast ball pushes the held flipper down (${(dip * 57.3).toFixed(1)} deg)`);
+  for (let i = 0; i < 40; i++) t.update(1 / 60, L);
+  ok(T(t).flipDip[0] === 0 && Math.abs(t.leftAngle + FLIPPER.upAngle) < 1e-6, 'hold winding restores the flipper'); }
+
+// steel on steel: ball-ball contacts are nearly elastic (momentum handed over, not absorbed)
+{ const { t } = mk(); go(t); run(t, 2); T(t).phase = 'play'; T(t).addFeedBall();
+  const [b0, b1] = T(t).balls;
+  b0.body.setGravityScale(0, true); b1.body.setGravityScale(0, true);
+  b0.body.setTranslation({ x: 30, y: 30 }, true); b0.body.setLinvel({ x: 60, y: 0 }, true);
+  b1.body.setTranslation({ x: 42, y: 30 }, true); b1.body.setLinvel({ x: 0, y: 0 }, true);
+  for (let i = 0; i < 24; i++) t.update(1 / 120, inp);
+  const v0 = b0.body.linvel().x, v1 = b1.body.linvel().x;
+  ok(v1 > 50 && v0 < 10, `ball-ball hit passes the momentum on (${v0.toFixed(1)} -> ${v1.toFixed(1)} u/s)`); }
+
+// pop bumper coil needs time to recharge: a second contact inside the window is a passive bounce
+{ const { t } = mk(); go(t); run(t, 2); T(t).phase = 'play'; const bu = t.bumpers[0]; const b = T(t).balls[0];
+  b.body.setTranslation({ x: bu.x, y: bu.y - bu.r - 2.3 }, true); b.body.setLinvel({ x: 0, y: 0 }, true);
+  const h0 = T(t).bumperHits; T(t).kick('bumper', 0, b); T(t).kick('bumper', 0, b);
+  ok(T(t).bumperHits === h0 + 1 && bu.coil === 1, 'second contact while the coil recharges does not fire it again');
+  for (let i = 0; i < Math.ceil(BUMPER.recharge * 120) + 1; i++) t.update(1 / 120, inp);
+  T(t).kick('bumper', 0, b); ok(T(t).bumperHits === h0 + 2, 'recharged coil fires again'); }
 
 console.log('# soak');
 function soak(seed: number, seconds: number) {

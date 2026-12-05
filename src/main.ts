@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { AudioSynth, type Sfx } from './audio';
-import { CANVAS_H, PAUSE_BTN, W } from './constants';
+import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { Input } from './input';
 import { Renderer } from './render';
 import { Table, type Phase } from './table';
@@ -17,7 +17,7 @@ const store = {
 
 // Android haptics (iOS Safari has no Vibration API; this is a no-op there)
 const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
-  flip: 8, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
+  flip: 8, eos: 5, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
   core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
   skill: [20, 30, 20, 30, 80], lockhold: [20, 40, 25, 35, 30, 30, 40, 25, 60], lock: 80,
   mbstart: [40, 50, 40, 50, 40, 50, 160], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
@@ -223,6 +223,9 @@ async function boot(): Promise<void> {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     if (!paused) table.update(dt, input);
+    const live = !paused && (table.phase === 'play' || table.phase === 'serve');
+    audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
+    audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
     const hint = table.phase === 'serve' && !paused ? 'HOLD LANE / SPACE\nRELEASE IN THE GREEN' : '';
     renderer.draw(table, paused ? 0 : dt, input, hint);
     requestAnimationFrame(frame);

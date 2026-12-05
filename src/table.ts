@@ -15,7 +15,7 @@ export interface DmdAnim { kind: AnimKind; t: number; dur: number; n: number }
 export type Multi = 'none' | 'mb' | 'root';
 export type ShotState = 'none' | 'chain' | 'jackpot' | 'super' | 'lock' | 'root';
 
-export interface BumperState { x: number; y: number; r: number; color: string; flash: number }
+export interface BumperState { x: number; y: number; r: number; color: string; flash: number; coil: number; cd: number }
 export interface SlingState {
   pts: { x: number; y: number }[];
   a: { x: number; y: number }; // rubber face start
@@ -110,6 +110,11 @@ export class Table {
   zoomX = 40;
   zoomY = 60;
   dangerPulse = 0;
+  giDip = 0; // general illumination sags when a big coil fires (knocker, scoop eject, multiball)
+  /** Flipper solenoid state, [left, right]: current angular speed (rad/s, + = rising), weak-hold dip (rad). */
+  flipOmega = [0, 0];
+  flipDip = [0, 0];
+  private flipEos = [false, false];
 
   // --- feel state ---
   combo = 0;
@@ -180,7 +185,7 @@ export class Table {
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(PLUNGER.x, PLUNGER.restTop + PLUNGER.halfH),
     );
     this.world.createCollider(
-      R.ColliderDesc.cuboid(PLUNGER.halfW, PLUNGER.halfH).setRestitution(0.1),
+      R.ColliderDesc.cuboid(PLUNGER.halfW, PLUNGER.halfH).setRestitution(0.2),
       this.plungerBody,
     );
     // Zone 2 "firewall" hazard: kinematic bar, disabled in zone 1
@@ -188,12 +193,12 @@ export class Table {
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(40, HAZARD.y),
     );
     this.hazardCollider = this.world.createCollider(
-      R.ColliderDesc.roundCuboid(HAZARD.halfW - 0.8, HAZARD.halfH - 0.8, 0.8).setRestitution(0.9),
+      R.ColliderDesc.roundCuboid(HAZARD.halfW - 0.8, HAZARD.halfH - 0.8, 0.8).setRestitution(HAZARD.restitution),
       this.hazardBody,
     );
     this.hazardCollider.setEnabled(false);
     this.gateCollider = this.world.createCollider(
-      R.ColliderDesc.segment(GATE.a, GATE.b).setRestitution(0.2).setFriction(0.05),
+      R.ColliderDesc.segment(GATE.a, GATE.b).setRestitution(0.25).setFriction(0.05),
       this.fixed,
     );
     this.spawnBall();
@@ -222,7 +227,7 @@ export class Table {
       const desc = R.ColliderDesc.convexHull(verts);
       if (!desc) return;
       const c = this.world.createCollider(
-        desc.setRestitution(0.5).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        desc.setRestitution(SLING.restitution).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
         this.fixed,
       );
       this.kickers.set(c.handle, { kind: 'sling', i });
@@ -233,7 +238,7 @@ export class Table {
     const hd = R.ColliderDesc.convexHull(hv);
     if (hd) {
       const c = this.world.createCollider(
-        hd.setRestitution(0.4).setFriction(0.05).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        hd.setRestitution(0.35).setFriction(0.05).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
         this.fixed,
       );
       this.kickers.set(c.handle, { kind: 'core', i: 0 });
@@ -259,7 +264,7 @@ export class Table {
       );
       this.kickers.set(c.handle, { kind: 'bumper', i });
       this.bumperColliders.push(c);
-      this.bumpers.push({ x: p.x, y: p.y, r: BUMPER.radius, color: p.color, flash: 0 });
+      this.bumpers.push({ x: p.x, y: p.y, r: BUMPER.radius, color: p.color, flash: 0, coil: 0, cd: 0 });
     });
   }
 
@@ -294,6 +299,7 @@ export class Table {
     const collider = this.world.createCollider(
       R.ColliderDesc.ball(PHYS.ballRadius)
         .setRestitution(PHYS.ballRestitution)
+        .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
         .setFriction(PHYS.ballFriction)
         .setDensity(1)
         .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
@@ -334,6 +340,7 @@ export class Table {
     this.setGate(true);
     this.pushFx({ kind: 'release', x: LOCK.feed.x, y: LOCK.feed.y, nx: -1, ny: 0, color: '#ffffff' });
     this.sfx('release');
+    this.giDip = Math.max(this.giDip, 0.5);
     this.shake(-1, 0, 1);
   }
 
@@ -621,7 +628,11 @@ export class Table {
 
   /** Visual-only decay that runs every frame regardless of phase. */
   private clockless(dt: number): void {
-    for (const b of this.bumpers) b.flash = Math.max(0, b.flash - dt * 4);
+    for (const b of this.bumpers) {
+      b.flash = Math.max(0, b.flash - dt * 4);
+      b.coil = Math.max(0, b.coil - dt / BUMPER.coilPulse);
+    }
+    this.giDip = Math.max(0, this.giDip - dt * 3.2);
     for (const s of this.slings) s.flash = Math.max(0, s.flash - dt * 5);
     for (const p of this.popups) p.t += dt;
     this.popups = this.popups.filter((p) => p.t < 1.2);
@@ -708,11 +719,9 @@ export class Table {
     this.leftHeld = L;
     this.rightHeld = Rt;
 
-    // Flippers: kinematic, crisp upward angular velocity
-    const lt = L ? -FLIPPER.upAngle : FLIPPER.restAngle;
-    const rt = Rt ? Math.PI + FLIPPER.upAngle : Math.PI - FLIPPER.restAngle;
-    this.leftAngle = this.approach(this.leftAngle, lt, dt);
-    this.rightAngle = this.approach(this.rightAngle, rt, dt);
+    // Flippers: kinematic, driven by a solenoid model (accelerating kick, end-of-stroke stop, weak hold)
+    this.leftAngle = this.moveFlipper(0, this.leftAngle, L, dt);
+    this.rightAngle = this.moveFlipper(1, this.rightAngle, Rt, dt);
     this.leftBody.setNextKinematicRotation(this.leftAngle);
     this.rightBody.setNextKinematicRotation(this.rightAngle);
 
@@ -743,8 +752,8 @@ export class Table {
     // Forgiving flipper assist (coyote window) + cradling, per ball
     for (const b of this.balls) {
       if (b.held > 0) continue;
-      const c1 = this.assist(b, FLIPPER.leftPivot, this.leftAngle, L && this.leftAngle > -FLIPPER.upAngle + 1e-3, this.clock - this.lPress, L);
-      const c2 = this.assist(b, FLIPPER.rightPivot, this.rightAngle, Rt && this.rightAngle < Math.PI + FLIPPER.upAngle - 1e-3, this.clock - this.rPress, Rt);
+      const c1 = this.assist(b, 0, FLIPPER.leftPivot, this.leftAngle, L && this.flipOmega[0] > 0.5, this.clock - this.lPress, L);
+      const c2 = this.assist(b, 1, FLIPPER.rightPivot, this.rightAngle, Rt && this.flipOmega[1] > 0.5, this.clock - this.rPress, Rt);
       const cradle = c1 || c2;
       if (cradle !== b.cradling) {
         b.cradling = cradle;
@@ -763,6 +772,7 @@ export class Table {
     });
 
     for (const sl of this.slings) sl.cd = Math.max(0, sl.cd - dt);
+    for (const bu of this.bumpers) bu.cd = Math.max(0, bu.cd - dt);
     this.coreCd = Math.max(0, this.coreCd - dt);
 
     // chain clock + root access clock
@@ -903,19 +913,42 @@ export class Table {
     return false;
   }
 
-  private approach(cur: number, target: number, dt: number): number {
-    // Rising = moving toward the "up" angle; falling = back to rest
-    const goingUp = target === -FLIPPER.upAngle || target === Math.PI + FLIPPER.upAngle;
-    const s = (goingUp ? FLIPPER.upSpeed : FLIPPER.downSpeed) * dt;
+  /**
+   * Flipper solenoid model. Rising: the coil's pull grows as its plunger seats, so the flipper accelerates through
+   * the stroke (kickStart -> kickEnd x upSpeed). At the top it hits the end-of-stroke stop ('eos' clack) and is held
+   * by the weak hold; a hard hit pushes it down (`flipDip`) and the hold re-kicks it back up. Released: the return
+   * spring drops it back onto the rest stop ('flipdown').
+   */
+  private moveFlipper(side: 0 | 1, cur: number, held: boolean, dt: number): number {
+    const restA = side === 0 ? FLIPPER.restAngle : Math.PI - FLIPPER.restAngle;
+    const upA = side === 0 ? -FLIPPER.upAngle : Math.PI + FLIPPER.upAngle;
+    const dir = Math.sign(upA - restA); // the "up" direction in angle space
+    if (held) this.flipDip[side] = Math.max(0, this.flipDip[side] - FLIPPER.giveDecay * dt);
+    else this.flipDip[side] = 0;
+    const target = held ? upA - dir * this.flipDip[side] : restA;
+    const p = Math.min(1, Math.max(0, (cur - restA) / (upA - restA)));
     const d = target - cur;
-    return Math.abs(d) <= s ? target : cur + Math.sign(d) * s;
+    const rising = d * dir > 0;
+    const speed = rising ? FLIPPER.upSpeed * (FLIPPER.kickStart + (FLIPPER.kickEnd - FLIPPER.kickStart) * p) : FLIPPER.downSpeed;
+    const step = speed * dt;
+    const next = Math.abs(d) <= step ? target : cur + Math.sign(d) * step;
+    this.flipOmega[side] = ((next - cur) / dt) * dir;
+    if (held && next === target && !this.flipEos[side] && this.flipDip[side] < 0.005) {
+      this.flipEos[side] = true;
+      this.sfx('eos');
+    }
+    if (!held) {
+      if (next === restA && cur !== restA) this.sfx('flipdown');
+      this.flipEos[side] = false;
+    }
+    return next;
   }
 
   /** Forgiving flippers. While a flipper is rising, a ball hovering just above it (a little beyond
    *  physical contact, wider within the coyote window after the press) is pulled toward the flipper's
    *  tip speed so near-misses still become shots. Returns true when the ball should be cradled. */
   private assist(
-    b: Ball, pivot: { x: number; y: number }, angle: number, rising: boolean, pressAge: number, held: boolean,
+    b: Ball, side: 0 | 1, pivot: { x: number; y: number }, angle: number, rising: boolean, pressAge: number, held: boolean,
   ): boolean {
     const p = b.body.translation();
     const dx = p.x - pivot.x, dy = p.y - pivot.y;
@@ -938,6 +971,11 @@ export class Table {
           b.body.setLinvel({ x: v.x + nx * dv, y: v.y + ny * dv }, true);
         }
       }
+    }
+    // weak hold: a ball slamming into a held flipper pushes it down a few degrees (look-ahead covers fast balls)
+    if (held && !rising && vn < -FLIPPER.giveSpeed && dist < contact + Math.max(0.8, -vn * PHYS.dt * 1.5)) {
+      const dip = Math.min(FLIPPER.giveMax, (-vn - FLIPPER.giveSpeed) * FLIPPER.giveK);
+      if (dip > this.flipDip[side]) this.flipDip[side] = dip;
     }
     return held && !rising && dist < contact + 0.7 && Math.hypot(v.x, v.y) < FEEL.cradleSpeed;
   }
@@ -965,8 +1003,11 @@ export class Table {
       return;
     }
     if (kind === 'bumper') {
-      const combo = this.registerHit();
       const bu = this.bumpers[i];
+      if (bu.cd > 0) return; // coil still recharging: this contact is just a passive bounce
+      bu.cd = BUMPER.recharge;
+      bu.coil = 1;
+      const combo = this.registerHit();
       let dx = p.x - bu.x, dy = p.y - bu.y;
       const d = Math.hypot(dx, dy) || 1;
       dx /= d; dy /= d;
@@ -1059,6 +1100,7 @@ export class Table {
       this.showAlert('CORE BREACHED! LOCK IS LIT', 'jackpot', 2.4, 3, true);
       this.playAnim('breach', 1.6);
       this.sfx('breach');
+      this.giDip = Math.max(this.giDip, 0.6);
       this.pushFx({ kind: 'breach', x: CORE.x, y: CORE.y, nx: 0, ny: -1, color: ZONES[0].palette.accent, cx: CORE.x, cy: CORE.y });
       this.shake(0, -1, 2);
       this.zoom = Math.max(this.zoom, 0.55);
@@ -1176,6 +1218,7 @@ export class Table {
     this.coreProgress = 0;
     this.addScore(LOCK.score, LOCK.x - 6, LOCK.y - 4, ZONES[0].palette.accent);
     this.sfx('lock');
+    this.giDip = Math.max(this.giDip, 0.7);
     this.shake(-1, 0, 2);
     this.zoom = Math.max(this.zoom, 0.9);
     if (this.locks >= LOCK.banks) {
@@ -1238,6 +1281,7 @@ export class Table {
     this.showAlert('ROOT ACCESS', 'jackpot', 3, 5);
     this.playAnim('root', 3);
     this.sfx('root');
+    this.giDip = 1;
     this.zoom = 1;
     this.shake(0, -1, 2.2);
     this.dangerPulse = 1;
@@ -1279,6 +1323,7 @@ export class Table {
     this.showAlert('REPLAY! EXTRA BALL', 'jackpot', 3, 5);
     this.playAnim('knock', 2.4);
     this.sfx('knock');
+    this.giDip = 1;
     this.shake(0, 1, 2.2);
     this.zoom = Math.max(this.zoom, 0.7);
     this.pushFx({ kind: 'knock', x: 40, y: 80, nx: 0, ny: -1, color: '#ffffff' });

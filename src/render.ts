@@ -31,6 +31,9 @@ export class Renderer {
   private time = 0;
   private glow = { l: 0, r: 0, p: 0 };
   private frozen = false; // paused: dt == 0
+  private dt = 0;
+  /** Lamp filament state per insert (keyed by position): incandescent bulbs light fast and glow down slowly. */
+  private lamps = new Map<number, number>();
   private fx = new Fx();
   private arrowBoost = 0; // left-orbit arrow flash after an orbit / warp event
   private zf = { x: 40, y: 80 }; // eased camera-zoom focus
@@ -232,6 +235,7 @@ export class Renderer {
     const pal = ZONES[t.zone].palette;
     this.time += dt;
     this.frozen = dt === 0;
+    this.dt = dt;
 
     // visual-only events -> particles
     for (const e of t.fx) {
@@ -274,6 +278,7 @@ export class Renderer {
     this.drawBackdrop(t, dt, pal);
     c.drawImage(this.staticFor(t.zone), 0, 0, W, H);
     this.drawBleed(t, pal);
+    this.drawGiDip(t);
     this.drawInserts(t, pal);
     this.drawGate(t, pal);
 
@@ -421,8 +426,14 @@ export class Renderer {
 
   // ---------- lit playfield inserts ----------
   /** A printed insert: dark plate + dim pulsing outline, igniting with bloom as `level` -> 1. */
-  private insert(path: () => void, x: number, y: number, rad: number, color: string, level: number, phase = 0): void {
+  private insert(path: () => void, x: number, y: number, rad: number, color: string, target: number, phase = 0): void {
     const c = this.ctx;
+    // filament lag: ~25 ms to light, ~110 ms afterglow, so chasing arrows smear like real bulbs instead of strobing
+    const key = Math.round(x * 10) * 4096 + Math.round(y * 10);
+    const prev = this.lamps.get(key) ?? target;
+    const k = 1 - Math.exp(-this.dt / (target > prev ? 0.025 : 0.11));
+    const level = prev + (target - prev) * k;
+    this.lamps.set(key, level);
     const dim = 0.14 + 0.1 * Math.sin(this.time * 2.4 + phase);
     c.save();
     c.beginPath();
@@ -659,12 +670,31 @@ export class Renderer {
     c.fill();
   }
 
+  /**
+   * General-illumination sag: on a real machine a big coil (knocker, scoop eject, multiball) pulls the shared supply
+   * down for a moment and the playfield lamps visibly brown out. Drawn over the static art but under the inserts,
+   * which (like controlled lamps / flashers) stay at full brightness.
+   */
+  private drawGiDip(t: Table): void {
+    if (t.giDip < 0.01) return;
+    const c = this.ctx;
+    const flicker = 0.75 + 0.25 * Math.sin(this.time * 2 * Math.PI * 30); // mains-rate shimmer while it recovers
+    c.save();
+    c.globalAlpha = Math.min(0.45, t.giDip * 0.42 * flicker);
+    c.fillStyle = '#000000';
+    c.fillRect(-4, 0, W + 8, H);
+    c.restore();
+  }
+
   /** "56K" cyber-turbine bumpers: chrome ring, neon ring, spinning blades, translucent dome cap. */
   private drawBumpers(t: Table): void {
     const c = this.ctx;
     for (const b of t.bumpers) {
       const f = b.flash;
-      const { x, y, r } = b;
+      const { x, y } = b;
+      // the coil yanks the metal ring down onto the ball: from above it shrinks a touch and drops into shadow
+      const pull = Math.min(1, b.coil);
+      const r = b.r - pull * 0.55;
       const hot = f > 0.25;
 
       // outer chrome ring
@@ -679,6 +709,13 @@ export class Renderer {
       c.strokeStyle = chrome;
       c.lineWidth = 1.1;
       c.stroke();
+      if (pull > 0.05) {
+        c.beginPath();
+        c.arc(x, y + pull * 0.35, b.r - 0.2, 0, Math.PI * 2);
+        c.strokeStyle = `rgba(0,0,0,${0.55 * pull})`;
+        c.lineWidth = 0.7;
+        c.stroke();
+      }
 
       // dark turbine housing
       const hg = c.createRadialGradient(x, y, 0.5, x, y, r - 0.9);
