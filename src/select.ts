@@ -4,6 +4,7 @@
  */
 import type { Sfx } from './audio';
 import { CHARACTERS, SETTING, characterById, cleanTag, type Character } from './characters';
+import { artUrl, preload } from './assets';
 import { Tavern } from './tavern';
 
 export interface SelectHooks {
@@ -17,8 +18,25 @@ export interface SelectHooks {
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
-export function portraitHtml(c: Character, uid: string, view?: string): string {
-  return c.art.png ? `<img src="${esc(c.art.png)}" alt="${esc(c.name)}" draggable="false" />` : c.art.svg(uid, view);
+/**
+ * Portrait markup: the art-pack image when the character has one, else the inline SVG. `kind` picks the crop ('img'
+ * full-length, 'face' square, 'bust' close-up). An image that fails to load is swapped for the SVG by `hydrate`.
+ */
+export function portraitHtml(c: Character, uid: string, kind: 'img' | 'face' | 'bust' = 'img', view?: string): string {
+  const src = c.art[kind];
+  return src ? `<img src="${esc(src)}" alt="${esc(c.name)}" draggable="false" data-uid="${uid}" data-view="${view ?? ''}" data-c="${c.id}" />` : c.art.svg(uid, view);
+}
+
+/** Give every portrait image under `root` its SVG fallback. */
+function hydrate(root: HTMLElement): void {
+  for (const im of Array.from(root.querySelectorAll<HTMLImageElement>('img[data-c]'))) {
+    im.addEventListener('error', () => {
+      const c = characterById(im.dataset.c);
+      const t = document.createElement('template');
+      t.innerHTML = c.art.svg(im.dataset.uid ?? 'fb', im.dataset.view || undefined);
+      im.replaceWith(t.content);
+    }, { once: true });
+  }
 }
 
 export class SelectScreen {
@@ -32,11 +50,13 @@ export class SelectScreen {
   private timer = 0;
 
   constructor(private hooks: SelectHooks) {
+    preload(['copper-relay-bg', 'logo', 'token', ...CHARACTERS.flatMap((c) => [`${c.id}`, `${c.id}-bust`, `${c.id}-face`])]);
     this.cur = characterById(hooks.get('nnp-char'));
     $('sel-cards').innerHTML = CHARACTERS.map((c) =>
       `<button class="card" role="radio" data-id="${c.id}" style="--a:${c.color}"><span class="p1">P1</span>` +
-      `<span class="av">${portraitHtml(c, `av-${c.id}-`, '14 8 72 72')}</span>` +
+      `<span class="av">${portraitHtml(c, `av-${c.id}-`, 'face', '14 8 72 72')}</span>` +
       `<span><b>${esc(c.card)}</b><small>[${esc(c.tag)}]</small></span></button>`).join('');
+    hydrate($('sel-cards'));
     $('sel-cards').addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('.card') as HTMLElement | null;
       if (b && !this.busy) this.pick(b.dataset.id!, true);
@@ -95,7 +115,9 @@ export class SelectScreen {
     const idx = CHARACTERS.indexOf(c);
     this.root.style.setProperty('--a', c.color);
     this.root.style.setProperty('--b', c.color2);
-    $('sel-hero').querySelector('.pic > div')!.innerHTML = portraitHtml(c, `hero-${c.id}-`);
+    const pic = $('sel-hero').querySelector('.pic > div') as HTMLElement;
+    pic.innerHTML = portraitHtml(c, `hero-${c.id}-`, 'img');
+    hydrate(pic);
     $('sel-hero').querySelector('.handle')!.textContent = c.handle;
     $('sel-hero').querySelector('.nm')!.textContent = c.name;
     $('sel-hero').querySelector('.tg')!.innerHTML = `<b>[${esc(c.tag)}]</b> ${esc(c.role.toUpperCase())} · ${c.age}`;
@@ -112,9 +134,12 @@ export class SelectScreen {
     this.go.textContent = `DROP QUARTER · PLAY AS ${c.handle}`;
     this.tag.value = cleanTag(this.hooks.get(`nnp-tag-${c.id}`), c);
     $('sel-bio-t').textContent = `DOSSIER: ${c.handle}`;
-    $('sel-bio').querySelector('.bio-body')!.innerHTML =
+    const body = $('sel-bio').querySelector('.bio-body') as HTMLElement;
+    body.innerHTML =
+      `<div class="idp">${portraitHtml(c, `bio-${c.id}-`, 'bust')}</div>` +
       `<h4>${esc(c.name.toUpperCase())} · ${c.age}</h4><p>${esc(c.role)} · [${esc(c.tag)}]</p>` +
       `<p>${esc(c.bio)}</p><p class="set">${esc(SETTING)}<span class="cur"></span></p>`;
+    hydrate(body);
     this.tavern.setAccent(c.color, c.color2, idx % 2);
     if (animate) {
       const h = $('sel-hero');
@@ -150,7 +175,11 @@ export class SelectScreen {
     this.bio(false, true);
     (document.activeElement as HTMLElement | null)?.blur();
     const vs = $('sel-vs');
-    vs.innerHTML = `<div class="p">P1 · ${esc(tag)}</div><div class="h">${esc(c.handle)}</div><div class="r">READY?</div>`;
+    vs.innerHTML =
+      `<div class="vsp">${portraitHtml(c, 'vs-', 'img')}</div>` +
+      `<img class="tok" src="${artUrl('token')}" alt="" draggable="false" />` +
+      `<div class="p">P1 · ${esc(tag)}</div><div class="h">${esc(c.handle)}</div><div class="r">READY?</div>`;
+    hydrate(vs);
     vs.classList.remove('hidden');
     const f = $('sel-flash');
     f.classList.remove('go');

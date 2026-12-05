@@ -34,6 +34,8 @@
   #bar { background:linear-gradient(90deg,#000080,#1084d0); color:#fff; font-weight:bold; font-size:.8em;
     text-align:left; padding:.25em .5em; letter-spacing:.04em; }
   #body { padding:1em .8em 1.1em; }
+  #ov-title .logo { background:#05060c; border:2px solid; border-color:#404040 #fff #fff #404040; padding:.3em .4em; margin-bottom:-.1em; }
+  #ov-title .logo img { display:block; width:100%; height:auto; }
   #ov-title { font-size:1.6em; font-weight:bold; letter-spacing:.06em; color:#000080; margin-bottom:.5em; }
   #ov-sub { font-size:.78em; line-height:1.5; margin-bottom:1.1em; color:#222; }
   #ov-sub p { margin:.7em 0 0; }
@@ -105,6 +107,7 @@
   #sel-ui { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; padding:.7em .8em .8em; gap:.55em; }
   #sel-head { position:relative; text-align:center; padding:.1em 0 .35em; border-bottom:1px solid color-mix(in srgb, var(--a) 55%, transparent); }
   #sel-head .t { font-weight:bold; font-size:1.05em; letter-spacing:.14em; color:var(--a); text-shadow:0 0 .5em var(--a); }
+  #sel-head .t img { display:block; height:2.9em; margin:-.2em auto -.1em; filter:drop-shadow(0 0 .35em color-mix(in srgb, var(--a) 60%, transparent)); }
   #sel-head .s { font-size:.56em; letter-spacing:.1em; color:#b8c2e6; margin-top:.2em; }
   #sel-back { position:absolute; left:0; top:.05em; font:bold .62em "Courier New",monospace; color:#dfe8ff; background:rgba(0,0,0,.45);
     border:1px solid #6b7399; padding:.35em .6em; cursor:pointer; touch-action:manipulation; }
@@ -112,7 +115,7 @@
   #sel-hero .pic { position:absolute; right:0; top:0; width:12.6em; height:17.4em; clip-path:polygon(14% 0,100% 0,86% 100%,0 100%);
     background:linear-gradient(160deg,var(--a),var(--b)); }
   #sel-hero .pic > div { position:absolute; inset:.16em; clip-path:polygon(14% 0,100% 0,86% 100%,0 100%); background:#05060c; }
-  #sel-hero .pic svg, #sel-hero .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  #sel-hero .pic svg, #sel-hero .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 0; display:block; }
   #sel-hero .handle { position:absolute; left:-.05em; top:.2em; font:italic 900 2.15em "Arial Black",Impact,"Courier New",sans-serif; letter-spacing:.01em;
     transform:skewX(-11deg); color:#fff; white-space:nowrap; text-shadow:.05em .05em 0 var(--a), .1em .1em 0 rgba(0,0,0,.7), 0 0 .6em var(--a); }
   #sel-hero .meta { position:absolute; left:0; top:3.5em; width:11.2em; }
@@ -159,6 +162,8 @@
   #sel-bio .bio-body { padding:.7em .9em; overflow-y:auto; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
   #sel-bio .bio-body p { margin:.2em 0 .9em; } #sel-bio .bio-body h4 { margin:0; color:#fff; font-size:1em; letter-spacing:.06em; }
   #sel-bio .bio-body .set { color:#9fd8b4; border-top:1px dashed #2e7a4e; padding-top:.7em; }
+  #sel-bio .idp { float:right; width:6.2em; margin:0 0 .5em .8em; border:1px solid #6bff9c; padding:.2em; background:#02100a; }
+  #sel-bio .idp img, #sel-bio .idp svg { display:block; width:100%; height:auto; filter:grayscale(.5) sepia(.5) hue-rotate(60deg) brightness(.9); }
   #sel-bio .cur::after { content:"█"; animation:selblink 1s steps(2) infinite; }
   #sel-bio .sbtn { margin:0 .9em .9em; border-color:#6bff9c; color:#6bff9c; box-shadow:none; }
   #sel-bio .sbtn:active { background:#6bff9c; color:#02100a; }
@@ -166,6 +171,14 @@
   #sel-vs { position:absolute; inset:0; z-index:5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.15em;
     background:radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--a) 55%, #000), #000 75%); }
   #sel-vs.hidden { display:none; }
+  #sel-vs { overflow:hidden; }
+  #sel-vs .vsp { position:absolute; right:-6%; bottom:0; width:70%; height:86%; opacity:.55; animation:vspin .5s ease-out both;
+    -webkit-mask-image:linear-gradient(90deg,transparent,#000 35%,#000 80%,transparent); mask-image:linear-gradient(90deg,transparent,#000 35%,#000 80%,transparent); }
+  #sel-vs .vsp img, #sel-vs .vsp svg { width:100%; height:100%; object-fit:cover; object-position:top; display:block; }
+  #sel-vs .tok { position:absolute; left:50%; top:62%; width:4.2em; margin-left:-2.1em; animation:tokdrop .55s cubic-bezier(.3,.7,.4,1) both; filter:drop-shadow(0 .2em .4em #000); }
+  #sel-vs .p, #sel-vs .h, #sel-vs .r { position:relative; z-index:1; text-shadow:0 0 .5em #000, 0 0 1em #000; }
+  @keyframes vspin { from { transform:translateX(15%); opacity:0; } }
+  @keyframes tokdrop { 0% { transform:translateY(-30em) rotateY(0); opacity:0; } 60% { opacity:1; } 100% { transform:translateY(0) rotateY(900deg); } }
   #sel-vs .p { font:italic 900 1.2em "Arial Black",Impact,sans-serif; color:var(--a); letter-spacing:.2em; transform:skewX(-11deg); animation:vsin .25s ease-out both; }
   #sel-vs .h { font:italic 900 3em "Arial Black",Impact,sans-serif; color:#fff; transform:skewX(-11deg); text-shadow:.05em .05em 0 var(--a), 0 0 .5em var(--a); animation:vsin .3s .08s ease-out both; }
   #sel-vs .r { font:bold 1.2em "Courier New",monospace; letter-spacing:.35em; color:#fff; margin-top:.6em; animation:vsin .2s .45s ease-out both, selblink .24s .6s steps(2) 3; }
@@ -201,7 +214,7 @@
     <canvas id="sel-bg" aria-hidden="true"></canvas>
     <div id="sel-ui">
       <div id="sel-head"><button id="sel-back" aria-label="Back">◀ BACK</button>
-        <div class="t">NET-LINK.EXE</div><div class="s">THE COPPER RELAY · 1998 · SELECT PLAYER</div></div>
+        <div class="t"><img src="./art/logo.webp" alt="NEON NIGHTFALL · NET-LINK.EXE" draggable="false" /></div><div class="s">THE COPPER RELAY · 1998 · SELECT PLAYER</div></div>
       <div id="sel-hero">
         <div class="pic"><div></div></div>
         <div class="handle"></div>

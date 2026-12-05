@@ -6,6 +6,8 @@
  * Plain 2D canvas, ~30 fps, only running while the select screen is visible (and paused when the tab is hidden).
  */
 
+import { art } from './assets';
+
 const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const mixRgb = (a: [number, number, number], b: [number, number, number], t: number): string =>
   `${Math.round(a[0] + (b[0] - a[0]) * t)},${Math.round(a[1] + (b[1] - a[1]) * t)},${Math.round(a[2] + (b[2] - a[2]) * t)}`;
@@ -46,6 +48,7 @@ export class Tavern {
   private t2 = this.a2;
   private mix = 0; // 0 = modem waves, 1 = VU bars (eased)
   private mixTo = 0;
+  private photo = false; // the art-pack backdrop is drawn (the procedural wall is the fallback)
   private reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -101,6 +104,20 @@ export class Tavern {
     cv.height = Math.round(h * dpr);
     const c = cv.getContext('2d')!;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bg = art('copper-relay-bg');
+    this.photo = !!bg;
+    if (bg) { // art-pack bar: cover-fit, darkened so the text on top stays readable
+      const k = Math.max(w / bg.naturalWidth, h / bg.naturalHeight);
+      const bw = bg.naturalWidth * k, bh = bg.naturalHeight * k;
+      c.drawImage(bg, (w - bw) / 2, (h - bh) / 2, bw, bh);
+      const g = c.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, 'rgba(4,3,8,0.35)');
+      g.addColorStop(0.55, 'rgba(4,3,8,0.5)');
+      g.addColorStop(1, 'rgba(4,3,8,0.72)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+      return;
+    }
     const split = h * 0.64;
     let g = c.createLinearGradient(0, 0, 0, split);
     g.addColorStop(0, '#0b0709');
@@ -176,6 +193,7 @@ export class Tavern {
     if (this.acc < 1 / 30 && dt > 0) return;
     this.acc = 0;
     this.resize(); // the panel follows window resizes
+    if (!this.photo && art('copper-relay-bg')) this.buildWall(); // the photo finished loading
     const { w, h, dpr } = this;
     if (!w) return;
     this.time += dt;
@@ -200,20 +218,23 @@ export class Tavern {
       const rad = b.r * w * (1 + 0.04 * Math.sin(this.time * 0.9 + b.p));
       const x = b.x * w + Math.sin(this.time * 0.15 + b.p) * 3, y = b.y * h;
       const g = c.createRadialGradient(x, y, 0, x, y, rad);
-      g.addColorStop(0, `rgba(${rgb},${0.22 * fl})`);
-      g.addColorStop(0.7, `rgba(${rgb},${0.07 * fl})`);
+      const q = this.photo ? 0.55 : 1; // the photo has its own lights: keep the bokeh as a tint
+      g.addColorStop(0, `rgba(${rgb},${0.22 * fl * q})`);
+      g.addColorStop(0.7, `rgba(${rgb},${0.07 * fl * q})`);
       g.addColorStop(1, `rgba(${rgb},0)`);
       c.fillStyle = g;
       c.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
-    // a neon OPEN sign, a little sick
-    c.font = `bold ${w * 0.075}px "Courier New", monospace`;
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    const on = Math.sin(this.time * 31) > -0.92 ? 1 : 0.2;
-    for (const [dx, a] of [[0, 0.16], [1.5, 0.1], [-1.5, 0.1]] as const) {
-      c.fillStyle = `rgba(255,59,59,${a * on})`;
-      c.fillText('OPEN', w * 0.78 + dx, h * 0.205);
+    // a neon OPEN sign, a little sick (the photo already has its own sign)
+    if (!this.photo) {
+      c.font = `bold ${w * 0.075}px "Courier New", monospace`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      const on = Math.sin(this.time * 31) > -0.92 ? 1 : 0.2;
+      for (const [dx, a] of [[0, 0.16], [1.5, 0.1], [-1.5, 0.1]] as const) {
+        c.fillStyle = `rgba(255,59,59,${a * on})`;
+        c.fillText('OPEN', w * 0.78 + dx, h * 0.205);
+      }
     }
 
     // accent wash behind the hero

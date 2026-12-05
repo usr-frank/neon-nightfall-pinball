@@ -4,8 +4,10 @@
  * Setting: autumn 1998, the back wall of The Copper Relay, a neighbourhood dive bar. Regulars call "next" by setting a
  * quarter on the corner of the glass. Everything here must be period-correct: pagers, quarters, cassette tapes, 56K.
  *
- * Portraits are self-contained SVG (`art.svg`). To use your own artwork, set `art.png` to an image URL (for example
- * './portraits/marco.png' with the file in public/portraits/); the select screen then shows the image instead.
+ * Portraits come from the art pack (`art.img`, a full-length portrait; `art.face`, a square face crop for the cards;
+ * `art.bust`, the close-up used on the dossier and the READY slam), all in public/art/. The inline SVG (`art.svg`) is the
+ * fallback if an image fails to load, so the screen never has a hole in it. To use different artwork, point these three
+ * fields at your own files.
  */
 
 export interface Callouts {
@@ -36,7 +38,7 @@ export interface Character {
   /** Flavor stats out of 5. Purely cosmetic: they never change the physics or the scoring. */
   stats: { precision: number; nudge: number; tempo: number };
   callouts: Callouts;
-  art: { svg: (uid: string, view?: string) => string; png?: string };
+  art: { svg: (uid: string, view?: string) => string; img?: string; face?: string; bust?: string };
 }
 
 /** What the game core needs to know about the current player. */
@@ -138,19 +140,19 @@ export const CHARACTERS: Character[] = [
     id: 'marco', card: 'MARCO', name: 'Marco "Dialtone" Reyes', handle: 'DIALTONE', tag: 'MCR', role: 'ISP Night-Shift Tech', age: 27,
     color: '#19f0ff', color2: '#5b8cff',
     intro: 'Off the night shift with a pocket full of quarters and a pager that won\'t quit. Marco plays cool, patient, and surgical—waiting for the exact split-second the grid opens up.',
-    bio: 'At 27, Marco works the graveyard shift babysitting server racks for a local dial-up ISP. Every night after clocking out, he stops by The Copper Relay in his faded flannel and work boots, pager clipped to his belt and a roll of quarters in his pocket. He\'s spent a month studying the angles of NET-LINK.EXE, convinced the table\'s bumper rhythm runs on the exact same cadence as a 56K modem handshake.',
+    bio: 'At 27, Marco works the graveyard shift babysitting server racks for a local dial-up ISP. Every night after clocking out, he stops by The Copper Relay in his beat-up leather jacket, his dad\'s old dog tags swinging at his chest, pager clipped to his belt and a roll of quarters in his pocket. He\'s spent a month studying the angles of NET-LINK.EXE, convinced the table\'s bumper rhythm runs on the exact same cadence as a 56K modem handshake.',
     stats: { precision: 5, nudge: 3, tempo: 4 },
     callouts: { launch: 'DIALTONE CONNECTED · 56K SYNC', combo: 'CLEAN HANDSHAKE!', tilt: 'EASY ON THE RACK, MARCO' },
-    art: { svg: marcoSvg },
+    art: { svg: marcoSvg, img: './art/marco.webp', face: './art/marco-face.webp', bust: './art/marco-bust.webp' },
   },
   {
     id: 'claire', card: 'CLAIRE', name: 'Claire "Static" Moreau', handle: 'STATIC', tag: 'CSM', role: 'Late-Night Radio Engineer', age: 25,
     color: '#ff2bd6', color2: '#ff9d00',
     intro: 'Fresh off a midnight radio broadcast and never afraid to ride the tilt sensor. Claire plays fast, loud, and fearless—chasing multipliers until the whole back wall is watching.',
-    bio: 'At 25, Claire runs the late-night soundboard at a local independent radio station and learned to hold her own at barroom pinball tables long before she was old enough to order a pint. In a worn leather jacket with cassette tapes still rattling in her bag, she treats the cabinet like a live amp—slapping the flippers hard and nudging the frame right up to the tilt threshold while the regulars gather behind her shoulder to watch.',
+    bio: 'At 25, Claire runs the late-night soundboard at a local independent radio station and learned to hold her own at barroom pinball tables long before she was old enough to order a pint. In a worn leather jacket slung off one shoulder, headphones around her neck and cassette tapes still rattling in her bag, she treats the cabinet like a live amp—slapping the flippers hard and nudging the frame right up to the tilt threshold while the regulars gather behind her shoulder to watch.',
     stats: { precision: 3, nudge: 5, tempo: 5 },
     callouts: { launch: 'STATIC ON AIR · CRANK THE AMP', combo: 'MAX SIGNAL OVERDRIVE!', tilt: 'WATCH THE NEEDLE, CLAIRE' },
-    art: { svg: claireSvg },
+    art: { svg: claireSvg, img: './art/claire.webp', face: './art/claire-face.webp', bust: './art/claire-bust.webp' },
   },
 ];
 

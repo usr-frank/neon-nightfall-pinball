@@ -208,7 +208,7 @@ async function boot(): Promise<void> {
     overlay.classList.remove('hidden');
     if (m === 'menu') {
       bar.textContent = 'NEON_NIGHTFALL.EXE';
-      title.textContent = 'NEON NIGHTFALL';
+      title.innerHTML = '<div class="logo"><img src="./art/logo.webp" alt="NEON NIGHTFALL" draggable="false" /></div>';
       sub.innerHTML =
         '<table class="keys">' +
         '<tr><th>LEFT / RIGHT HOLD</th><td>Flippers</td></tr>' +
