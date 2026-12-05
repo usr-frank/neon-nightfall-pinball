@@ -130,6 +130,12 @@ export const visualConfig = {
      */
     hero: { enabled: true, diffuse: 0.75, specular: 1.1 },
     /**
+     * Animated backglass (backglass.ts, `backglass` + `backglass-maps` from assets/blender/build_backglass.py) behind
+     * the header: blinking windows / LEDs, sweeping beams, floor pulses. `gain` = brightness, `giDip` = how much a big
+     * coil (GI dip) dims it.
+     */
+    backglass: { enabled: true, gain: 0.85, giDip: 0.5 },
+    /**
      * Playfield glass (glassSurface.ts): dust / swirl scratches / smudges lit only by lights under them (`glass-dust`,
      * one tile per `dustTile` world units), the arcade room mirrored faintly (`room`, `glass-room`), lens flares on
      * the flasher domes (`flare` gain). `lampGain`: how much lit inserts light the dust.

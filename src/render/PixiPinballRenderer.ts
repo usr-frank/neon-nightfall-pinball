@@ -30,6 +30,7 @@ import { GlassSurface } from './glassSurface';
 import { HitGrade } from './hitGrade';
 import { FxParticles } from './particles';
 import { HERO_ATLAS, LitParts, atlasFrame, type LitPart } from './litParts';
+import { Backglass } from './backglass';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -162,6 +163,9 @@ export class PixiPinballRenderer implements PinballRenderer {
   private heroParts: { core: LitPart; scoop: LitPart; turbine: LitPart; plunger: LitPart } | null = null;
   private heroGlow: { core: Sprite; coreFrames: Texture[]; plunger: Sprite } | null = null;
   private heroStage = -1;
+  /** Animated Blender backglass behind the header (backglass.ts); the flat panel until `backglass*` decode. */
+  private backglass: Backglass | null = null;
+  private hudPanel: Graphics | null = null;
   private sparkVar = 0;
   private giDip!: Graphics;
   private tubes!: Graphics;
@@ -944,6 +948,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.applyGlassArt();
     this.applyFxArt();
     this.applyHeroArt();
+    this.applyBackglassArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
@@ -1037,6 +1042,26 @@ export class PixiPinballRenderer implements PinballRenderer {
     } catch (e) {
       console.warn('[nnp] lit part shader unavailable, keeping the drawn parts', e);
       this.destroyHero();
+    }
+  }
+
+  /** Swap the flat header panel for the animated Blender backglass once `backglass` + `backglass-maps` decode. */
+  private applyBackglassArt(): void {
+    if (this.backglass || !visualConfig.pixi.backglass.enabled || !this.hudPanel) return;
+    const bImg = art('backglass'), mImg = art('backglass-maps');
+    if (!bImg || !mImg) return;
+    const base = Texture.from({ resource: bImg, label: 'nnp.art.backglass', autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+    // the data map stays exact: a blended texel would mix two lights' phases or the sky with the floor
+    const maps = Texture.from({ resource: mImg, label: 'nnp.art.backglass-maps', autoGenerateMipmaps: false, scaleMode: 'nearest' }, true);
+    this.artTex.set('backglass', base);
+    this.artTex.set('backglass-maps', maps);
+    try {
+      const bg = new Backglass(base, maps, this.hudPanel.width, this.hudPanel.height);
+      this.hud.addChildAt(bg.mesh, this.hud.getChildIndex(this.hudPanel));
+      this.hudPanel.visible = false;
+      this.backglass = bg;
+    } catch (e) {
+      console.warn('[nnp] backglass shader unavailable, keeping the flat panel', e);
     }
   }
 
@@ -1530,23 +1555,29 @@ export class PixiPinballRenderer implements PinballRenderer {
     // backglass panel (header coordinates; the hud container is counter-transformed into canvas space)
     const panel = new Graphics().rect(0, 0, L.width, HDR).fill({ color: 0x0c0f24 });
     for (let x = 0; x < L.width; x += 6) panel.rect(x, 0, 0.3, HDR).fill({ color: 0xffffff, alpha: 0.025 });
-    panel.rect(0, HDR - 0.9, L.width, 0.9).fill({ color: 0x02030a });
     h.addChild(panel);
+    this.hudPanel = panel;
+    h.addChild(new Graphics().rect(0, HDR - 0.9, L.width, 0.9).fill({ color: 0x02030a }));
     const trim = new Graphics().moveTo(0, HDR - 1.05).lineTo(L.width, HDR - 1.05).stroke({ width: 0.35, color: 0xffffff });
     h.addChild(trim);
     (h as Container & { trim?: Graphics }).trim = trim;
-    const bevel = (g: Graphics, x: number, y: number, w: number, hh: number, fill: number, raised: boolean): Graphics => {
+    const bevel = (g: Graphics, x: number, y: number, w: number, hh: number, fill: number, raised: boolean, alpha = 1): Graphics => {
       const lt = raised ? 0xffffff : 0x404040, dk = raised ? 0x404040 : 0xffffff;
-      return g.rect(x, y, w, hh).fill({ color: fill })
+      return g.rect(x, y, w, hh).fill({ color: fill, alpha })
         .moveTo(x, y + hh).lineTo(x, y).lineTo(x + w, y).stroke({ width: 0.3, color: lt })
         .moveTo(x + w, y).lineTo(x + w, y + hh).lineTo(x, y + hh).stroke({ width: 0.3, color: dk });
     };
     // NET-LINK.EXE score window
     const x = 2, y = 2, w = 75, hh = 12.5;
-    const win = bevel(new Graphics(), x, y, w, hh, 0xc0c0c0, true);
-    win.rect(x + 0.5, y + 0.5, w - 1, 2.8).fill({ color: 0x0a3a9a });
     const bx = x + 0.9, by = y + 3.6, bw = w - 1.8, bh = hh - 4.5;
-    bevel(win, bx, by, bw, bh, 0x04070a, false);
+    // the grey window is only a frame around the score box: the box itself is smoked glass over the backglass
+    const win = bevel(new Graphics(), x, y, w, hh, 0xc0c0c0, true, 0);
+    const grey = { color: 0xc0c0c0 };
+    win.rect(x, y, w, by - y).fill(grey).rect(x, by + bh, w, y + hh - by - bh).fill(grey)
+      .rect(x, by, bx - x, bh).fill(grey).rect(bx + bw, by, x + w - bx - bw, bh).fill(grey);
+    bevel(win, x, y, w, hh, 0xc0c0c0, true, 0); // the bevel lines again, over the grey
+    win.rect(x + 0.5, y + 0.5, w - 1, 2.8).fill({ color: 0x0a3a9a });
+    bevel(win, bx, by, bw, bh, 0x04070a, false, 0.8);
     h.addChild(win);
     const title = text('NET-LINK.EXE', 1.9, '#ffffff', 0); title.position.set(x + 1.4, y + 1.95); h.addChild(title);
     this.hudPlayer = text('', 1.6, '#ffffff', 0); this.hudPlayer.position.set(x + 17.5, y + 1.95); h.addChild(this.hudPlayer);
@@ -1564,7 +1595,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     for (let i = 0; i < 3; i++) { const g = new Graphics().circle(32.4 + i * 3, by + 5.5, 1.05).fill({ color: 0xffffff }); h.addChild(g); this.hudPips.push(g); }
     for (let i = 0; i < 3; i++) { const g = new Graphics().rect(43.2 + i * 3, by + 4.6, 2.2, 1.9).fill({ color: 0xffffff }); h.addChild(g); this.hudMem.push(g); }
     for (let i = 0; i < 8; i++) { const g = new Graphics().rect(54.5 + i * 1.45, by + 4.2, 1.1, 2.4).fill({ color: 0xffffff }); h.addChild(g); this.hudTilt.push(g); }
-    // status LEDs + pause button
+    // status LEDs + pause button (a smoked plate keeps the lamps readable over the backglass)
+    h.addChild(new Graphics().roundRect(78.7, 9.5, 10.6, 5.8, 0.8).fill({ color: 0x03040a, alpha: 0.85 }).stroke({ width: 0.2, color: 0x8090c0, alpha: 0.35 }));
     for (const [label, yy] of [['LINK', 11], ['SAVE', 13.9]] as const) {
       const dot = new Graphics().circle(80.2, yy, 0.8).fill({ color: 0xffffff });
       const t = text(label, 1.6, '#ffffff', 0); t.position.set(81.9, yy + 0.1);
@@ -1581,7 +1613,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.fps.text = t;
     }
     // DMD: bezel + a small canvas texture redrawn only when its content changes
-    h.addChild(bevel(new Graphics(), DMD_BOX.x, DMD_BOX.y, DMD_BOX.w, DMD_BOX.h, 0x07090f, false));
+    h.addChild(bevel(new Graphics(), DMD_BOX.x, DMD_BOX.y, DMD_BOX.w, DMD_BOX.h, 0x07090f, false, 0.62));
     this.buildReplayUi(L);
     const dmd = new Sprite(this.dmdTex);
     dmd.position.set(DMD_BOX.x + (DMD_BOX.w - DMD_COLS * DMD_PITCH) / 2, DMD_BOX.y + (DMD_BOX.h - DMD_ROWS * DMD_PITCH) / 2);
@@ -2410,6 +2442,16 @@ export class PixiPinballRenderer implements PinballRenderer {
   private updateHud(s: RenderSnapshot, pal: Palette): void {
     this.updateReplay(s);
     const f = s.feedback;
+    const bgl = this.backglass;
+    if (bgl) {
+      bgl.mesh.visible = visualConfig.pixi.backglass.enabled;
+      if (this.hudPanel) this.hudPanel.visible = !bgl.mesh.visible;
+      let hot = 0;
+      for (const v of this.capHot) hot = Math.max(hot, v);
+      const flare = Math.min(1, Math.max(this.gradeK, hot * 0.35, f.overclock ? 0.25 : 0));
+      const B = visualConfig.pixi.backglass;
+      bgl.update(this.reducedMotion ? 0 : this.time, s.zone === 1 ? 1 : 0, flare, this.bloomPulse, B.gain * (1 - B.giDip * f.giDip));
+    }
     if (f.score !== this.hudScoreVal) { this.hudScoreVal = f.score; this.hudScore.text = String(f.score).padStart(8, '0'); }
     this.hudScore.tint = hex(pal.primary);
     const m = `x${f.multiplier}`;
