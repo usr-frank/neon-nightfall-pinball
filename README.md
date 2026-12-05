@@ -91,6 +91,7 @@ The game and the picture are separated by a small contract in `src/render/`, the
 - `snapshot.ts`: `SnapshotBuilder` turns the live table into a snapshot each frame. It never touches physics; hit times (`lastHitMs`) come from the parts' flash levels.
 - `visualConfig.ts`: palette, glow, CRT, trail length, wireform shape and `lowPowerMode` in one place.
 - `canvas2d.ts`: the current Canvas 2D renderer behind that interface. It looks pixel-for-pixel the same as before.
+- `textures.ts`: the procedural texture baker for the coming PixiJS v8 renderer (`pixi.js` and `pixi-filters` are installed; the game does not use them yet). At startup it paints the playfield surface (dark brushed metal, hex grid, faint circuit traces, darkened edges), the chrome ball, a tintable glow, a spark and the pop-bumper caps (unlit and lit) on offscreen canvases, with no image files. Baking takes about 65 ms on a CPU slowed 6x as a stand-in for a low-end phone (budget 150 ms). `destroyTextures()` frees them.
 
 Add `?lowpower` to the URL to start at a reduced resolution without the surround rain (it only changes anything on high-DPI screens).
 
