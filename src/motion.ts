@@ -39,12 +39,13 @@ export class MotionNudge {
   private armed = true;
   private cool = 0;
   private g = { x: 0, y: 0, n: 0 };
+  private lastMs = NaN;
   /** -1 when the device reports its axes inverted (see header). */
   sign = 1;
   /** Nudges produced (for tests / debugging). */
   count = 0;
 
-  /** Forget the history (setting switched on, game resumed). */
+  /** Forget the jolt state (setting switched on, not in play): a shake outside play never uses up the next one. */
   reset(): void {
     this.armed = true;
     this.cool = 0;
@@ -52,9 +53,14 @@ export class MotionNudge {
 
   /**
    * One `devicemotion` event. `acc` = event.acceleration (may be null), `accG` = event.accelerationIncludingGravity,
-   * `dt` = event.interval in seconds, `angle` = screen orientation angle in degrees. Returns a nudge direction or null.
+   * `tMs` = when it arrived (performance.now()), `angle` = screen orientation angle in degrees. Returns a nudge
+   * direction or null. Timing comes from the arrival times, never from `event.interval`: iOS Safari reports that in
+   * seconds while the spec (and Chrome) use milliseconds, and reading it as ms stretched the 0.45 s refractory window
+   * into minutes on iPhones (one jolt, then nothing).
    */
-  handle(acc: Vec3 | null, accG: Vec3 | null, dt: number, angle = 0): NudgeDir | null {
+  handle(acc: Vec3 | null, accG: Vec3 | null, tMs: number, angle = 0): NudgeDir | null {
+    const dt = Number.isFinite(this.lastMs) ? Math.min(0.1, Math.max(0, (tMs - this.lastMs) / 1000)) : 1 / 60;
+    this.lastMs = tMs;
     let x: number, y: number;
     const hasG = !!accG && accG.x != null && accG.y != null;
     if (hasG) {

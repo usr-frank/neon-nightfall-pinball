@@ -36,11 +36,13 @@ const jolt = (dx: number, dy: number, peak = 14): [number, number][] => {
   const b = feed(m, [...jolt(-1, 0), ...calm(0.6, 1), ...jolt(1, 0), ...calm(0.8)]);
   ok(b.join() === '1,-1', 'two jolts 0.6 s apart: two nudges'); }
 
+let clock = 1000;
 { // devices: event shapes, inverted axes, gravity-only sensors, rotated screens
   const ev = (m: MotionNudge, sx: number, sy: number, g: { x: number; y: number; z: number }, opts: { noAcc?: boolean; angle?: number } = {}) => {
     const out: NudgeDir[] = [];
     const run = (ax: number, ay: number) => {
-      const d = m.handle(opts.noAcc ? null : { x: ax, y: ay, z: 0 }, { x: g.x + ax, y: g.y + ay, z: g.z }, DT, opts.angle ?? 0);
+      clock += 1000 / 60;
+      const d = m.handle(opts.noAcc ? null : { x: ax, y: ay, z: 0 }, { x: g.x + ax, y: g.y + ay, z: g.z }, clock, opts.angle ?? 0);
       if (d !== null) out.push(d);
     };
     for (let i = 0; i < 40; i++) run(0, 0);
@@ -49,6 +51,10 @@ const jolt = (dx: number, dy: number, peak = 14): [number, number][] => {
     return out;
   };
   const held = { x: 0, y: 6.9, z: 6.9 }; // phone held at ~45 deg, top raised (spec convention)
+  // iPhone: gravity and acceleration both reported with the opposite sign; jolts keep working, one after another
+  const ios = new MotionNudge();
+  const seq = [...ev(ios, 1, 0, { x: 0, y: -6.9, z: -6.9 }), ...ev(ios, -1, 0, { x: 0, y: -6.9, z: -6.9 }), ...ev(ios, 1, 0, { x: 0, y: -6.9, z: -6.9 })];
+  ok(seq.join() === '1,-1,1', `iPhone-style events: three jolts in a row, three nudges (${seq.join()})`);
   ok(ev(new MotionNudge(), -1, 0, held).join() === '1', 'handle(): a left jolt from a real event shape -> +1');
   const inv = new MotionNudge();
   ok(ev(inv, 1, 0, { x: 0, y: -6.9, z: -6.9 }).join() === '1' && inv.sign === -1,
@@ -60,6 +66,11 @@ const jolt = (dx: number, dy: number, peak = 14): [number, number][] => {
   ok(ev(new MotionNudge(), 0, 1, land, { angle: 90 }).join() === '1', 'rotated 90 deg: a jolt toward the screen\'s left still knocks the ball right');
   const landInv = new MotionNudge();
   ok(ev(landInv, 0, -1, { x: -6.9, y: 0, z: -6.9 }, { angle: 90 }).join() === '1' && landInv.sign === -1, 'inverted axes are caught in landscape too'); }
+
+{ // a shake outside play (menu, serve) followed by reset() never locks out the next jolt in play
+  const m = new MotionNudge();
+  feed(m, [...jolt(-1, 0)]); m.reset();
+  ok(feed(m, [...jolt(1, 0), ...calm(0.5)]).join() === '-1', 'reset() after a shake outside play: the next jolt in play counts at once'); }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

@@ -62,31 +62,36 @@ async function boot(): Promise<void> {
   const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
 
   const audio = new AudioSynth();
-  // shake to nudge (src/motion.ts): a jolt of the phone bumps the table; iOS asks for permission inside a gesture
+  // shake to nudge (src/motion.ts): a jolt of the phone bumps the table. On by default on phones; iOS (and newer
+  // Chrome) asks for motion access, and the request only counts inside a real tap (a click, not a finger-down).
   const optMotion = document.getElementById('opt-motion') as HTMLInputElement;
   const motion = new MotionNudge();
   type MotionPerm = { requestPermission?: () => Promise<'granted' | 'denied' | 'prompt'> };
   const motionApi = typeof DeviceMotionEvent !== 'undefined' ? (DeviceMotionEvent as unknown as MotionPerm) : null;
   const motionSupported = !!motionApi && !!window.matchMedia?.('(pointer: coarse)').matches;
-  let motionOn = false;
-  let motionAsked = false;
-  /** Turn the sensor on; on iOS this must run inside a user gesture (it may show the permission prompt). */
-  const enableMotion = async (): Promise<boolean> => {
-    if (!motionApi) return false;
-    motionAsked = true;
-    if (typeof motionApi.requestPermission === 'function') {
-      // iOS answers granted / denied; newer Chrome has the same call and can answer 'prompt' (no decision needed)
-      try { if ((await motionApi.requestPermission()) === 'denied') return false; } catch { return false; }
-    }
-    motion.reset();
-    motionOn = true;
-    return true;
+  const motionNeedsAsk = typeof motionApi?.requestPermission === 'function';
+  let motionWanted = false; // the setting is on
+  let motionOn = false; // permission settled: events are used
+  let motionPending = false;
+  /** Call synchronously from a click handler: iOS only shows the prompt inside a tap. */
+  const requestMotion = (fromSetting: boolean): void => {
+    if (!motionApi || !motionWanted || motionOn || motionPending) return;
+    if (!motionNeedsAsk) { motion.reset(); motionOn = true; return; }
+    motionPending = true;
+    motionApi.requestPermission!().then((r) => {
+      motionPending = false;
+      if (r === 'denied') {
+        motionWanted = false;
+        optMotion.checked = false;
+        store.set('nnp-motion', '0');
+        if (fromSetting) alert('Motion access is off for this site, so Shake to nudge stays off. On iPhone: close Safari completely and try again, or check Settings > Safari > Motion & Orientation Access.');
+        return;
+      }
+      motion.reset();
+      motionOn = true;
+    }, () => { motionPending = false; }); // not counted as a tap: ask again at the next one
   };
-  const input = new Input(canvas, () => {
-    audio.unlock();
-    // a saved "on" needs the iOS permission again after a reload: ask at the first touch
-    if (optMotion.checked && !motionOn && !motionAsked) enableMotion().then((ok) => { if (!ok) optMotion.checked = false; });
-  });
+  const input = new Input(canvas, () => audio.unlock());
   let vibe = store.get('nnp-vibe') !== '0';
   audio.muted = store.get('nnp-sound') === '0';
   optSound.checked = !audio.muted;
@@ -152,25 +157,27 @@ async function boot(): Promise<void> {
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
   if (motionSupported) {
     (optMotion.parentElement as HTMLElement).style.display = '';
-    optMotion.checked = store.get('nnp-motion') === '1';
-    if (optMotion.checked && typeof motionApi?.requestPermission !== 'function') enableMotion(); // Android: no prompt
-    optMotion.addEventListener('change', () => {
+    motionWanted = optMotion.checked = store.get('nnp-motion') !== '0';
+    if (!motionNeedsAsk) requestMotion(false);
+    // the first tap on any button (SELECT PLAYER, DROP QUARTER, RESTART...) asks for access
+    document.addEventListener('click', () => requestMotion(false), true);
+    optMotion.addEventListener('click', () => {
+      motionWanted = optMotion.checked;
       store.set('nnp-motion', optMotion.checked ? '1' : '0');
-      if (!optMotion.checked) { motionOn = false; return; }
-      enableMotion().then((ok) => {
-        if (ok) return;
-        optMotion.checked = false;
-        store.set('nnp-motion', '0');
-        alert('Motion access was not allowed, so Shake to nudge stays off. You can allow it in your browser settings.');
-      });
+      if (optMotion.checked) requestMotion(true);
+      else motionOn = false;
     });
+    let lastMotion = 0;
     window.addEventListener('devicemotion', (e) => {
       if (!motionOn) return;
+      lastMotion = performance.now();
       const angle = screen.orientation?.angle ?? (window as { orientation?: number }).orientation ?? 0;
-      const dir = motion.handle(e.acceleration, e.accelerationIncludingGravity, (e.interval || 16) / 1000, angle);
-      // only during play, never under a dialog, while paused or during the replay
-      if (dir !== null && mode === 'none' && !paused) table.nudge(dir);
+      const dir = motion.handle(e.acceleration, e.accelerationIncludingGravity, lastMotion, angle);
+      // only a ball in play gets nudged; a shake in a menu, while serving, paused or in the replay changes nothing
+      if (mode !== 'none' || paused || table.phase !== 'play') { motion.reset(); return; }
+      if (dir !== null) table.nudge(dir);
     });
+    if (import.meta.env.DEV) Object.assign(window as any, { __nnpMotionState: () => ({ wanted: motionWanted, on: motionOn, pending: motionPending, last: lastMotion }) });
   }
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
