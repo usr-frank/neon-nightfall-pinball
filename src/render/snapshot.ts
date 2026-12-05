@@ -150,11 +150,29 @@ export class SnapshotBuilder {
   private prevCore = 0;
   private coreHit = -Infinity;
   private lastNow = 0;
+  /** Night -> morning cycle state (see visualConfig.sky). */
+  private sky = { dawn: 0, lost: 0, ballT: 0, phase: '' };
+  /** Dev / screenshot override of the sky (visualTest `dawn(v)`); null = the cycle runs. */
+  forceDawn: number | null = null;
   /** The player's status face (presentation only; never calls Math.random). */
   readonly face = new FaceDirector();
 
   constructor(table: Table) {
     this.layout = buildStaticLayout(table);
+  }
+
+  /** Advance the night -> morning cycle: chapters per lost ball, a creep during play, eased (game clock only). */
+  private stepSky(phase: string, dt: number, rewound: boolean): void {
+    const k = this.sky, S = visualConfig.sky;
+    if (phase === 'menu' || rewound || (k.phase === 'over' && phase !== 'over')) { k.dawn = 0; k.lost = 0; k.ballT = 0; }
+    if (phase === 'drained' && k.phase !== 'drained') { k.lost++; k.ballT = 0; }
+    k.phase = phase;
+    if (phase === 'play') k.ballT += dt;
+    const i = k.lost, C = S.chapters;
+    const target = i >= C.length ? 1
+      : C[i] + ((i + 1 < C.length ? C[i + 1] : 1) - C[i]) * S.creep[i] * Math.min(1, k.ballT / S.creepS);
+    k.dawn += (target - k.dawn) * (1 - Math.exp(-dt / S.ease));
+    if (this.forceDawn !== null) k.dawn = this.forceDawn;
   }
 
   build(t: Table, controls: TableInput, opts: { hint?: string; paused?: boolean } = {}): RenderSnapshot {
@@ -172,6 +190,8 @@ export class SnapshotBuilder {
       this.coreHit = -Infinity;
       this.bumperHit = this.bumperHit.map(() => -Infinity);
     }
+    const skyDt = now >= this.lastNow ? (now - this.lastNow) / 1000 : 0;
+    this.stepSky(t.phase, skyDt, now < this.lastNow);
     this.lastNow = now;
     t.bumpers.forEach((b, i) => {
       if (b.flash > this.prevBumper[i] + 1e-6) this.bumperHit[i] = now;
@@ -286,6 +306,7 @@ export class SnapshotBuilder {
       controls: { left: controls.left, right: controls.right, plunger: controls.plunger },
       hint: opts.hint ?? '',
       face: null,
+      sky: { dawn: this.sky.dawn, ball: this.sky.lost },
       door: {
         active: t.inDoor, lit: t.doorLit, timeLeft: Math.max(0, t.doorT), targets: [...t.doorTargets],
         jackpotLit: t.doorJackpotLit, jackpotValue: t.doorJackpotValue * t.totalMult,

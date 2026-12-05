@@ -72,6 +72,33 @@ console.log('# zone swap');
   ok(s.zone === 1 && s.bumpers.length === 4 && s.bumpers[0].id === 'bumper-1-0', 'zone-1 bumpers with zone-scoped ids');
   ok(s.targets.hazard.active && !s.targets.portal.active && s.lamps.some((l) => l.id === 'mode-jackpot'), 'zone-1 targets and lamps'); }
 
+console.log('# night -> morning sky');
+{ const t = mk(); const sb = new SnapshotBuilder(t);
+  const run = (sec: number, play = false) => { let s = sb.build(t, idle); for (let i = 0; i < sec * 60; i++) { if (play && t.phase === 'serve') T(t).launch(0.7); t.update(1 / 60, idle); s = sb.build(t, idle); } return s; };
+  const drain = () => { // ball save off, ball straight into the drain
+    if (t.phase === 'serve') T(t).launch(0.7);
+    for (let i = 0; i < 600 && t.phase === 'play'; i++) { T(t).ballSaveUntil = 0; put(t, 40, 156, 0, 80); t.update(1 / 60, idle); sb.build(t, idle); }
+  };
+  t.start();
+  let s = run(2);
+  ok(s.sky.dawn === 0 && s.sky.ball === 0, 'a new game starts at night');
+  drain(); s = run(12);
+  ok(s.sky.ball === 1 && Math.abs(s.sky.dawn - visualConfig.sky.chapters[1]) < 0.02, `ball 2 is pre-dawn (${s.sky.dawn.toFixed(3)})`);
+  drain(); s = run(12);
+  ok(s.sky.ball === 2 && Math.abs(s.sky.dawn - visualConfig.sky.chapters[2]) < 0.02, `ball 3 is sunrise (${s.sky.dawn.toFixed(3)})`);
+  const before = s.sky.dawn;
+  T(t).launch(0.7);
+  for (let i = 0; i < 20 * 60; i++) { put(t, 40, 40, 0, 0); t.update(1 / 60, idle); s = sb.build(t, idle); } // kept in play, no drain
+  const want = visualConfig.sky.chapters[2] + (1 - visualConfig.sky.chapters[2]) * Math.min(1, 20 / visualConfig.sky.creepS);
+  ok(t.phase === 'play' && s.sky.ball === 2 && s.sky.dawn > before + 0.02 && s.sky.dawn < want + 0.005,
+    `the sky keeps brightening while ball 3 is in play (${before.toFixed(3)} -> ${s.sky.dawn.toFixed(3)}, target ${want.toFixed(3)})`);
+  const held = s.sky.dawn; s = sb.build(t, idle, { paused: true }); s = sb.build(t, idle, { paused: true });
+  ok(s.sky.dawn === held, 'no game time, no change (pause)');
+  for (let k = 0; k < 6 && t.phase !== 'over'; k++) { drain(); run(3); }
+  ok(t.phase === 'over' && sb.build(t, idle).sky.dawn > 0.8, 'game over keeps the sunrise you reached');
+  t.start(); s = run(1);
+  ok(s.sky.dawn === 0 && s.sky.ball === 0, 'the next game starts at night again'); }
+
 console.log('# never changes the game');
 { // the same seeded game with and without a snapshot every frame must be bit-identical
   const sim = (withSnapshots: boolean) => {

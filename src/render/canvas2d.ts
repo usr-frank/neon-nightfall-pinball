@@ -35,7 +35,7 @@ export class Canvas2DRenderer implements PinballRenderer {
     if (!r || !a) return;
     r.face = snapshot.face;
     r.draw(this.legacy, dt, snapshot.controls, snapshot.hint, snapshot.feedback.recentHitEvents);
-    a.draw(this.legacy, dt);
+    a.draw(this.legacy, dt, snapshot.sky.dawn);
   }
 
   resize(width: number, height: number): void {

@@ -31,6 +31,7 @@ import { HitGrade } from './hitGrade';
 import { FxParticles } from './particles';
 import { HERO_ATLAS, LitParts, atlasFrame, type LitPart } from './litParts';
 import { Backglass } from './backglass';
+import { daylight, type Daylight } from './daylight';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -133,6 +134,8 @@ export class PixiPinballRenderer implements PinballRenderer {
   private bloom: AdvancedBloomFilter | null = null;
   private screenRect = new Rectangle();
   private ambient: Ambient | null = null;
+  /** This frame's night -> morning sky (daylight.ts), refreshed at the top of render(). */
+  private day: Daylight = { dawn: 0, top: 0, hor: 0, sun: 0, sunI: 0 };
   private ambientState = { zone: 0, bumpers: [] as AmbientState['bumpers'], overclock: false, giDip: 0 };
   private built = false;
   private destroyed = false;
@@ -340,6 +343,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (!this.built) this.build(s.layout);
     this.time += dt;
     this.dt = dt;
+    daylight(s.sky.dawn, this.day);
     const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
     if (s.zone !== this.zone) this.setZone(s.zone, pal);
     this.applyFilters();
@@ -377,7 +381,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     a.bumpers = s.bumpers;
     a.overclock = s.feedback.overclock;
     a.giDip = s.feedback.giDip;
-    this.ambient?.draw(a, dt);
+    this.ambient?.draw(a, dt, s.sky.dawn);
   }
 
   resize(width: number, height: number): void {
@@ -535,6 +539,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       for (const p of v.parts) if (p.lv > 0.6) sf.add(p.x, p.y, 7, 0.35 * p.lv, p.on.tint as number, 2.5);
     }
     sf.setTrace(hex(pal.primary), visualConfig.pixi.surface.traceGlow);
+    const SK = visualConfig.pixi.sky;
+    sf.setSun(this.day.sun, this.day.sunI * SK.sun, this.day.dawn);
     sf.commit(this.time);
   }
 
@@ -1216,6 +1222,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     });
     if (lk.lit || lk.holding) lp.add(L.lock.x, L.lock.y, 8, 0.5 + 0.5 * this.lock.ring.alpha, this.lock.ring.tint as number, 3);
     if (pg.charge > 0.02) lp.add(pl.x, top - 1, 7, 1.2 * pg.charge, hex(pal.secondary), 2);
+    // the morning sun from beyond the backglass: a broad warm key on every lit part
+    const d = this.day;
+    if (d.sunI > 0.01) lp.add(52, -70, 260, visualConfig.pixi.sky.parts * d.sunI, d.sun, 70);
     lp.commit();
   }
 
@@ -2307,7 +2316,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     // ducking: in busy moments (multiball, overclock, a light-show pulse) the neon backs off a little so the
     // chrome ball stays the highest-contrast thing on screen (measured in the Playwright contrast check)
     const busy = Math.min(1, Math.max(0, s.balls.length - 1) * 0.45 + (f.overclock ? 0.4 : 0) + this.bloomPulse * 0.5);
-    this.layers.emissive.alpha = 1 - visualConfig.pixi.duck * busy;
+    // by morning the neon competes with daylight: it reads a little softer
+    this.layers.emissive.alpha = (1 - visualConfig.pixi.duck * busy) * (1 - visualConfig.pixi.sky.neonDim * this.day.dawn);
     this.tubes.alpha = (0.9 + 0.1 * Math.sin(this.time * 1.7)) * (1 - 0.5 * f.giDip);
     this.tubeCore.alpha = 0.85 * (1 - 0.5 * f.giDip);
     // bumper rings + glow
@@ -2443,7 +2453,9 @@ export class PixiPinballRenderer implements PinballRenderer {
       // tight dark rim: whatever blooms behind it, the ball's silhouette stays crisp
       v.halo.visible = v.ball.visible;
       v.halo.position.set(b.x, b.y);
-      v.halo.setSize(b.radius * 3.8 * scale, b.radius * 3.8 * scale);
+      // by morning the daylit playfield brightens the ring round the ball: the dark halo grows to keep the contrast
+      const hs = b.radius * (3.8 + 1.4 * this.day.dawn) * scale;
+      v.halo.setSize(hs, hs);
       v.halo.alpha = 1;
       v.rim.visible = v.ball.visible;
       v.rim.position.set(b.x, b.y);
@@ -2599,7 +2611,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       for (const v of this.capHot) hot = Math.max(hot, v);
       const flare = Math.min(1, Math.max(this.gradeK, hot * 0.35, f.overclock ? 0.25 : 0));
       const B = visualConfig.pixi.backglass;
-      bgl.update(this.reducedMotion ? 0 : this.time, s.zone === 1 ? 1 : 0, flare, this.bloomPulse, B.gain * (1 - B.giDip * f.giDip));
+      bgl.update(this.reducedMotion ? 0 : this.time, s.zone === 1 ? 1 : 0, flare, this.bloomPulse, B.gain * (1 - B.giDip * f.giDip), this.day);
     }
     if (f.score !== this.hudScoreVal) { this.hudScoreVal = f.score; this.hudScore.text = String(f.score).padStart(8, '0'); }
     this.hudScore.tint = hex(pal.primary);

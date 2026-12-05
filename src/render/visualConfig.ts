@@ -56,6 +56,13 @@ export const visualConfig = {
     ballColor: '#ff3b30',
   },
 
+  /**
+   * Night -> morning cycle: every game starts at night; each lost ball moves the sky to the next chapter
+   * (`chapters`: ball 1 night, ball 2 pre-dawn, ball 3 sunrise; 1 = morning from ball 4 on), and during live play
+   * it creeps `creep` of the way to the next chapter over `creepS` seconds (all the way to morning on ball 3).
+   * Changes ease in over ~`ease` s (time constant), so a chapter turns while the next ball is being served.
+   */
+  sky: { chapters: [0, 0.45, 0.8] as [number, number, number], creep: [0.3, 0.3, 1] as [number, number, number], creepS: 60, ease: 1.6 },
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },
 
@@ -135,6 +142,12 @@ export const visualConfig = {
      * Read when the art decodes (not switchable at runtime).
      */
     table: { enabled: true },
+    /**
+     * Night -> morning look (daylight.ts; the cycle itself is `visualConfig.sky`): `sun` = morning light on the
+     * playfield shader, `parts` = the sun's strength on the Blender-lit parts (rails, hero parts), `neonDim` = how much
+     * the emissive layer fades at full morning.
+     */
+    sky: { sun: 1.0, parts: 0.8, neonDim: 0.18 },
     /**
      * Optional "3D view" (pause-screen setting, `nnp-3d`, off by default): the table is drawn tilted away from the
      * player. `topScale` = width of the far (backglass) edge vs the near edge, `drop` = how far the far edge sits

@@ -1,4 +1,5 @@
 import { HEADER, W, ZONES, type Palette } from './constants';
+import { daylight, hexCss, type Daylight } from './render/daylight';
 
 /** Deterministic PRNG so the city is the same on every resize. */
 function rng(seed: number): () => number {
@@ -38,6 +39,9 @@ export class Ambient {
   private drops: { x: number; y: number; v: number; l: number }[] = [];
   private spill = 0;
   private time = 0;
+  /** Sky line (CSS px) and the reused night -> morning sky; the sky is drawn live under the baked city. */
+  private hy = 0;
+  private day: Daylight = { dawn: 0, top: 0, hor: 0, sun: 0, sunI: 0 };
   /** Set by the frame governor: skip the animated layers when the device is struggling. */
   lite = false;
 
@@ -45,7 +49,8 @@ export class Ambient {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  draw(t: AmbientState, dt: number): void {
+  /** `dawn` 0 = night .. 1 = morning (RenderSnapshot.sky.dawn). */
+  draw(t: AmbientState, dt: number, dawn = 0): void {
     const stage = this.canvas.parentElement!;
     const w = stage.clientWidth, h = stage.clientHeight;
     const tw = this.game.clientWidth, th = this.game.clientHeight;
@@ -72,9 +77,50 @@ export class Ambient {
 
     const c = this.ctx;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.drawImage(this.base, 0, 0);
     const tx = (w - tw) / 2, ty = (h - th) / 2;
     const u = tw / W;
+    // the sky: night, fading to the dawn sky with the sun rising behind the towers, then the baked city on top
+    const hy = this.hy, pal0 = ZONES[t.zone].palette, d = daylight(dawn, this.day);
+    let sg = c.createLinearGradient(0, 0, 0, hy);
+    sg.addColorStop(0, '#020208');
+    sg.addColorStop(1, pal0.bg);
+    c.fillStyle = sg;
+    c.fillRect(0, 0, w, hy);
+    if (d.dawn > 0.003) {
+      c.globalAlpha = Math.min(1, d.dawn * 2);
+      sg = c.createLinearGradient(0, 0, 0, hy);
+      sg.addColorStop(0, hexCss(d.top));
+      sg.addColorStop(1, hexCss(d.hor));
+      c.fillStyle = sg;
+      c.fillRect(0, 0, w, hy);
+      if (d.sunI > 0.01) { // the sun comes up beside the cabinet (left), a glow first, then the disc
+        const sx = Math.max(tx * 0.45, 10 * u), sy = hy - (6 + 46 * d.dawn) * u, r = 26 * u;
+        const rg = c.createRadialGradient(sx, sy, 0, sx, sy, r);
+        const sun = hexCss(d.sun);
+        rg.addColorStop(0, sun);
+        rg.addColorStop(0.12, sun);
+        rg.addColorStop(0.14, 'rgba(255,200,150,0.55)');
+        rg.addColorStop(1, 'rgba(255,170,120,0)');
+        c.globalAlpha = d.sunI;
+        c.fillStyle = rg;
+        c.fillRect(sx - r, sy - r, 2 * r, 2 * r);
+      }
+      c.globalAlpha = 1;
+    }
+    c.drawImage(this.base, 0, 0);
+    if (d.dawn > 0.003) { // daylight on the city and the street
+      c.globalCompositeOperation = 'screen';
+      c.globalAlpha = 0.16 * d.dawn;
+      const wg = c.createLinearGradient(0, hy - 60 * u, 0, hy);
+      wg.addColorStop(0, 'rgba(0,0,0,0)');
+      wg.addColorStop(1, hexCss(d.hor));
+      c.fillStyle = wg;
+      c.fillRect(0, hy - 60 * u, w, 60 * u);
+      c.fillStyle = hexCss(d.hor);
+      c.fillRect(0, hy, w, h - hy);
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = 1;
+    }
 
     // light spilling out of the cabinet onto the surroundings
     const reach = 26 * u;
@@ -101,7 +147,9 @@ export class Ambient {
     c.strokeStyle = pal.rain;
     c.lineWidth = Math.max(1, 0.18 * u);
     c.beginPath();
-    for (const d of this.drops) {
+    const rain = Math.round(this.drops.length * (1 - Math.min(1, dawn * 1.25))); // the rain stops by morning
+    for (let i = 0; i < rain; i++) {
+      const d = this.drops[i];
       d.y += d.v * u * step;
       d.x -= d.v * 0.08 * u * step;
       if (d.y > h) { d.y = -d.l * u; d.x = Math.random() * (w + 40); }
@@ -128,13 +176,10 @@ export class Ambient {
     }
     const u = tw / W;
     const hy = ty + (HEADER + HORIZON) * u;
-
-    // night sky, darker overhead
-    let g = c.createLinearGradient(0, 0, 0, hy);
-    g.addColorStop(0, '#020208');
-    g.addColorStop(1, pal.bg);
-    c.fillStyle = g;
-    c.fillRect(0, 0, w, hy);
+    this.hy = hy;
+    // the sky stays transparent here: draw() paints it live (night -> morning) under this layer
+    c.clearRect(0, 0, w, hy);
+    let g: CanvasGradient;
 
     // two layers of towers, mirrored about the cabinet so both sides stay in step
     this.towers(c, pal, zone, tx, tw, hy, u, 0.55, 2 + zone);

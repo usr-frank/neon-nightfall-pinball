@@ -45,6 +45,8 @@ export interface PinballDebug {
   hold: boolean;
   /** Advance the held renderer by `ms` of animation (in one step of dt), then hold again. */
   step(ms: number): void;
+  /** Pin the night -> morning sky at `v` (0 night .. 1 morning); `dawn(null)` lets the cycle run again. */
+  dawn(v: number | null): void;
   /** The live `visualConfig` (same module instance as the renderer): flip settings for A/B shots. */
   config: typeof visualConfig;
   frozen: boolean;
@@ -115,6 +117,7 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       raw.setGate?.(false);
     },
     thaw() { dbg.frozen = false; },
+    dawn(v: number | null) { const sb = (window as Anyish).__nnpSnap; if (sb) sb.forceDawn = v; },
     zone(z: number) { zoneWanted = z ? 1 : 0; if (t.zone !== zoneWanted) raw.setZone(zoneWanted); },
     region(x: number, y: number, w: number, h: number, outW = 600) {
       overlay?.remove();

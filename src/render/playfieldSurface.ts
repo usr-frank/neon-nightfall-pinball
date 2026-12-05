@@ -46,6 +46,7 @@ uniform vec2 uDetailScale; // detail tile repeats across the playfield
 uniform vec4 uSurf;        // x: AO strength, y: sheen, z: coat, w: env
 uniform vec4 uTrace;       // rgb: ambient trace colour, a: trace glow gain
 uniform float uTime;
+uniform vec4 uSun;         // morning light through the glass: rgb = colour x strength, w = dawn 0..1
 
 void main() {
   vec3 base = texture(uBase, vUV).rgb;
@@ -89,7 +90,22 @@ void main() {
   // environment: the backbox / ceiling reflected in the coat (cool, brightest at the far end, faint streaks)
   float fres = pow(1.0 - clamp(dot(nCoat, V), 0.0, 1.0), 3.0);
   float band = smoothstep(0.55, 0.0, vUV.y) * (0.55 + 0.45 * smoothstep(0.2, 0.8, abs(sin((vUV.x + nMetal.x * 0.05) * 3.14159))));
-  vec3 env = vec3(0.55, 0.62, 0.78) * (0.35 * band + 0.6 * fres) * uSurf.w;
+  vec3 env = mix(vec3(0.55, 0.62, 0.78), vec3(0.95, 0.8, 0.62), uSun.w) * (0.35 * band + 0.6 * fres) * uSurf.w * (1.0 + 0.3 * uSun.w);
+
+  // morning: low sun beyond the backglass (screen up = -y) through the arcade window: two slanted panes of light,
+  // brightest at the far end, a glint in the brushed metal and a broad glare on the coat inside the panes
+  if (uSun.w > 0.001) {
+    float w = vUV.x * 1.2 + vUV.y * 0.5 + 0.08;
+    float f = fract(w);
+    float pane = smoothstep(0.0, 0.07, f - 0.1) * smoothstep(0.0, 0.07, 0.62 - f) * step(0.0, w) * step(w, 2.0);
+    float far = smoothstep(1.05, 0.0, vUV.y);
+    vec3 Ls = normalize(vec3(0.2, -0.62, 0.76));
+    vec3 Hs = normalize(Ls + V);
+    float open = 1.0 - ao * 0.85;
+    col += uSun.rgb * (0.02 + 0.085 * far) * (0.35 + 0.65 * pane) * (0.6 + 0.4 * tile.b) * open;
+    sheen += uSun.rgb * pow(max(dot(nMetal, Hs), 0.0), 24.0) * (0.04 + 0.16 * pane) * (0.4 + 0.6 * far);
+    coat += uSun.rgb * pow(max(dot(nCoat, Hs), 0.0), 90.0) * 0.18 * pane * far;
+  }
 
   vec3 lit = col + sheen * uSurf.y * (1.0 - ao * 0.6) + coat * uSurf.z * (1.0 - ao * 0.8) + env * (1.0 - ao);
   lit -= coat * uSurf.z * (1.0 - ao * 0.8) * wear * 0.55;   // smudged coat reflects less sharply
@@ -122,6 +138,7 @@ export class PlayfieldSurface {
       uLightPos: { value: this.pos, type: 'vec4<f32>', size: MAX_LIGHTS },
       uLightCol: { value: this.col, type: 'vec4<f32>', size: MAX_LIGHTS },
       uCount: { value: 0, type: 'f32' },
+      uSun: { value: new Float32Array(4), type: 'vec4<f32>' },
       uSize: { value: new Float32Array([w, h]), type: 'vec2<f32>' },
       uDetailScale: { value: new Float32Array([w / 36, h / 36]), type: 'vec2<f32>' },
       uSurf: { value: new Float32Array([tune.ao, tune.sheen, tune.coat, tune.env]), type: 'vec4<f32>' },
@@ -166,6 +183,13 @@ export class PlayfieldSurface {
   setTrace(color: number, gain: number): void {
     const t = (this.uniforms.uniforms as Record<string, Float32Array>).uTrace;
     t[0] = ((color >> 16) & 255) / 255; t[1] = ((color >> 8) & 255) / 255; t[2] = (color & 255) / 255; t[3] = gain;
+  }
+
+  /** Morning light: colour 0xrrggbb, strength (0..), dawn 0..1 (0 = off). Written with the next commit(). */
+  setSun(color: number, strength: number, dawn: number): void {
+    const t = (this.uniforms.uniforms as Record<string, Float32Array>).uSun;
+    t[0] = ((color >> 16) & 255) / 255 * strength; t[1] = ((color >> 8) & 255) / 255 * strength; t[2] = (color & 255) / 255 * strength;
+    t[3] = dawn;
   }
 
   begin(): void { this.n = 0; }

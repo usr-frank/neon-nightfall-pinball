@@ -10,6 +10,7 @@
  * The score window and the DMD are smoked glass over it. Visual only; one quad, uniforms written once per frame.
  */
 import { Geometry, GlProgram, Mesh, Shader, Texture, UniformGroup } from 'pixi.js';
+import type { Daylight } from './daylight';
 
 const vertex = /* glsl */ `
 in vec2 aPosition;
@@ -35,6 +36,9 @@ uniform vec4 uBeamA;  // origin u, v, colour r, g  (colour b in uBeamB.z)
 uniform vec4 uBeamB;  // origin u, v, beam width, unused
 uniform vec4 uCol1;   // beam / floor colour 1 (rgb), beam angle span
 uniform vec4 uCol2;   // beam / floor colour 2 (rgb), beam brightness
+uniform vec4 uSkyTop; // dawn sky overhead (rgb), dawn 0..1 (0 = the rendered night)
+uniform vec4 uSkyHor; // dawn sky at the horizon (rgb), sun strength 0..1
+uniform vec4 uSunCol; // sun colour (rgb), unused
 
 float beam(vec2 uv, vec2 o, float ang, float width) {
   vec2 p = (uv - o) * vec2(3.333, 1.0);           // header aspect 90 : 27
@@ -52,6 +56,11 @@ void main() {
   vec3 m = texture(uMaps, st).rgb;
   float t = uTime.x;
   vec3 col = base;
+  float dawn = uSkyTop.w, sunI = uSkyHor.w;
+  // the sun climbs from behind the skyline (header aspect 90 : 27)
+  // (the score window / DMD cover most of the sky: by morning the disc clears them at the top of the glass)
+  vec2 sp = (uv - vec2(0.62, 1.0 - 0.93 * dawn)) * vec2(3.333, 1.0);
+  float sd = length(sp);
 
   // blinkable lights
   if (m.r > 0.02) {
@@ -60,6 +69,7 @@ void main() {
       float cyc = fract(g * 17.3 + t * uRates.x * (0.35 + g));
       on = smoothstep(0.0, 0.03, cyc) * (1.0 - smoothstep(0.78, 0.81, cyc)); // lit ~78% of the time
       on *= 0.9 + 0.1 * sin(t * 31.0 + g * 120.0);                           // faint mains flicker
+      on *= step(dawn * 0.92, fract(g * 13.7 + 0.31));                       // morning: the city switches off
     } else if (g < 0.97) {
       on = step(0.55, fract(t * 0.9 + g * 7.0));
     } else {
@@ -74,14 +84,24 @@ void main() {
     float d = (m.b - 0.05) / 0.6;
     float band = smoothstep(0.86, 1.0, fract(d * 2.5 - t * uRates.y));
     float lum = dot(base, vec3(0.3, 0.59, 0.11));
-    col += mix(uCol1.rgb, uCol2.rgb, d) * band * (0.08 + lum * 1.6) * (1.0 + uTime.w);
+    col += mix(uCol1.rgb, uCol2.rgb, d) * band * (0.08 + lum * 1.6) * (1.0 + uTime.w) * (1.0 - 0.6 * dawn);
+    col += uSkyHor.rgb * (0.05 + 0.3 * d) * dawn;                             // the wet street mirrors the sky
+  }
+  // buildings take on the daylight: darker neon-lit faces, the horizon colour as ambient, a warm sunward edge
+  if (m.b < 0.03) {
+    float lum = dot(col, vec3(0.3, 0.59, 0.11));
+    col = mix(col, col * 0.6 + uSkyHor.rgb * (0.12 + 0.25 * lum) + uSunCol.rgb * exp(-sd * 3.0) * 0.12 * sunI, dawn);
   }
 
   // sky / air: two sweeping beams
   if (m.b > 0.9) {
+    // dawn sky replaces the rendered night sky, with the sun disc + its glow (buildings occlude it: sky pixels only)
+    vec3 sky = mix(uSkyTop.rgb, uSkyHor.rgb, smoothstep(0.0, 0.62, uv.y));
+    sky += uSunCol.rgb * (smoothstep(0.075, 0.062, sd) * 2.4 + exp(-sd * sd * 6.0) * 0.8 + exp(-sd * 2.2) * 0.3) * sunI;
+    col = mix(col, sky, smoothstep(0.0, 0.5, dawn));
     float s = t * uRates.z;
     float a1 = sin(s) * uCol1.a, a2 = sin(s * 0.83 + 2.1) * uCol1.a;
-    float k = uCol2.a * (1.0 + 1.5 * uTime.w + uTime.z);
+    float k = uCol2.a * (1.0 + 1.5 * uTime.w + uTime.z) * (1.0 - smoothstep(0.35, 0.8, dawn)); // searchlights off by day
     col += vec3(uBeamA.zw, uBeamB.z) * beam(uv, uBeamA.xy, a1, uBeamB.w) * k;
     col += uCol2.rgb * beam(uv, uBeamB.xy, a2, uBeamB.w) * k;
   }
@@ -129,6 +149,9 @@ export class Backglass {
       uBeamB: { value: new Float32Array(4), type: 'vec4<f32>' },
       uCol1: { value: new Float32Array(4), type: 'vec4<f32>' },
       uCol2: { value: new Float32Array(4), type: 'vec4<f32>' },
+      uSkyTop: { value: new Float32Array(4), type: 'vec4<f32>' },
+      uSkyHor: { value: new Float32Array(4), type: 'vec4<f32>' },
+      uSunCol: { value: new Float32Array(4), type: 'vec4<f32>' },
     });
     this.U = this.u.uniforms as Record<string, Float32Array>;
     const shader = new Shader({
@@ -139,8 +162,11 @@ export class Backglass {
     this.mesh.scale.set(w, h);
   }
 
-  /** zone 0 / 1; `flare` 0..1 from big hits, `pulse` 0..1 from the light show, `gain` overall brightness. */
-  update(time: number, zone: number, flare: number, pulse: number, gain: number): void {
+  /**
+   * zone 0 / 1; `flare` 0..1 from big hits, `pulse` 0..1 from the light show, `gain` overall brightness, `day` the
+   * night -> morning sky (zone 0 only: the mainframe corridor has no windows).
+   */
+  update(time: number, zone: number, flare: number, pulse: number, gain: number, day: Daylight | null = null): void {
     const z = zone === 1 ? 1 : 0, U = this.U;
     if (z !== this.zone) {
       this.zone = z;
@@ -156,6 +182,10 @@ export class Backglass {
     }
     U.uTime[0] = time % 3600; U.uTime[1] = z; U.uTime[2] = flare; U.uTime[3] = pulse;
     U.uRates[3] = gain;
+    const d = z === 0 && day ? day : null;
+    rgb(d ? d.top : 0, U.uSkyTop, 0); U.uSkyTop[3] = d ? d.dawn : 0;
+    rgb(d ? d.hor : 0, U.uSkyHor, 0); U.uSkyHor[3] = d ? d.sunI : 0;
+    rgb(d ? d.sun : 0, U.uSunCol, 0);
     this.u.update();
   }
 

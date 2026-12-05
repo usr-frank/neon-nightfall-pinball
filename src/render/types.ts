@@ -320,6 +320,8 @@ export interface RenderSnapshot {
   readonly face: FaceSnapshot | null;
   /** The BBS DOOR GAME mini-playfield. While `active` the camera shows it instead of the main table. */
   readonly door: DoorSnapshot;
+  /** Night -> morning cycle (SnapshotBuilder): `dawn` 0 = night .. 1 = morning, eased; `ball` = balls lost so far. */
+  readonly sky: { readonly dawn: number; readonly ball: number };
   /** Set only on frames of an instant replay (src/replay.ts): what the REPLAY overlay shows. */
   readonly replay?: ReplayOverlay;
 }
