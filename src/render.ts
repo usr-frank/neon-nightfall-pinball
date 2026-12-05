@@ -45,6 +45,8 @@ function wireAt(t: number): { x: number; y: number; nx: number; ny: number; h: n
   };
 }
 const WIRE_STEPS = 64;
+/** The band of the table the wireform layer covers: only this strip is baked and blitted each frame. */
+const WIRE_BAND = { y0: 18, y1: 42 };
 
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
@@ -55,7 +57,6 @@ export class Renderer {
   private crt = document.createElement('canvas');
   private dmdCache = { text: '', cols: [] as number[] };
   private px = 1; // device px per world unit
-  private blurCap = 40; // max per-frame shadowBlur in device px (big blurs are the main mobile cost)
   private drops: Drop[] = [];
   private streaks: Streak[] = [];
   private stars: { x: number; y: number; p: number }[] = [];
@@ -70,6 +71,8 @@ export class Renderer {
     { x: 6.2, y: 8.6, v: 0, n: 0, t: 0, side: 0 },
     { x: 83.8, y: 8.6, v: 0, n: 0, t: 0, side: 1 },
   ];
+  /** Pre-rendered part sprites (bumper chrome, glass), rebuilt at the current resolution on resize. */
+  private sprites = new Map<string, HTMLCanvasElement>();
   private packets = 0; // data packets running along the wireform (phase 0..1)
   private frozen = false; // paused: dt == 0
   private dt = 0;
@@ -112,12 +115,12 @@ export class Renderer {
     // the governor may trade resolution for frame rate, but never below one device pixel per CSS pixel
     const dpr = Math.max(Math.min(full, 1), full * this.quality);
     this.px = s * dpr;
-    this.blurCap = 18 * dpr;
     this.canvas.style.width = `${W * s}px`;
     this.canvas.style.height = `${CANVAS_H * s}px`;
     this.canvas.width = Math.round(W * this.px);
     this.canvas.height = Math.round(CANVAS_H * this.px);
     this.statics.clear();
+    this.sprites.clear();
     this.buildCrt();
     const ov = document.getElementById('overlay');
     if (ov) {
@@ -135,10 +138,26 @@ export class Renderer {
   }
 
   // ---------- helpers ----------
+  /** A cached sprite of half-size `r` world units (+0.2 margin), drawn by `paint` centred on the origin. */
+  private sprite(key: string, r: number, paint: (c: CanvasRenderingContext2D) => void): HTMLCanvasElement {
+    let cv = this.sprites.get(key);
+    if (!cv) {
+      cv = document.createElement('canvas');
+      const half = r + 0.2;
+      cv.width = cv.height = Math.ceil(half * 2 * this.px);
+      const s = cv.getContext('2d')!;
+      s.setTransform(cv.width / (half * 2), 0, 0, cv.width / (half * 2), cv.width / 2, cv.width / 2);
+      paint(s);
+      this.sprites.set(key, cv);
+    }
+    return cv;
+  }
+
   /** shadowBlur for `units` world units, capped on the live canvas (the cached static layers can afford more). */
   private blur(c: CanvasRenderingContext2D, units: number): number {
-    const b = units * this.px;
-    return c === this.ctx ? Math.min(b, this.blurCap) : b;
+    // the live canvas never blurs: shadowBlur is the single most expensive call on mobile, so live glows are faked
+    // with stacked strokes (neonLite) and additive light pools (bloom); the cached layers can afford the real thing
+    return c === this.ctx ? 0 : units * this.px;
   }
 
   /** Layered neon stroke: wide soft glow + colored line + white-hot core. */
@@ -168,6 +187,10 @@ export class Renderer {
   }
 
   private neon(c: CanvasRenderingContext2D, color: string, width: number, glow = 6): void {
+    if (c === this.ctx) { // live canvas: blur-free equivalent
+      this.neonLite(c, color, width, Math.min(1.6, 0.3 + glow / 6));
+      return;
+    }
     c.save();
     c.lineCap = 'round';
     c.lineJoin = 'round';
@@ -416,9 +439,8 @@ export class Renderer {
   private buildOverhead(cv: HTMLCanvasElement, pal: Palette): void {
     const c = cv.getContext('2d')!;
     cv.width = Math.round(W * this.px);
-    cv.height = Math.round(H * this.px);
-    c.setTransform(this.px, 0, 0, this.px, 0, 0);
-    c.clearRect(0, 0, W, H);
+    cv.height = Math.round((WIRE_BAND.y1 - WIRE_BAND.y0) * this.px);
+    c.setTransform(this.px, 0, 0, this.px, 0, -WIRE_BAND.y0 * this.px);
     c.lineCap = 'round';
     c.lineJoin = 'round';
     const rail = (off: number, dx = 0, dy = 0) => {
@@ -748,13 +770,14 @@ export class Renderer {
   private drawWireform(t: Table, pal: Palette): void {
     const c = this.ctx;
     const layer = this.staticFor(t.zone, 2);
-    c.drawImage(layer, 0, 0, W, H);
+    const bh = WIRE_BAND.y1 - WIRE_BAND.y0;
+    c.drawImage(layer, 0, WIRE_BAND.y0, W, bh);
     const glint = Math.max(this.flashers[0].v, this.flashers[1].v);
     c.save();
     c.globalCompositeOperation = 'lighter';
     if (glint > 0.05) {
       c.globalAlpha = 0.6 * glint;
-      c.drawImage(layer, 0, 0, W, H);
+      c.drawImage(layer, 0, WIRE_BAND.y0, W, bh);
     }
     this.packets = (this.packets + this.dt * (0.09 + Math.min(t.combo, 8) * 0.03)) % 1;
     c.fillStyle = pal.primary;
@@ -1267,18 +1290,31 @@ export class Renderer {
       const r = b.r - pull * 0.55;
       const hot = f > 0.25;
 
-      // outer chrome ring
-      const chrome = c.createLinearGradient(x - r, y - r, x + r, y + r);
-      chrome.addColorStop(0, '#f4f8ff');
-      chrome.addColorStop(0.3, '#8d98b8');
-      chrome.addColorStop(0.55, '#262c46');
-      chrome.addColorStop(0.8, '#9aa5c4');
-      chrome.addColorStop(1, '#ffffff');
-      c.beginPath();
-      c.arc(x, y, r - 0.4, 0, Math.PI * 2);
-      c.strokeStyle = chrome;
-      c.lineWidth = 1.1;
-      c.stroke();
+      // outer chrome ring + dark turbine housing: one pre-rendered sprite (scaled down a touch while pulled)
+      const base = this.sprite('bumper-base', b.r, (s) => {
+        const R = b.r;
+        const chrome = s.createLinearGradient(-R, -R, R, R);
+        chrome.addColorStop(0, '#f4f8ff');
+        chrome.addColorStop(0.3, '#8d98b8');
+        chrome.addColorStop(0.55, '#262c46');
+        chrome.addColorStop(0.8, '#9aa5c4');
+        chrome.addColorStop(1, '#ffffff');
+        s.beginPath();
+        s.arc(0, 0, R - 0.4, 0, Math.PI * 2);
+        s.strokeStyle = chrome;
+        s.lineWidth = 1.1;
+        s.stroke();
+        const hg = s.createRadialGradient(0, 0, 0.5, 0, 0, R - 0.9);
+        hg.addColorStop(0, '#05060d');
+        hg.addColorStop(0.7, '#0d1126');
+        hg.addColorStop(1, '#1a2040');
+        s.beginPath();
+        s.arc(0, 0, R - 0.95, 0, Math.PI * 2);
+        s.fillStyle = hg;
+        s.fill();
+      });
+      const half = (b.r + 0.2) * (r / b.r);
+      c.drawImage(base, x - half, y - half, half * 2, half * 2);
       if (pull > 0.05) {
         c.beginPath();
         c.arc(x, y + pull * 0.35, b.r - 0.2, 0, Math.PI * 2);
@@ -1286,16 +1322,6 @@ export class Renderer {
         c.lineWidth = 0.7;
         c.stroke();
       }
-
-      // dark turbine housing
-      const hg = c.createRadialGradient(x, y, 0.5, x, y, r - 0.9);
-      hg.addColorStop(0, '#05060d');
-      hg.addColorStop(0.7, '#0d1126');
-      hg.addColorStop(1, '#1a2040');
-      c.beginPath();
-      c.arc(x, y, r - 0.95, 0, Math.PI * 2);
-      c.fillStyle = hg;
-      c.fill();
 
       // neon ring just inside the chrome
       c.beginPath();
@@ -1322,10 +1348,6 @@ export class Renderer {
 
       // translucent inner dome cap: colour body + glassy highlight
       const dr = r * 0.58;
-      const dome = c.createRadialGradient(x - dr * 0.35, y - dr * 0.45, 0.1, x, y, dr);
-      dome.addColorStop(0, 'rgba(255,255,255,0.75)');
-      dome.addColorStop(0.35, 'rgba(255,255,255,0.12)');
-      dome.addColorStop(1, 'rgba(0,0,0,0.55)');
       c.beginPath();
       c.arc(x, y, dr, 0, Math.PI * 2);
       c.fillStyle = 'rgba(6,8,18,0.7)';
@@ -1335,8 +1357,6 @@ export class Renderer {
       c.globalAlpha = 0.28 + f * 0.6;
       c.fill();
       c.restore();
-      c.fillStyle = dome;
-      c.fill();
       c.beginPath();
       c.arc(x, y, dr, 0, Math.PI * 2);
       c.strokeStyle = hot ? '#ffffff' : b.color;
@@ -1344,13 +1364,24 @@ export class Renderer {
       c.lineWidth = 0.3;
       c.stroke();
       c.globalAlpha = 1;
-      // specular glint
-      c.save();
-      c.fillStyle = 'rgba(255,255,255,0.8)';
-      c.beginPath();
-      c.ellipse(x - dr * 0.36, y - dr * 0.5, dr * 0.3, dr * 0.14, -0.6, 0, Math.PI * 2);
-      c.fill();
-      c.restore();
+      // glass: shading + specular glint, pre-rendered
+      const D = b.r * 0.58;
+      const glass = this.sprite('bumper-glass', D, (s) => {
+        const dome = s.createRadialGradient(-D * 0.35, -D * 0.45, 0.1, 0, 0, D);
+        dome.addColorStop(0, 'rgba(255,255,255,0.75)');
+        dome.addColorStop(0.35, 'rgba(255,255,255,0.12)');
+        dome.addColorStop(1, 'rgba(0,0,0,0.55)');
+        s.beginPath();
+        s.arc(0, 0, D, 0, Math.PI * 2);
+        s.fillStyle = dome;
+        s.fill();
+        s.fillStyle = 'rgba(255,255,255,0.8)';
+        s.beginPath();
+        s.ellipse(-D * 0.36, -D * 0.5, D * 0.3, D * 0.14, -0.6, 0, Math.PI * 2);
+        s.fill();
+      });
+      const gh = (D + 0.2) * (dr / D);
+      c.drawImage(glass, x - gh, y - gh, gh * 2, gh * 2);
 
       // blinking modem LEDs on the chrome ring
       for (let i = 0; i < 4; i++) {
