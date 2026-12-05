@@ -15,6 +15,8 @@ export class Input {
   private pointers = new Map<number, Zone>();
   private starts = new Map<number, { x: number; y: number; t: number }>();
   private keys = new Set<string>();
+  /** Which kind of control the player is using right now (drives on-screen copy: "HOLD THE LANE" vs "HOLD SPACE"). */
+  touchUI = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   /** While true (overlay up), game keys are left alone so Enter/Space can drive the dialog. */
   blocked = false;
 
@@ -53,6 +55,7 @@ export class Input {
 
   private down(e: PointerEvent): void {
     this.onGesture();
+    this.touchUI = e.pointerType !== 'mouse';
     if ((e.target as HTMLElement).closest('#overlay')) return;
     e.preventDefault();
     const r = this.canvas.getBoundingClientRect();
@@ -88,6 +91,7 @@ export class Input {
 
   private key(e: KeyboardEvent, down: boolean): void {
     if (down) this.onGesture();
+    if (down && !e.repeat) this.touchUI = false;
     const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'KeyW', 'KeyN', 'ShiftLeft', 'ShiftRight'];
     if (this.blocked) return;
     if (!handled.includes(e.code)) return;
