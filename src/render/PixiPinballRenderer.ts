@@ -1,0 +1,1418 @@
+/**
+ * PixiJS v8 backend for the `PinballRenderer` contract. Reads ONLY the `RenderSnapshot` (never the Table), so it
+ * cannot change the game. Scene graph:
+ *
+ *   app.stage  [CRTFilter]                                   screen space (CSS px)
+ *   └ cabinet  (scale = CSS px per world unit)
+ *     └ worldContainer  (camera shake + lock zoom; y offset = backglass header)
+ *       ├ bgLayer         baked playfield + static shadows / AO + GI dip
+ *       ├ insertLayer     under-glass LED inserts: shot arrows, lanes, targets, keys, banks, decals, multiplier ring
+ *       ├ structureLayer  rails, slings, bumper caps, core tower, scoop, portal, firewall, plunger, flippers, ramp
+ *       ├ emissiveLayer   [AdvancedBloomFilter, blend add] neon tubes, glows, hit flashes, shockwaves, sparks
+ *       ├ ballLayer       tapered neon ribbon trails, contact shadows, chrome balls (above the glow)
+ *       └ overlayLayer    glass sheen, vignette, danger pulse, popups, hint, touch glow, warp tunnel,
+ *                         + hud (counter-transformed so the backglass DMD / score never shake)
+ *
+ * Allocation rule: every Sprite / Graphics / Text is created in `init()` / the first `render()` (scene build) or,
+ * for playfield lamps, the first time a lamp id appears (a fixed set of ~25). `render()` itself only moves, tints
+ * and shows / hides pooled objects.
+ */
+import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from 'pixi.js';
+import { AdvancedBloomFilter, CRTFilter } from 'pixi-filters';
+import { COMBO, ROOT, type Palette } from '../constants';
+import { dmdColumns } from '../dmdfont';
+import { MARQUEE_SPEED } from '../sysop';
+import { Ambient, type AmbientState } from '../ambient';
+import { bakeTextures, destroyTextures, type BakedTextures } from './textures';
+import { visualConfig } from './visualConfig';
+import { sizeDomOverlays, stageScale } from './stage';
+import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
+
+const SHADOW = { x: 0.55, y: 0.95 }; // the one light rig shared with the Canvas renderer
+const TEXT_SS = 6; // Text is rasterised at TEXT_SS px per world unit (x renderer resolution), then scaled down
+const DMD_COLS = 112, DMD_ROWS = 9, DMD_PITCH = 0.72, DMD_PX = 4;
+const DMD_BOX = { x: 2, y: 15.8, w: 86, h: 9.2 };
+const FLASHERS = [{ x: 6.2, y: 8.6, side: 0 }, { x: 83.8, y: 8.6, side: 1 }];
+const FLASH_CUE: Partial<Record<HitEvent['kind'], [number, number]>> = {
+  jackpot: [2, 2], skill: [3, 3], knock: [4, 4], warp: [2, 0], lock: [0, 2], breach: [1, 1],
+};
+const SPARKS_PER: Partial<Record<HitEvent['kind'], number>> = {
+  bumper: 12, sling: 8, core: 10, orbit: 6, release: 8, lock: 14, breach: 18, skill: 20, jackpot: 26, knock: 26, warp: 18,
+};
+
+const colorCache = new Map<string, number>();
+/** '#rrggbb' -> 0xrrggbb (cached; tints are set every frame). */
+function hex(c: string): number {
+  let v = colorCache.get(c);
+  if (v === undefined) {
+    v = c.startsWith('#') ? parseInt(c.length === 4 ? c.slice(1).split('').map((ch) => ch + ch).join('') : c.slice(1, 7), 16) : 0xffffff;
+    colorCache.set(c, v);
+  }
+  return v;
+}
+const mix = (a: number, b: number, k: number): number => {
+  const ar = a >> 16, ag = (a >> 8) & 255, ab = a & 255, br = b >> 16, bg = (b >> 8) & 255, bb = b & 255;
+  return (Math.round(ar + (br - ar) * k) << 16) | (Math.round(ag + (bg - ag) * k) << 8) | Math.round(ab + (bb - ab) * k);
+};
+/** Filament model: incandescent lamps light in ~25 ms and glow down in ~110 ms. */
+const lampEase = (cur: number, target: number, dt: number): number =>
+  cur + (target - cur) * (1 - Math.exp(-dt / (target > cur ? 0.025 : 0.11)));
+
+function text(str: string, size: number, color = '#ffffff', anchorX = 0.5): Text {
+  const t = new Text({
+    text: str,
+    style: { fontFamily: '"Courier New", ui-monospace, monospace', fontSize: size * TEXT_SS, fontWeight: 'bold', fill: color },
+  });
+  t.scale.set(1 / TEXT_SS);
+  t.anchor.set(anchorX, 0.5);
+  return t;
+}
+
+function sprite(tex: Texture, parent: Container, opts: { add?: boolean; anchor?: number; visible?: boolean } = {}): Sprite {
+  const s = new Sprite(tex);
+  s.anchor.set(opts.anchor ?? 0.5);
+  if (opts.add) s.blendMode = 'add';
+  s.visible = opts.visible ?? true;
+  parent.addChild(s);
+  return s;
+}
+
+interface Spark { s: Sprite; vx: number; vy: number; life: number; max: number; len: number }
+interface Ring { s: Sprite; life: number; max: number; r0: number; r1: number; a: number }
+interface LampView {
+  group: LampSnapshot['group'];
+  parts: { off: Graphics; on: Graphics; glow: Sprite; lv: number }[];
+  label: Text | null;
+  labelText: string;
+}
+
+/** The six layers, exposed for debugging / tests (`window.__nnpR.layers` in dev). */
+export interface PixiLayers {
+  world: Container; bg: Container; insert: Container; structure: Container; emissive: Container; ball: Container; overlay: Container;
+}
+
+export class PixiPinballRenderer implements PinballRenderer {
+  readonly app = new Application();
+  layers!: PixiLayers;
+  private tex!: BakedTextures;
+  private cabinet = new Container();
+  private hud = new Container();
+  private glass = new Container();
+  private bloom: AdvancedBloomFilter | null = null;
+  private crt: CRTFilter | null = null;
+  private screenRect = new Rectangle();
+  private ambient: Ambient | null = null;
+  private ambientState = { zone: 0, bumpers: [] as AmbientState['bumpers'], overclock: false, giDip: 0 };
+  private built = false;
+  private destroyed = false;
+  private quality = 1;
+  private lite = false;
+  private time = 0;
+  private dt = 0;
+  private lastW = 0;
+  private lastH = 0;
+  private zf = { x: 40, y: 80 }; // eased zoom focus
+  private zone = -1;
+
+  // ---- scene parts (created once) ----
+  private playfield!: Sprite;
+  private giDip!: Graphics;
+  private tubes!: Graphics;
+  private tubeCore!: Graphics;
+  private bumpers: { shadow: Sprite; capOff: Sprite; capOn: Sprite; glow: Sprite; ring: Graphics; label: Text }[] = [];
+  private slings: { face: Graphics; band: Graphics; flash: Graphics; glow: Sprite; stripes: Graphics }[] = [];
+  private flippers: { shadow: Graphics; body: Graphics; ring: Graphics; glow: Sprite }[] = [];
+  private core!: { body: Graphics; cracks: Graphics[]; leds: Graphics[]; outline: Graphics; glow: Sprite };
+  private lock!: { turbine: Graphics; glow: Sprite; ring: Graphics };
+  private portal!: { root: Container; swirl: Graphics; glow: Sprite; core: Graphics; label: Text };
+  private jackpot!: { root: Container; lit: Graphics; glow: Sprite };
+  private hazard!: { body: Graphics; glow: Sprite; core: Graphics };
+  private gate!: Graphics;
+  private plunger!: { rod: Graphics; spring: Graphics; glow: Sprite };
+  private gauge!: { root: Container; band: Graphics; fill: Graphics; glow: Sprite };
+  private flashers: { dome: Graphics; lit: Graphics; glow: Sprite; wash: Sprite; v: number; n: number; t: number }[] = [];
+  private police = 0;
+  private policeT = 0;
+  private sparks: Spark[] = [];
+  private rings: Ring[] = [];
+  private trails: Sprite[][] = [];
+  private balls: { shadow: Sprite; ball: Sprite; glow: Sprite }[] = [];
+  private lamps = new Map<string, LampView>();
+  private multRing: Graphics[] = [];
+  private root!: { keysLabel: Text; root: Container; label: Text; bar: Graphics; time: Text; timeVal: string; glow: Sprite };
+  private multText!: Text;
+  private multTextVal = '';
+  private popups: Text[] = [];
+  private hint!: { root: Container; pill: Graphics; l1: Text; l2: Text; a: number; wait: number; text: string };
+  private touch!: { l: Sprite; r: Sprite; p: Sprite; gl: number; gr: number; gp: number };
+  private warp!: { root: Container; dark: Graphics; rings: Sprite[]; flash: Graphics; label: Text; labelText: string };
+  private danger!: Graphics;
+  private vignette!: Sprite;
+  // HUD / DMD
+  private dmdCanvas = document.createElement('canvas');
+  private dmdBase = document.createElement('canvas');
+  private dmdTex!: Texture;
+  private dmdKey = '';
+  private dmdCols: { text: string; cols: number[] } = { text: '', cols: [] };
+  private hudScore!: Text;
+  private hudScoreVal = -1;
+  private hudMult!: Text;
+  private hudMultVal = '';
+  private hudPlayer!: Text;
+  private hudPlayerVal = '';
+  private hudZone!: Text;
+  private hudZoneVal = -1;
+  private hudPips: Graphics[] = [];
+  private hudMem: Graphics[] = [];
+  private hudTilt: Graphics[] = [];
+  private hudLeds: { dot: Graphics; label: Text }[] = [];
+  private hudLabels: { tilt: Text; mem: Text } | null = null;
+
+  constructor(private gameCanvas: HTMLCanvasElement, private surround: HTMLCanvasElement) {}
+
+  async init(): Promise<void> {
+    const res = Math.min(window.devicePixelRatio || 1, visualConfig.bloom.maxDpr);
+    await this.app.init({
+      canvas: this.gameCanvas,
+      preference: 'webgl',
+      antialias: true,
+      backgroundColor: 0x05060a,
+      resolution: res,
+      autoDensity: true,
+      powerPreference: 'high-performance',
+      autoStart: false,
+      sharedTicker: false,
+      width: this.gameCanvas.clientWidth || 360,
+      height: this.gameCanvas.clientHeight || 748,
+    });
+    this.app.ticker?.stop(); // the game loop drives rendering (render(snapshot, dt))
+    this.tex = bakeTextures();
+    this.app.stage.addChild(this.cabinet);
+    const L = (): Container => new Container();
+    this.layers = { world: L(), bg: L(), insert: L(), structure: L(), emissive: L(), ball: L(), overlay: L() };
+    const { world } = this.layers;
+    this.cabinet.addChild(world);
+    world.addChild(this.layers.bg, this.layers.insert, this.layers.structure, this.layers.emissive, this.layers.ball, this.layers.overlay);
+    this.layers.overlay.addChild(this.glass, this.hud);
+    this.layers.emissive.blendMode = 'add';
+
+    const pc = visualConfig.pixi;
+    this.bloom = new AdvancedBloomFilter({
+      threshold: pc.bloom.threshold, bloomScale: pc.bloom.bloomScale, brightness: pc.bloom.brightness,
+      blur: pc.bloom.blur, quality: pc.bloom.quality,
+    });
+    this.bloom.blendMode = 'add'; // the bloomed neon adds onto the table instead of covering it
+    const cf = pc.crtFilter;
+    this.crt = new CRTFilter({
+      curvature: cf.curvature, lineWidth: cf.lineWidth, lineContrast: cf.lineContrast, noise: cf.noise,
+      vignetting: cf.vignetting, vignettingAlpha: cf.vignettingAlpha,
+    });
+    this.applyFilters();
+    this.ambient = new Ambient(this.surround, this.gameCanvas);
+    this.setupDmd();
+    if (visualConfig.lowPowerMode) this.setQuality(0.8, true);
+    const stage = this.gameCanvas.parentElement;
+    this.resize(stage?.clientWidth || window.innerWidth, stage?.clientHeight || window.innerHeight);
+  }
+
+  // =============================================================================================================
+  // contract
+  // =============================================================================================================
+
+  render(s: RenderSnapshot, dt: number): void {
+    if (!this.layers || this.destroyed) return;
+    if (!this.built) this.build(s.layout);
+    this.time += dt;
+    this.dt = dt;
+    const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
+    if (s.zone !== this.zone) this.setZone(s.zone, pal);
+    this.applyFilters();
+    if (this.crt) this.crt.time += dt * visualConfig.pixi.crtFilter.timeSpeed * 60;
+
+    this.camera(s);
+    this.events(s, pal);
+    this.updateBg(s);
+    this.updateInserts(s, pal);
+    this.updateStructure(s, pal);
+    this.updateEmissive(s, pal);
+    this.updateBalls(s);
+    this.updateOverlay(s, pal);
+    this.updateHud(s, pal);
+    this.app.render();
+
+    const a = this.ambientState;
+    a.zone = s.zone;
+    a.bumpers = s.bumpers;
+    a.overclock = s.feedback.overclock;
+    a.giDip = s.feedback.giDip;
+    this.ambient?.draw(a, dt);
+  }
+
+  resize(width: number, height: number): void {
+    if (!this.layers || this.destroyed) return;
+    this.lastW = width;
+    this.lastH = height;
+    const s = stageScale(width, height);
+
+    const full = Math.min(window.devicePixelRatio || 1, visualConfig.bloom.maxDpr);
+    const res = Math.max(Math.min(full, 1), full * this.quality); // never below one device px per CSS px
+    const cw = 90 * s, ch = 187 * s;
+    this.app.renderer.resize(cw, ch, res);
+    // same CSS box as the Canvas renderer (autoDensity would round it to whole device px), so Input maps
+    // pointers onto exactly the same logical playfield on both backends
+    this.gameCanvas.style.width = `${cw}px`;
+    this.gameCanvas.style.height = `${ch}px`;
+    this.cabinet.scale.set(s);
+    this.screenRect.width = cw;
+    this.screenRect.height = ch;
+    this.app.stage.filterArea = this.screenRect;
+    this.layers.emissive.filterArea = this.screenRect;
+    sizeDomOverlays(s);
+  }
+
+  setQuality(scale: number, lite: boolean): void {
+    this.lite = lite || visualConfig.lowPowerMode;
+    if (this.ambient) this.ambient.lite = this.lite;
+    if (scale === this.quality) return;
+    this.quality = scale;
+    if (this.lastW) this.resize(this.lastW, this.lastH);
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.dmdTex?.destroy(true);
+    // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
+    if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
+    destroyTextures();
+    this.bloom = this.crt = null;
+    this.ambient = null;
+    this.built = false;
+  }
+
+  // =============================================================================================================
+  // filters
+  // =============================================================================================================
+
+  private applyFilters(): void {
+    const low = visualConfig.lowPowerMode;
+    const wantBloom = !low && visualConfig.pixi.bloom.enabled && !!this.bloom;
+    const wantCrt = !low && visualConfig.crt.enabled && !!this.crt;
+    const em = this.layers.emissive;
+    if (wantBloom !== (em.filters != null && (em.filters as readonly unknown[]).length > 0)) em.filters = wantBloom ? [this.bloom!] : null;
+    const st = this.app.stage;
+    if (wantCrt !== (st.filters != null && (st.filters as readonly unknown[]).length > 0)) st.filters = wantCrt ? [this.crt!] : null;
+  }
+
+  // =============================================================================================================
+  // scene build (once)
+  // =============================================================================================================
+
+  private build(L: TableStaticLayout): void {
+    this.built = true;
+    const T = this.tex;
+    const { bg, insert, structure, emissive, ball } = this.layers;
+    const P = visualConfig.pixi.pools;
+
+    // ---------- bgLayer: baked playfield + static shadows / ambient occlusion
+    this.playfield = sprite(T.playfieldBase, bg, { anchor: 0 });
+    this.playfield.setSize(L.width, L.height);
+    const ao = new Graphics();
+    for (const line of L.walls) { // soft AO along every rail, then the hard cast shadow
+      for (const [w, a] of [[3.2, 0.18], [1.8, 0.32]] as const) {
+        ao.moveTo(line[0].x + SHADOW.x, line[0].y + SHADOW.y);
+        for (let i = 1; i < line.length; i++) ao.lineTo(line[i].x + SHADOW.x, line[i].y + SHADOW.y);
+        ao.stroke({ width: w, color: 0x000000, alpha: a, join: 'round', cap: 'round' });
+      }
+    }
+    for (const sl of L.slings) ao.poly(sl.points.flatMap((p) => [p.x + SHADOW.x * 1.5, p.y + SHADOW.y * 1.5])).fill({ color: 0x000000, alpha: 0.45 });
+    ao.poly(L.core.hull.flatMap((p) => [p.x + SHADOW.x * 1.6, p.y + SHADOW.y * 1.6])).fill({ color: 0x000000, alpha: 0.5 });
+    // the ramp's shadow falls further away (it is higher)
+    this.rampPath(L, ao, 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
+    // plunger lane floor, slightly recessed
+    ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
+    bg.addChild(ao);
+    for (let i = 0; i < 4; i++) {
+      const sh = sprite(T.glowSprite, bg);
+      sh.tint = 0x000000;
+      sh.alpha = 0.7;
+      this.bumpers.push({ shadow: sh } as (typeof this.bumpers)[number]);
+    }
+    this.giDip = new Graphics().rect(0, 0, L.width, L.height).fill({ color: 0x000000 });
+    this.giDip.alpha = 0;
+    bg.addChild(this.giDip);
+
+    // ---------- insertLayer: static print + multiplier pads (lamps are added as they appear)
+    const keysLabel = text('ROOT KEYS', 1.5, '#ffe95c');
+    keysLabel.position.set(40, 16.4);
+    insert.addChild(keysLabel);
+    // ROOT ACCESS countdown (replaces the keys while the wizard mode runs)
+    const rRoot = new Container();
+    const rLabel = text('ROOT ACCESS', 2.5, '#ffffff'); rLabel.position.set(40, 15.6);
+    const rBack = new Graphics().rect(24, 19, 32, 1.8).fill({ color: 0x05070f, alpha: 0.85 });
+    const rBar = new Graphics().rect(0, 0, 1, 1.4).fill({ color: 0xffffff }); rBar.position.set(24.2, 19.2);
+    const rTime = text('', 2.4, '#ffffff'); rTime.position.set(40, 23.4);
+    rRoot.addChild(rLabel, rBack, rBar, rTime);
+    rRoot.visible = false;
+    insert.addChild(rRoot);
+    const rGlow = sprite(this.tex.glowSprite, emissive, { add: true, visible: false });
+    rGlow.position.set(40, 19); rGlow.setSize(48, 30);
+    this.root = { keysLabel, root: rRoot, label: rLabel, bar: rBar, time: rTime, timeVal: '', glow: rGlow };
+    const mx = 40, my = 96, R = 6.4, N = 20;
+    const ringBack = new Graphics().circle(mx, my, R + 1.1).fill({ color: 0x05070f, alpha: 0.7 });
+    insert.addChild(ringBack);
+    for (let i = 0; i < N; i++) {
+      const a0 = (i / N) * Math.PI * 2 - Math.PI / 2 + 0.07, a1 = ((i + 1) / N) * Math.PI * 2 - Math.PI / 2 - 0.07;
+      const g = new Graphics().arc(mx, my, R, a0, a1).stroke({ width: 1.1, color: 0xffffff, cap: 'butt' });
+      insert.addChild(g);
+      this.multRing.push(g);
+    }
+    this.multText = text('x1', 3.4, '#ffffff');
+    this.multText.position.set(mx, my - 0.2);
+    insert.addChild(this.multText);
+
+    // ---------- structureLayer
+    // rails: gunmetal body + lit bevel + crisp rim highlight
+    const rails = new Graphics();
+    for (const line of L.walls) {
+      const path = (dx: number, dy: number): Graphics => {
+        rails.moveTo(line[0].x + dx, line[0].y + dy);
+        for (let i = 1; i < line.length; i++) rails.lineTo(line[i].x + dx, line[i].y + dy);
+        return rails;
+      };
+      path(0, 0).stroke({ width: 1.9, color: 0x161b29, join: 'round', cap: 'round' });
+      path(0, 0).stroke({ width: 1.2, color: 0x4b5675, join: 'round', cap: 'round' });
+      path(-0.18, -0.28).stroke({ width: 0.3, color: 0xdfe8ff, alpha: 0.75, join: 'round', cap: 'round' });
+    }
+    structure.addChild(rails);
+
+    // slingshots: printed plastic body, chrome posts, rubber band on the kicking face
+    for (const sl of L.slings) {
+      const body = new Graphics();
+      body.poly(sl.points.flatMap((p) => [p.x, p.y])).fill({ color: 0x10152a, alpha: 0.92 }).stroke({ width: 0.25, color: 0x8796bd, alpha: 0.6 });
+      const cx = (sl.points[0].x + sl.points[1].x + sl.points[2].x) / 3, cy = (sl.points[0].y + sl.points[1].y + sl.points[2].y) / 3;
+      const inset = sl.points.flatMap((p) => [cx + (p.x - cx) * 0.62, cy + (p.y - cy) * 0.62]);
+      body.poly(inset).fill({ color: 0x1d2647, alpha: 0.9 }).stroke({ width: 0.18, color: 0xffffff, alpha: 0.18 });
+      for (const p of sl.points) body.circle(p.x, p.y, 0.95).fill({ color: 0x9aa6c4 }).circle(p.x - 0.25, p.y - 0.3, 0.35).fill({ color: 0xffffff, alpha: 0.8 });
+      structure.addChild(body);
+      const band = new Graphics().moveTo(sl.face[0].x, sl.face[0].y).lineTo(sl.face[1].x, sl.face[1].y)
+        .stroke({ width: 0.75, color: 0x0a0a10, cap: 'round' });
+      structure.addChild(band);
+      const flash = new Graphics().moveTo(sl.face[0].x, sl.face[0].y).lineTo(sl.face[1].x, sl.face[1].y)
+        .stroke({ width: 0.45, color: 0xffffff, cap: 'round' });
+      emissive.addChild(flash);
+      // racing stripes on the plastic cap, parallel to the rubber face, lit in the sling colour
+      const stripes = new Graphics();
+      const [a, b] = sl.face, ux = b.x - a.x, uy = b.y - a.y;
+      for (const [off, t0, t1, w] of [[1.3, 0.16, 0.84, 0.32], [2.3, 0.26, 0.74, 0.2]] as const) {
+        stripes.moveTo(a.x + ux * t0 - sl.normal.x * off, a.y + uy * t0 - sl.normal.y * off)
+          .lineTo(a.x + ux * t1 - sl.normal.x * off, a.y + uy * t1 - sl.normal.y * off)
+          .stroke({ width: w, color: 0xffffff, cap: 'round' });
+      }
+      emissive.addChild(stripes);
+      const glow = sprite(T.glowSprite, emissive, { add: true });
+      glow.position.set((sl.face[0].x + sl.face[1].x) / 2, (sl.face[0].y + sl.face[1].y) / 2);
+      glow.setSize(16, 16);
+      this.slings.push({ face: body, band, flash, glow, stripes });
+    }
+
+    // bumpers (pooled x4; positioned per frame because zones swap sets)
+    for (const b of this.bumpers) {
+      b.capOff = sprite(T.bumperCap.unlit, structure);
+      b.capOn = sprite(T.bumperCap.lit, structure);
+      b.label = text('56K', 1.3, '#ffffff');
+      b.label.alpha = 0.7;
+      structure.addChild(b.label);
+      b.glow = sprite(T.glowSprite, emissive, { add: true });
+      b.ring = new Graphics().circle(0, 0, 4.6).stroke({ width: 0.55, color: 0xffffff });
+      emissive.addChild(b.ring);
+    }
+
+    // core tower: gunmetal hull, crack stages, LED column
+    const hull = L.core.hull.flatMap((p) => [p.x, p.y]);
+    const coreBody = new Graphics().poly(hull).fill({ color: 0x141a2b }).stroke({ width: 0.35, color: 0x8d9ab8 });
+    const cx = L.core.x, cy = L.core.y;
+    coreBody.rect(cx - 3, cy - 0.5, 6, 4.6).fill({ color: 0x0a0d18 }).stroke({ width: 0.15, color: 0x3c4766 }); // server bay
+    for (let i = 0; i < 4; i++) coreBody.rect(cx - 2.6, cy + 0.1 + i * 1.1, 5.2, 0.6).fill({ color: 0x232b44 });
+    coreBody.moveTo(cx, cy - 5).lineTo(cx + 4.6, cy - 1.4).stroke({ width: 0.25, color: 0xe6eeff, alpha: 0.8 }); // lit rim
+    structure.addChild(coreBody);
+    const cracks: Graphics[] = [];
+    const crackLines = [
+      [[cx - 1, cy - 3.4], [cx - 0.2, cy - 2.2], [cx - 1.4, cy - 1], [cx - 0.6, cy + 0.2]],
+      [[cx + 1.6, cy - 2.6], [cx + 0.8, cy - 1.4], [cx + 2.2, cy - 0.2], [cx + 1.4, cy + 1.4]],
+      [[cx - 3.6, cy - 0.8], [cx - 2.4, cy - 0.2], [cx - 3, cy + 1.2], [cx + 3.4, cy - 0.6]],
+    ];
+    for (const pts of crackLines) {
+      const g = new Graphics().moveTo(pts[0][0], pts[0][1]);
+      for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
+      g.stroke({ width: 0.22, color: 0xff3b5c, join: 'miter' });
+      g.visible = false;
+      emissive.addChild(g);
+      cracks.push(g);
+    }
+    const leds: Graphics[] = [];
+    for (let i = 0; i < 3; i++) {
+      const g = new Graphics().circle(cx - 3.9 + i * 0, cy + 0.6 + i * 1.3, 0.38).fill({ color: 0xffffff });
+      emissive.addChild(g);
+      leds.push(g);
+    }
+    const outline = new Graphics().poly(hull).stroke({ width: 0.4, color: 0xffffff });
+    emissive.addChild(outline);
+    const coreGlow = sprite(T.glowSprite, emissive, { add: true });
+    coreGlow.position.set(cx, cy);
+    coreGlow.setSize(26, 26);
+    this.core = { body: coreBody, cracks, leds, outline, glow: coreGlow };
+
+    // memory scoop (lock): chrome lip, dark bore, spinning turbine
+    const lk = L.lock;
+    const scoop = new Graphics().circle(lk.x, lk.y, 5.2).fill({ color: 0x5d6a8c }).circle(lk.x, lk.y, 4.4).fill({ color: 0x0b0e18 })
+      .circle(lk.x, lk.y, 5.2).stroke({ width: 0.3, color: 0xe9efff, alpha: 0.7 });
+    structure.addChild(scoop);
+    const turbine = new Graphics();
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      turbine.moveTo(0, 0).lineTo(Math.cos(a) * 3.6, Math.sin(a) * 3.6).lineTo(Math.cos(a + 0.45) * 3.2, Math.sin(a + 0.45) * 3.2);
+    }
+    turbine.stroke({ width: 0.35, color: 0x7d8bb0 });
+    turbine.circle(0, 0, 0.9).fill({ color: 0xc9d4ee });
+    turbine.position.set(lk.x, lk.y);
+    structure.addChild(turbine);
+    const lockRing = new Graphics().circle(lk.x, lk.y, 4.8).stroke({ width: 0.5, color: 0xffffff });
+    emissive.addChild(lockRing);
+    const lockGlow = sprite(T.glowSprite, emissive, { add: true });
+    lockGlow.position.set(lk.x, lk.y);
+    lockGlow.setSize(30, 30);
+    this.lock = { turbine, glow: lockGlow, ring: lockRing };
+
+    // warp portal (zone 0)
+    const po = L.portal;
+    const portalRoot = new Container();
+    portalRoot.addChild(new Graphics().circle(po.x, po.y, po.r + 1.4).fill({ color: 0x03040a }).circle(po.x, po.y, po.r + 1.4)
+      .stroke({ width: 0.3, color: 0x5b8cff, alpha: 0.7 }));
+    structure.addChild(portalRoot);
+    const swirl = new Graphics();
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI * 2;
+      swirl.arc(0, 0, po.r * (0.45 + k * 0.22), a, a + 2.2).stroke({ width: 0.45, color: 0xffffff, cap: 'round' });
+    }
+    swirl.position.set(po.x, po.y);
+    emissive.addChild(swirl);
+    const portalCore = new Graphics().circle(po.x, po.y, 1.2).fill({ color: 0xffffff });
+    emissive.addChild(portalCore);
+    const portalGlow = sprite(T.glowSprite, emissive, { add: true });
+    portalGlow.position.set(po.x, po.y);
+    portalGlow.setSize(28, 28);
+    const portalLabel = text('LINK DEAD', 1.4, '#5b8cff');
+    portalLabel.position.set(po.x + 9, po.y + 0.2);
+    portalRoot.addChild(portalLabel);
+    this.portal = { root: portalRoot, swirl, glow: portalGlow, core: portalCore, label: portalLabel };
+
+    // CACHE jackpot target (zone 1)
+    const jp = L.jackpot;
+    const jRoot = new Container();
+    jRoot.addChild(new Graphics().circle(jp.x, jp.y, jp.r + 0.6).fill({ color: 0x0a0d18 }).stroke({ width: 0.3, color: 0xc9d2ea })
+      .circle(jp.x, jp.y, jp.r * 0.55).stroke({ width: 0.25, color: 0xffc43a, alpha: 0.6 }));
+    structure.addChild(jRoot);
+    const jLit = new Graphics().circle(jp.x, jp.y, jp.r * 0.55).fill({ color: 0xffffff });
+    emissive.addChild(jLit);
+    const jGlow = sprite(T.glowSprite, emissive, { add: true });
+    jGlow.position.set(jp.x, jp.y);
+    jGlow.setSize(26, 26);
+    jGlow.tint = 0xffc43a;
+    this.jackpot = { root: jRoot, lit: jLit, glow: jGlow };
+
+    // firewall bar (zone 1)
+    const hz = L.hazard;
+    const hzBody = new Graphics().roundRect(-hz.halfW - 0.4, -hz.halfH - 0.4, (hz.halfW + 0.4) * 2, (hz.halfH + 0.4) * 2, 0.8)
+      .fill({ color: 0x1a0f0c }).stroke({ width: 0.25, color: 0xffb08a, alpha: 0.7 });
+    structure.addChild(hzBody);
+    const hzCore = new Graphics().roundRect(-hz.halfW + 0.4, -0.35, (hz.halfW - 0.4) * 2, 0.7, 0.35).fill({ color: 0xffffff });
+    emissive.addChild(hzCore);
+    const hzGlow = sprite(T.glowSprite, emissive, { add: true });
+    hzGlow.setSize(hz.halfW * 4, 10);
+    hzGlow.tint = 0xff3b1f;
+    this.hazard = { body: hzBody, glow: hzGlow, core: hzCore };
+
+    // lane gate
+    this.gate = new Graphics().moveTo(L.gate.a.x, L.gate.a.y).lineTo(L.gate.b.x, L.gate.b.y).stroke({ width: 0.5, color: 0xc9d2ea, cap: 'round' });
+    structure.addChild(this.gate);
+
+    // plunger: spring + rod/knob (moved by pull) + glow
+    const pl = L.plunger;
+    const spring = new Graphics();
+    const n = 8;
+    for (let i = 0; i <= n; i++) {
+      const y = (i / n) * 1, x = i % 2 ? 3 : -3;
+      if (i) spring.lineTo(pl.x + x, y); else spring.moveTo(pl.x, y);
+    }
+    spring.stroke({ width: 0.45, color: 0x9b4dff });
+    structure.addChild(spring);
+    const rod = new Graphics().roundRect(pl.x - pl.halfW, 0, pl.halfW * 2, pl.halfH * 2, 0.6).fill({ color: 0x2a3146 })
+      .stroke({ width: 0.25, color: 0xdfe8ff, alpha: 0.7 }).rect(pl.x - pl.halfW + 0.4, 0.6, pl.halfW * 2 - 0.8, 0.5).fill({ color: 0xffffff });
+    structure.addChild(rod);
+    const plGlow = sprite(T.glowSprite, emissive, { add: true });
+    this.plunger = { rod, spring, glow: plGlow };
+
+    // skill gauge in the lane (serve only)
+    const gx = 87.2, gw = 1.7, top = 70, bot = 140;
+    const gRoot = new Container();
+    gRoot.addChild(new Graphics().rect(gx - 0.4, top - 0.4, gw + 0.8, bot - top + 0.8).fill({ color: 0x04060e, alpha: 0.85 })
+      .stroke({ width: 0.15, color: 0xa0b4e6, alpha: 0.4 }));
+    const ticks = new Graphics();
+    for (let i = 0; i <= 10; i++) ticks.rect(gx - 1.1, bot - (i / 10) * (bot - top) - 0.08, 0.7, 0.16);
+    ticks.fill({ color: 0xc8d7ff, alpha: 0.45 });
+    gRoot.addChild(ticks);
+    const skillLbl = text('SKILL', 1.5, '#39ff6a');
+    skillLbl.position.set(84.4, top - 3);
+    gRoot.addChild(skillLbl);
+    const band = new Graphics().rect(0, 0, 1, 1).fill({ color: 0xffffff });
+    band.tint = 0x39ff6a;
+    const fill = new Graphics().rect(0, 0, 1, 1).fill({ color: 0xffffff });
+    gRoot.addChild(band, fill);
+    structure.addChild(gRoot);
+    const gGlow = sprite(T.glowSprite, emissive, { add: true });
+    gGlow.tint = 0x39ff6a;
+    this.gauge = { root: gRoot, band, fill, glow: gGlow };
+
+    // translucent upper ramp (the wireform bridge) with crisp rim highlights
+    const ramp = new Graphics();
+    this.rampBand(L, ramp, 1.9).fill({ color: 0x9fc4ff, alpha: 0.09 });
+    this.rampPath(L, ramp, 0, 0, -1.9).stroke({ width: 0.22, color: 0xffffff, alpha: 0.75 });
+    this.rampPath(L, ramp, 0, 0, 1.9).stroke({ width: 0.22, color: 0xb9c8ea, alpha: 0.55 });
+    this.rampPath(L, ramp, 0, 0, 0).stroke({ width: 0.12, color: 0xffffff, alpha: 0.35 });
+    // ties
+    const wf = L.wireform;
+    for (let t = 0.06; t < 0.97; t += 0.075) {
+      const p = qAt(wf, t);
+      ramp.moveTo(p.x + p.nx * 2.1, p.y + p.ny * 2.1).lineTo(p.x - p.nx * 2.1, p.y - p.ny * 2.1);
+    }
+    ramp.stroke({ width: 0.2, color: 0xc9d4ee, alpha: 0.5 });
+
+    // flippers: shadow (bg), pearl bat + rubber ring (structure), held glow (emissive)
+    for (const f of L.flippers) {
+      const sh = this.bat(new Graphics(), f.length, f.radius, 0.35).fill({ color: 0x000000, alpha: 0.45 });
+      bg.addChild(sh);
+      const ring = this.bat(new Graphics(), f.length, f.radius, 0.05).fill({ color: 0xffffff });
+      structure.addChild(ring);
+      const body = this.bat(new Graphics(), f.length, f.radius, -0.32).fill({ color: 0xeef2fb });
+      body.moveTo(f.radius * 0.9, -f.radius * 0.35).lineTo(f.length - 1.4, -f.radius * 0.2).stroke({ width: 0.22, color: 0xffffff, alpha: 0.9 });
+      body.moveTo(f.radius * 0.9, f.radius * 0.45).lineTo(f.length - 1.4, f.radius * 0.25).stroke({ width: 0.3, color: 0x8f9ab8, alpha: 0.6 });
+      body.circle(0, 0, 0.75).fill({ color: 0xc9d4ee }).circle(-0.2, -0.22, 0.28).fill({ color: 0xffffff });
+      structure.addChild(body);
+      const glow = sprite(T.glowSprite, emissive, { add: true });
+      glow.setSize(26, 26);
+      this.flippers.push({ shadow: sh, body, ring, glow });
+    }
+    structure.addChild(ramp); // above the flippers / bumpers: it is an overhead part
+
+    // flasher domes
+    for (const fl of FLASHERS) {
+      const dome = new Graphics().circle(fl.x + SHADOW.x, fl.y + SHADOW.y, 3.7).fill({ color: 0x000000, alpha: 0.55 })
+        .circle(fl.x, fl.y, 3.6).fill({ color: 0x8d9ab8 }).stroke({ width: 0.3, color: 0xf4f8ff, alpha: 0.8 })
+        .circle(fl.x, fl.y, 3).fill({ color: 0x0b0d18 });
+      structure.addChild(dome);
+      const lit = new Graphics().circle(fl.x, fl.y, 3).fill({ color: 0xffffff }).ellipse(fl.x - 1.1, fl.y - 1.35, 0.85, 0.45).fill({ color: 0xffffff });
+      lit.alpha = 0;
+      emissive.addChild(lit);
+      const glow = sprite(T.glowSprite, emissive, { add: true });
+      glow.position.set(fl.x, fl.y);
+      glow.setSize(28, 28);
+      const wash = sprite(T.glowSprite, emissive, { add: true });
+      wash.position.set(fl.x + (fl.side ? -14 : 14), fl.y + 26);
+      wash.setSize(visualConfig.bloom.flasherWashRadius * 2, visualConfig.bloom.flasherWashRadius * 2);
+      this.flashers.push({ dome, lit, glow, wash, v: 0, n: 0, t: 0 });
+    }
+
+    // ---------- emissiveLayer: neon tubes along every wall (white, tinted per zone)
+    this.tubes = new Graphics();
+    this.tubeCore = new Graphics();
+    for (const line of L.walls) {
+      this.tubes.moveTo(line[0].x, line[0].y);
+      this.tubeCore.moveTo(line[0].x, line[0].y);
+      for (let i = 1; i < line.length; i++) { this.tubes.lineTo(line[i].x, line[i].y); this.tubeCore.lineTo(line[i].x, line[i].y); }
+      // soft halo underlay (reads as glow even with the bloom filter off) + the tube itself
+      this.tubes.stroke({ width: 2.4, color: 0xffffff, alpha: 0.12, join: 'round', cap: 'round' });
+      this.tubes.stroke({ width: 0.9, color: 0xffffff, join: 'round', cap: 'round' });
+      this.tubeCore.stroke({ width: 0.16, color: 0xffffff, alpha: 0.9, join: 'round', cap: 'round' });
+    }
+    emissive.addChildAt(this.tubes, 0);
+    emissive.addChildAt(this.tubeCore, 1);
+
+    // pools: shockwaves + sparks (emissive), trails + balls (ball layer)
+    for (let i = 0; i < P.shockwaves; i++) this.rings.push({ s: sprite(T.shockRing, emissive, { add: true, visible: false }), life: 0, max: 1, r0: 0, r1: 0, a: 0 });
+    for (let i = 0; i < P.sparks; i++) this.sparks.push({ s: sprite(T.sparkParticle, emissive, { add: true, visible: false }), vx: 0, vy: 0, life: 0, max: 1, len: 1 });
+    const trailLen = visualConfig.trail.length;
+    for (let b = 0; b < P.trailBalls; b++) {
+      const segs: Sprite[] = [];
+      for (let i = 0; i < trailLen - 1; i++) segs.push(sprite(T.ribbon, ball, { add: true, visible: false }));
+      this.trails.push(segs);
+    }
+    for (let b = 0; b < P.trailBalls; b++) {
+      const shadow = sprite(T.glowSprite, ball, { visible: false });
+      shadow.tint = 0x000000;
+      const glow = sprite(T.glowSprite, ball, { add: true, visible: false });
+      const bs = sprite(T.chromeBall, ball, { visible: false });
+      this.balls.push({ shadow, ball: bs, glow });
+    }
+
+    this.buildOverlay(L);
+    this.buildHud(L);
+  }
+
+  /** Flipper bat in local space (pivot at the origin, pointing +x), tapering to 0.6 r at the tip like the collider. */
+  private bat(g: Graphics, len: number, r: number, grow: number): Graphics {
+    const tipR = r * 0.6, tip = len - tipR;
+    return g.moveTo(0, -r - grow).lineTo(tip, -tipR - grow).arc(tip, 0, tipR + grow, -Math.PI / 2, Math.PI / 2)
+      .lineTo(0, r + grow).arc(0, 0, r + grow, Math.PI / 2, -Math.PI / 2).closePath();
+  }
+
+  private rampPath(L: TableStaticLayout, g: Graphics, dx: number, dy: number, off = 0): Graphics {
+    const wf = L.wireform;
+    for (let i = 0; i <= 40; i++) {
+      const p = qAt(wf, i / 40);
+      const x = p.x + p.nx * off + dx, y = p.y + p.ny * off + dy;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    }
+    return g;
+  }
+
+  private rampBand(L: TableStaticLayout, g: Graphics, half: number): Graphics {
+    const wf = L.wireform, pts: number[] = [];
+    for (let i = 0; i <= 40; i++) { const p = qAt(wf, i / 40); pts.push(p.x + p.nx * half, p.y + p.ny * half); }
+    for (let i = 40; i >= 0; i--) { const p = qAt(wf, i / 40); pts.push(p.x - p.nx * half, p.y - p.ny * half); }
+    return g.poly(pts);
+  }
+
+  private buildOverlay(L: TableStaticLayout): void {
+    const T = this.tex;
+    const g = this.glass;
+    // diagonal glass sheen: two faint bands
+    const sheen = new Graphics()
+      .poly([-10, 30, 10, 30, 60, L.height, 40, L.height]).fill({ color: 0xffffff, alpha: 0.03 })
+      .poly([18, 0, 24, 0, 84, 120, 78, 120]).fill({ color: 0xffffff, alpha: 0.022 });
+    g.addChild(sheen);
+    this.vignette = sprite(T.vignette, g, { anchor: 0 });
+    this.vignette.setSize(L.width, L.height);
+    this.vignette.alpha = 0.75;
+    this.danger = new Graphics().rect(0, 0, L.width, L.height).fill({ color: 0xff1e3c });
+    this.danger.alpha = 0;
+    g.addChild(this.danger);
+    // touch zone glow
+    const mk = (x: number, w: number, h: number): Sprite => { const s = sprite(T.glowSprite, g, { add: true }); s.position.set(x, 130); s.setSize(w, h); s.alpha = 0; return s; };
+    this.touch = { l: mk(0, 30, 70), r: mk(80, 30, 70), p: mk(85, 14, 30), gl: 0, gr: 0, gp: 0 };
+    this.touch.p.position.set(85, 145);
+    // score popups (pool)
+    for (let i = 0; i < visualConfig.pixi.pools.popups; i++) { const p = text('', 3.6); p.visible = false; g.addChild(p); this.popups.push(p); }
+    // launch hint pill
+    const hRoot = new Container();
+    const pill = new Graphics().roundRect(23, 117.4 - 2.6, 34, 3.4 * 2 + 1.8, 1.6).fill({ color: 0x04050c, alpha: 0.78 })
+      .stroke({ width: 0.2, color: 0xffe95c, alpha: 0.45 });
+    const l1 = text('', 2.3, '#ffffff'); l1.position.set(40, 117.4);
+    const l2 = text('', 2.3, '#ffe95c'); l2.position.set(40, 120.8);
+    hRoot.addChild(pill, l1, l2);
+    hRoot.alpha = 0;
+    g.addChild(hRoot);
+    this.hint = { root: hRoot, pill, l1, l2, a: 0, wait: 0, text: '' };
+    // warp tunnel
+    const wRoot = new Container();
+    const dark = new Graphics().rect(-5, -30, L.width + 10, L.height + 35).fill({ color: 0x000000 });
+    wRoot.addChild(dark);
+    const rings: Sprite[] = [];
+    for (let i = 0; i < 9; i++) { const r = sprite(T.shockRing, wRoot, { add: true }); r.position.set(40, 70); rings.push(r); }
+    const flash = new Graphics().rect(-5, -30, L.width + 10, L.height + 35).fill({ color: 0xffffff });
+    wRoot.addChild(flash);
+    const label = text('', 2.6, '#ffffff');
+    label.position.set(40, 70);
+    wRoot.addChild(label);
+    wRoot.visible = false;
+    g.addChild(wRoot);
+    this.warp = { root: wRoot, dark, rings, flash, label, labelText: '' };
+  }
+
+  private buildHud(L: TableStaticLayout): void {
+    const h = this.hud;
+    const HDR = L.header;
+    // backglass panel (header coordinates; the hud container is counter-transformed into canvas space)
+    const panel = new Graphics().rect(0, 0, L.width, HDR).fill({ color: 0x0c0f24 });
+    for (let x = 0; x < L.width; x += 6) panel.rect(x, 0, 0.3, HDR).fill({ color: 0xffffff, alpha: 0.025 });
+    panel.rect(0, HDR - 0.9, L.width, 0.9).fill({ color: 0x02030a });
+    h.addChild(panel);
+    const trim = new Graphics().moveTo(0, HDR - 1.05).lineTo(L.width, HDR - 1.05).stroke({ width: 0.35, color: 0xffffff });
+    h.addChild(trim);
+    (h as Container & { trim?: Graphics }).trim = trim;
+    const bevel = (g: Graphics, x: number, y: number, w: number, hh: number, fill: number, raised: boolean): Graphics => {
+      const lt = raised ? 0xffffff : 0x404040, dk = raised ? 0x404040 : 0xffffff;
+      return g.rect(x, y, w, hh).fill({ color: fill })
+        .moveTo(x, y + hh).lineTo(x, y).lineTo(x + w, y).stroke({ width: 0.3, color: lt })
+        .moveTo(x + w, y).lineTo(x + w, y + hh).lineTo(x, y + hh).stroke({ width: 0.3, color: dk });
+    };
+    // NET-LINK.EXE score window
+    const x = 2, y = 2, w = 75, hh = 12.5;
+    const win = bevel(new Graphics(), x, y, w, hh, 0xc0c0c0, true);
+    win.rect(x + 0.5, y + 0.5, w - 1, 2.8).fill({ color: 0x0a3a9a });
+    const bx = x + 0.9, by = y + 3.6, bw = w - 1.8, bh = hh - 4.5;
+    bevel(win, bx, by, bw, bh, 0x04070a, false);
+    h.addChild(win);
+    const title = text('NET-LINK.EXE', 1.9, '#ffffff', 0); title.position.set(x + 1.4, y + 1.95); h.addChild(title);
+    this.hudPlayer = text('', 1.6, '#ffffff', 0); this.hudPlayer.position.set(x + 17.5, y + 1.95); h.addChild(this.hudPlayer);
+    this.hudZone = text('', 1.6, '#bfe4ff', 1); this.hudZone.position.set(x + w - 1.4, y + 1.95); h.addChild(this.hudZone);
+    const dim = visualConfig.palette.dim;
+    const lbl = (s: string, lx: number, ax = 0): Text => { const t = text(s, 1.5, '#ffffff', ax); t.tint = hex(dim); t.position.set(lx, by + 1.9); h.addChild(t); return t; };
+    lbl('SCORE', 4.6);
+    lbl('BALL', 31.5);
+    const mem = lbl('MEM', 43);
+    const tilt = lbl('TILT', 54.5);
+    lbl('MULT', bx + bw - 1.2, 1);
+    this.hudLabels = { mem, tilt };
+    this.hudScore = text('00000000', 5, '#ffffff', 0); this.hudScore.position.set(4.4, by + 5.3); h.addChild(this.hudScore);
+    this.hudMult = text('x1', 4.2, '#ffffff', 1); this.hudMult.position.set(bx + bw - 1.2, by + 5.3); h.addChild(this.hudMult);
+    for (let i = 0; i < 3; i++) { const g = new Graphics().circle(32.4 + i * 3, by + 5.5, 1.05).fill({ color: 0xffffff }); h.addChild(g); this.hudPips.push(g); }
+    for (let i = 0; i < 3; i++) { const g = new Graphics().rect(43.2 + i * 3, by + 4.6, 2.2, 1.9).fill({ color: 0xffffff }); h.addChild(g); this.hudMem.push(g); }
+    for (let i = 0; i < 8; i++) { const g = new Graphics().rect(54.5 + i * 1.45, by + 4.2, 1.1, 2.4).fill({ color: 0xffffff }); h.addChild(g); this.hudTilt.push(g); }
+    // status LEDs + pause button
+    for (const [label, yy] of [['LINK', 11], ['SAVE', 13.9]] as const) {
+      const dot = new Graphics().circle(80.2, yy, 0.8).fill({ color: 0xffffff });
+      const t = text(label, 1.6, '#ffffff', 0); t.position.set(81.9, yy + 0.1);
+      h.addChild(dot, t);
+      this.hudLeds.push({ dot, label: t });
+    }
+    const pb = L.pauseButton;
+    h.addChild(bevel(new Graphics(), pb.x, pb.y, pb.w, pb.h, 0xc0c0c0, true));
+    const pt = text('[||]', 3, '#101018'); pt.position.set(pb.x + pb.w / 2, pb.y + pb.h / 2 + 0.1); h.addChild(pt);
+    // DMD: bezel + a small canvas texture redrawn only when its content changes
+    h.addChild(bevel(new Graphics(), DMD_BOX.x, DMD_BOX.y, DMD_BOX.w, DMD_BOX.h, 0x07090f, false));
+    const dmd = new Sprite(this.dmdTex);
+    dmd.position.set(DMD_BOX.x + (DMD_BOX.w - DMD_COLS * DMD_PITCH) / 2, DMD_BOX.y + (DMD_BOX.h - DMD_ROWS * DMD_PITCH) / 2);
+    dmd.setSize(DMD_COLS * DMD_PITCH, DMD_ROWS * DMD_PITCH);
+    h.addChild(dmd);
+  }
+
+  private setupDmd(): void {
+    const w = DMD_COLS * DMD_PX, h = DMD_ROWS * DMD_PX;
+    for (const cv of [this.dmdCanvas, this.dmdBase]) { cv.width = w; cv.height = h; }
+    const b = this.dmdBase.getContext('2d')!;
+    b.fillStyle = 'rgba(255,255,255,0.06)';
+    for (let j = 0; j < DMD_ROWS; j++) for (let i = 0; i < DMD_COLS; i++) b.fillRect(i * DMD_PX, j * DMD_PX, DMD_PX - 1, DMD_PX - 1);
+    this.dmdCanvas.getContext('2d')!.drawImage(this.dmdBase, 0, 0);
+    this.dmdTex = Texture.from({ resource: this.dmdCanvas, scaleMode: 'linear' }, true);
+  }
+
+  // =============================================================================================================
+  // per-frame updates (no allocation of display objects below this line, except first-seen lamps)
+  // =============================================================================================================
+
+  private setZone(zone: number, pal: Palette): void {
+    this.zone = zone;
+    this.tubes.tint = hex(pal.wall);
+    this.tubeCore.tint = mix(hex(pal.wall), 0xffffff, 0.55); // hot core, still reads as the zone colour after bloom
+    this.playfield.tint = zone === 1 ? 0xd2f0d8 : 0xffffff;
+    this.portal.root.visible = this.portal.swirl.visible = this.portal.glow.visible = this.portal.core.visible = zone === 0;
+    const z1 = zone === 1;
+    this.jackpot.root.visible = this.jackpot.lit.visible = this.jackpot.glow.visible = z1;
+    this.hazard.body.visible = this.hazard.core.visible = this.hazard.glow.visible = z1;
+    (this.hud as Container & { trim?: Graphics }).trim!.tint = hex(pal.wall);
+    for (const [id, v] of this.lamps) if (v.group === 'target' && v.label) this.setLabel(v, zone === 0 ? '123'[+id.slice(-1)] : 'DAT'[+id.slice(-1)]);
+  }
+
+  private camera(s: RenderSnapshot): void {
+    const f = s.feedback;
+    const osc = Math.cos(this.time * 75);
+    const sx = f.cameraShake.dx * f.cameraShake.amp * osc, sy = f.cameraShake.dy * f.cameraShake.amp * osc;
+    const fk = 1 - Math.exp(-this.dt * 8);
+    const fx0 = f.zoom.active ? f.zoom.x : 40, fy0 = f.zoom.active ? f.zoom.y : 80;
+    this.zf.x += (fx0 - this.zf.x) * fk;
+    this.zf.y += (fy0 - this.zf.y) * fk;
+    const zs = 1 + Math.min(1.2, f.zoom.amount) * 0.06;
+    const world = this.layers.world;
+    world.scale.set(zs);
+    world.position.set(sx + (1 - zs) * this.zf.x, s.layout.header + sy + (1 - zs) * this.zf.y);
+    // the backglass is not part of the table: undo the camera for the hud so it never shakes or zooms
+    this.hud.scale.set(1 / zs);
+    this.hud.position.set(-world.position.x / zs, -world.position.y / zs);
+  }
+
+  /** Hit events -> sparks, shockwaves, flasher strobes, police lights. */
+  private events(s: RenderSnapshot, pal: Palette): void {
+    const B = visualConfig.bloom;
+    for (const e of s.feedback.recentHitEvents) {
+      const n = SPARKS_PER[e.kind] ?? 0;
+      const base = Math.atan2(e.ny, e.nx);
+      const spread = e.kind === 'bumper' || e.kind === 'sling' ? 1.1 : Math.PI;
+      for (let i = 0; i < n; i++) {
+        const sp = this.sparks.find((p) => p.life <= 0);
+        if (!sp) break;
+        const a = base + (Math.random() - 0.5) * spread * 2;
+        const v = 30 + Math.random() * 70 * (0.6 + e.intensity);
+        sp.vx = Math.cos(a) * v; sp.vy = Math.sin(a) * v;
+        sp.max = sp.life = 0.25 + Math.random() * 0.3;
+        sp.len = 1.4 + Math.random() * 1.4;
+        sp.s.position.set(e.x, e.y);
+        sp.s.tint = hex(i % 3 ? e.color : '#ffffff');
+        sp.s.visible = true;
+      }
+      if (e.kind !== 'tilt' && e.kind !== 'orbit') {
+        this.ring(e.cx ?? e.x, e.cy ?? e.y, e.kind === 'bumper' ? 5.5 : 1, (e.kind === 'bumper' ? 12 : 7) + 10 * e.intensity, e.color, 0.3 + 0.3 * e.intensity);
+        if (e.intensity >= 0.85) this.ring(e.x, e.y, 2, 22, '#ffffff', 0.25); // a second, wider ring for the big moments
+      }
+      if (e.kind === 'tilt') { this.police = Math.max(this.police, e.nx ? B.policeTilt : B.policeWarn); this.policeT = 0; }
+      const f = FLASH_CUE[e.kind];
+      if (f) this.flashers.forEach((fl, i) => { if (f[i]) { fl.n = Math.max(fl.n, f[i]); fl.t = Math.min(fl.t, 0); } });
+    }
+    if (this.police > 0) {
+      this.police -= this.dt;
+      this.policeT -= this.dt;
+      if (this.policeT <= 0) { this.policeT = B.policeStrobe; this.flashers[Math.floor(this.police / B.policeStrobe) & 1].v = 1; }
+    }
+    this.flashers.forEach((fl, i) => {
+      fl.t -= this.dt;
+      if (fl.n > 0 && fl.t <= 0) { fl.v = 1; fl.n--; fl.t = B.flasherStrobe; }
+      fl.v = Math.max(0, fl.v - this.dt * B.flasherDecay);
+      const col = this.police > 0 ? (i ? visualConfig.palette.police.right : visualConfig.palette.police.left) : (i ? pal.primary : pal.secondary);
+      const c = hex(col);
+      fl.lit.tint = fl.glow.tint = fl.wash.tint = c;
+      fl.lit.alpha = fl.v;
+      fl.glow.alpha = 0.15 + 0.85 * fl.v;
+      fl.wash.alpha = B.flasherWashAlpha * 0.7 * fl.v;
+      fl.wash.visible = fl.v > 0.01;
+    });
+    // particles
+    const dt = this.dt;
+    for (const p of this.sparks) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) { p.s.visible = false; continue; }
+      p.vx *= Math.exp(-dt * 4); p.vy = p.vy * Math.exp(-dt * 4) + 40 * dt;
+      p.s.x += p.vx * dt; p.s.y += p.vy * dt;
+      const k = p.life / p.max;
+      p.s.rotation = Math.atan2(p.vy, p.vx);
+      p.s.setSize(p.len * (0.5 + k), 0.5 * (0.4 + 0.6 * k));
+      p.s.alpha = Math.min(1, k * 1.6);
+    }
+    for (const r of this.rings) {
+      if (r.life <= 0) continue;
+      r.life -= dt;
+      if (r.life <= 0) { r.s.visible = false; continue; }
+      const k = 1 - r.life / r.max, e = 1 - (1 - k) * (1 - k);
+      const d = (r.r0 + (r.r1 - r.r0) * e) * 2;
+      r.s.setSize(d, d);
+      r.s.alpha = r.a * (1 - k);
+    }
+  }
+
+  private ring(x: number, y: number, r0: number, r1: number, color: string, a: number): void {
+    const r = this.rings.find((q) => q.life <= 0) ?? this.rings[0];
+    r.life = r.max = 0.45;
+    r.r0 = r0; r.r1 = r1; r.a = a;
+    r.s.position.set(x, y);
+    r.s.tint = hex(color);
+    r.s.setSize(r0 * 2, r0 * 2);
+    r.s.visible = true;
+  }
+
+  private updateBg(s: RenderSnapshot): void {
+    this.giDip.alpha = s.feedback.giDip * 0.35 * (0.85 + 0.15 * Math.sin(this.time * 188));
+    s.bumpers.forEach((b, i) => {
+      const v = this.bumpers[i];
+      if (!v) return;
+      v.shadow.visible = true;
+      v.shadow.position.set(b.x + SHADOW.x * 1.4, b.y + SHADOW.y * 1.4);
+      v.shadow.setSize(b.r * 3, b.r * 3);
+    });
+    for (let i = s.bumpers.length; i < this.bumpers.length; i++) this.bumpers[i].shadow.visible = false;
+    s.flippers.forEach((f, i) => {
+      const v = this.flippers[i];
+      v.shadow.position.set(f.x + SHADOW.x, f.y + SHADOW.y);
+      v.shadow.rotation = f.angle;
+    });
+  }
+
+  private updateInserts(s: RenderSnapshot, pal: Palette): void {
+    const dt = this.dt;
+    for (const v of this.lamps.values()) for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = false;
+    for (const l of s.lamps) {
+      const v = this.lamps.get(l.id) ?? this.addLamp(l, s);
+      const col = hex(l.color);
+      const N = v.parts.length;
+      v.parts.forEach((p, i) => {
+        let target = l.level;
+        if (v.group === 'shot' && N > 1) { // chase toward the shot (i = 0 is the arrow nearest the flippers)
+          const M = N + 1;
+          target = l.state === 'off' ? 0 : l.state === 'on' ? 1 : Math.max(0, 1 - Math.abs(i - l.phase * M) * 0.55);
+          if (l.id === 'shot-RO' && l.state === 'off') target = i < Math.min(4, Math.floor(s.feedback.combo / 2)) ? 0.9 : 0;
+        }
+        p.lv = lampEase(p.lv, target, dt);
+        p.off.visible = p.on.visible = p.glow.visible = true;
+        p.off.tint = col;
+        p.on.tint = p.glow.tint = col;
+        p.on.alpha = p.lv;
+        p.glow.alpha = p.lv * 0.55;
+      });
+      if (v.label) v.label.tint = v.parts[0].lv > 0.5 ? 0x06130a : hex(l.state === 'off' ? visualConfig.palette.dim : l.color);
+      if (v.label) v.label.visible = true;
+    }
+    for (const v of this.lamps.values()) if (v.label && !v.parts[0].off.visible) v.label.visible = false;
+
+    // ROOT keys print / ROOT ACCESS countdown
+    const f = s.feedback, R = this.root, rootOn = f.mode === 'root';
+    R.root.visible = R.glow.visible = rootOn;
+    R.keysLabel.visible = !rootOn;
+    for (const id of ['rootkey-L', 'rootkey-C', 'rootkey-M']) {
+      const v = this.lamps.get(id);
+      if (v && rootOn) { for (const p of v.parts) p.off.visible = p.on.visible = p.glow.visible = false; if (v.label) v.label.visible = false; }
+    }
+    if (rootOn) {
+      const k = Math.max(0, f.root.timeLeft / ROOT.duration);
+      const col = hex(k < 0.25 ? '#ff3b5c' : visualConfig.palette.shot.root);
+      R.label.tint = R.bar.tint = R.glow.tint = col;
+      R.bar.scale.x = Math.max(0.001, 31.6 * k);
+      R.glow.alpha = 0.18 + 0.1 * Math.sin(this.time * 9);
+      const tv = `${f.root.timeLeft.toFixed(1)}S`;
+      if (tv !== R.timeVal) { R.timeVal = tv; R.time.text = tv; }
+    } else {
+      const nOn = +f.root.keys.lock + +f.root.keys.core + +f.root.keys.mainframe;
+      R.keysLabel.alpha = nOn === 3 ? 0.75 + 0.25 * Math.sin(this.time * 8) : nOn ? 0.75 : 0.45;
+    }
+
+    // multiplier pads (combo ring)
+    const N = this.multRing.length;
+    const litN = f.overclock ? N : Math.min(N, Math.round((f.combo / COMBO.overclockAt) * N));
+    const ringCol = f.overclock ? 0xffffff : hex(pal.primary);
+    this.multRing.forEach((g, i) => {
+      let lv = i < litN ? 1 : 0;
+      if (f.overclock) lv = 0.5 + 0.5 * Math.sin(this.time * 9 - i * 0.7);
+      g.tint = lv > 0.05 ? ringCol : hex(pal.primary);
+      g.alpha = lv > 0.05 ? 0.4 + 0.6 * lv : 0.14 + 0.08 * Math.sin(this.time * 2.4 + i * 0.3);
+    });
+    const m = `x${f.multiplier}`;
+    if (m !== this.multTextVal) { this.multTextVal = m; this.multText.text = m; }
+    this.multText.tint = f.overclock ? 0xffffff : litN > 0 ? hex(pal.primary) : 0x9fb0d8;
+  }
+
+  /** First sight of a lamp id: build its shapes (once). */
+  private addLamp(l: LampSnapshot, s: RenderSnapshot): LampView {
+    const { insert, emissive } = this.layers;
+    const T = this.tex;
+    const v: LampView = { group: l.group, parts: [], label: null, labelText: '' };
+    const part = (draw: (g: Graphics) => Graphics, gx: number, gy: number, gr: number): void => {
+      const off = draw(new Graphics()).fill({ color: 0x05060c, alpha: 0.85 });
+      draw(off).stroke({ width: 0.18, color: 0xffffff, alpha: 0.35 });
+      const on = draw(new Graphics()).fill({ color: 0xffffff });
+      on.alpha = 0;
+      insert.addChild(off, on);
+      const glow = sprite(T.glowSprite, emissive, { add: true });
+      glow.position.set(gx, gy);
+      glow.setSize(gr * 5, gr * 5);
+      v.parts.push({ off, on, glow, lv: 0 });
+    };
+    const arrow = (x: number, y: number, sz: number) => (g: Graphics) =>
+      g.poly([x, y - sz * 0.62, x - sz * 0.58, y + sz * 0.5, x + sz * 0.58, y + sz * 0.5]);
+    const label = (str: string, x: number, y: number, size: number): void => {
+      const t = text(str, size, '#ffffff');
+      t.position.set(x, y + 0.1);
+      insert.addChild(t);
+      v.label = t;
+      v.labelText = str;
+    };
+    const decal = (str: string): void => {
+      const w = str.length * 1.25 + 1.8, h = 2.6;
+      part((g) => g.roundRect(l.x - w / 2, l.y - h / 2, w, h, 0.5), l.x, l.y, w / 3);
+      label(str, l.x, l.y, 1.6);
+    };
+    switch (l.group) {
+      case 'shot': {
+        const n = l.id === 'shot-LO' ? 5 : l.id === 'shot-RO' ? 4 : 1;
+        for (let i = 0; i < n; i++) { // i = 0 nearest the flippers; the anchor is the arrow nearest the shot
+          const y = l.y + (n - 1 - i) * 6;
+          part(arrow(l.x, y, n > 1 ? 3 : 2.4), l.x, y, 2.2);
+        }
+        break;
+      }
+      case 'lane': part((g) => g.ellipse(l.x, l.y, 1.7, 2.3), l.x, l.y, 1.8); label('W', l.x, l.y, 1.9); break;
+      case 'target': {
+        part((g) => g.circle(l.x, l.y, 2.9), l.x, l.y, 2.9);
+        const i = +l.id.slice(-1);
+        label(s.zone === 0 ? '123'[i] : 'DAT'[i], l.x, l.y, 2.3);
+        break;
+      }
+      case 'rootkey': part((g) => g.circle(l.x, l.y, 2), l.x, l.y, 2); label(l.id.slice(-1), l.x, l.y, 1.9); break;
+      case 'lock': part((g) => g.rect(l.x - 1.1, l.y - 0.95, 2.2, 1.9), l.x, l.y, 1.4); break;
+      case 'save': decal('SAVE'); break;
+      case 'mode': {
+        const name: Record<string, string> = { 'mode-warp': 'WARP', 'mode-jackpot': 'JACKPOT', 'mode-mult': 'MULT', 'mode-root': 'ROOT' };
+        if (l.id === 'mode-root') break; // drawn by the ROOT ACCESS countdown (this.root)
+        if (l.id === 'mode-jackpot') { // the decal sits under the CACHE target, not on top of it
+          const w = 7 * 1.25 + 1.8;
+          part((g) => g.roundRect(l.x - w / 2, l.y + 6.5 - 1.3, w, 2.6, 0.5), l.x, l.y + 6.5, w / 3);
+          label('JACKPOT', l.x, l.y + 6.5, 1.6);
+        } else decal(name[l.id] ?? l.id.toUpperCase());
+        break;
+      }
+    }
+    this.lamps.set(l.id, v);
+    return v;
+  }
+
+  private setLabel(v: LampView, str: string): void {
+    if (v.label && v.labelText !== str) { v.labelText = str; v.label.text = str; }
+  }
+
+  private updateStructure(s: RenderSnapshot, pal: Palette): void {
+    const L = s.layout;
+    // bumpers
+    s.bumpers.forEach((b, i) => {
+      const v = this.bumpers[i];
+      if (!v) return;
+      const d = L.zones[0] ? (b.r * 2 * 1.02) : b.r * 2;
+      const pull = 1 - 0.07 * b.coil;
+      for (const sp of [v.capOff, v.capOn]) { sp.visible = true; sp.position.set(b.x, b.y); sp.setSize(d * pull, d * pull); }
+      v.capOn.alpha = Math.min(1, b.flash * 1.4);
+      v.label.visible = true;
+      v.label.position.set(b.x, b.y + 0.1);
+    });
+    for (let i = s.bumpers.length; i < this.bumpers.length; i++) {
+      const v = this.bumpers[i];
+      v.capOff.visible = v.capOn.visible = v.label.visible = false;
+    }
+    // slings: the rubber band flexes along its normal on a kick
+    s.slings.forEach((sl, i) => {
+      const v = this.slings[i];
+      v.band.position.set(-sl.normal.x * sl.flash * 0.7, -sl.normal.y * sl.flash * 0.7);
+    });
+    // flippers
+    s.flippers.forEach((f, i) => {
+      const v = this.flippers[i];
+      for (const g of [v.body, v.ring]) { g.position.set(f.x, f.y); g.rotation = f.angle; }
+      v.ring.tint = f.isPressed ? 0xffffff : hex(pal.primary);
+    });
+    // core tower
+    const c = s.targets.core;
+    this.core.cracks.forEach((g, i) => { g.visible = c.progress > i; });
+    const ledCol = hex(c.progress >= 2 ? '#ff3b5c' : c.progress >= 1 ? '#ffb000' : pal.accent);
+    this.core.leds.forEach((g, i) => { g.tint = ledCol; g.alpha = 0.35 + 0.65 * Number(i < c.progress || Math.sin(this.time * 4 + i) > 0.6); });
+    // scoop turbine
+    const lk = s.targets.lock;
+    this.lock.turbine.rotation += this.dt * (lk.holding ? 22 : lk.lit ? 6 : 1.2);
+    // firewall + gate + plunger + skill gauge
+    if (s.zone === 1) {
+      const hz = s.targets.hazard;
+      this.hazard.body.position.set(hz.x, L.hazard.y);
+      this.hazard.core.position.set(hz.x, L.hazard.y);
+      this.hazard.glow.position.set(hz.x, L.hazard.y);
+    }
+    this.gate.visible = s.targets.gate.closed;
+    const pl = L.plunger, pg = s.targets.plunger;
+    const top = pl.restTop + pg.pull;
+    this.plunger.rod.position.set(0, top);
+    this.plunger.spring.position.set(0, top + pl.halfH * 2);
+    this.plunger.spring.scale.y = Math.max(0.1, pl.floorY - top - pl.halfH * 2);
+    const showGauge = s.phase === 'serve' || pg.charge > 0;
+    this.gauge.root.visible = this.gauge.glow.visible = showGauge;
+    if (showGauge) {
+      const gx = 87.2, gw = 1.7, gtop = 70, bot = 140;
+      const yAt = (p: number) => bot - p * (bot - gtop);
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * 8);
+      const inBand = pg.charge >= pg.skillBand.lo && pg.charge <= pg.skillBand.hi;
+      this.gauge.band.position.set(gx - 0.9, yAt(pg.skillBand.hi));
+      this.gauge.band.scale.set(gw + 1.8, yAt(pg.skillBand.lo) - yAt(pg.skillBand.hi));
+      this.gauge.band.alpha = 0.45 + 0.4 * pulse;
+      this.gauge.fill.visible = pg.charge > 0;
+      this.gauge.fill.position.set(gx, yAt(pg.charge));
+      this.gauge.fill.scale.set(gw, Math.max(0.01, bot - yAt(pg.charge)));
+      this.gauge.fill.tint = inBand ? 0xffffff : hex(pal.primary);
+      this.gauge.glow.position.set(gx + gw / 2, (yAt(pg.skillBand.lo) + yAt(pg.skillBand.hi)) / 2);
+      this.gauge.glow.setSize(20, 20);
+      this.gauge.glow.alpha = 0.25 + 0.3 * pulse;
+    }
+  }
+
+  private updateEmissive(s: RenderSnapshot, pal: Palette): void {
+    const f = s.feedback;
+    this.tubes.alpha = (0.9 + 0.1 * Math.sin(this.time * 1.7)) * (1 - 0.5 * f.giDip);
+    this.tubeCore.alpha = 0.85 * (1 - 0.5 * f.giDip);
+    // bumper rings + glow
+    s.bumpers.forEach((b, i) => {
+      const v = this.bumpers[i];
+      if (!v) return;
+      const c = hex(b.color);
+      v.ring.visible = v.glow.visible = true;
+      v.ring.position.set(b.x, b.y);
+      v.ring.tint = c;
+      v.ring.alpha = 0.45 + 0.55 * b.flash;
+      v.ring.scale.set((1 - 0.07 * b.coil) * (b.r / 5.5));
+      v.glow.position.set(b.x, b.y);
+      v.glow.tint = c;
+      v.glow.alpha = 0.4 + 0.6 * b.flash;
+      const gs = b.r * (3.2 + 1.2 * b.flash);
+      v.glow.setSize(gs, gs);
+    });
+    for (let i = s.bumpers.length; i < this.bumpers.length; i++) this.bumpers[i].ring.visible = this.bumpers[i].glow.visible = false;
+    // sling face flash
+    s.slings.forEach((sl, i) => {
+      const v = this.slings[i];
+      v.flash.tint = v.glow.tint = v.stripes.tint = hex(sl.color);
+      v.stripes.alpha = 0.45 + 0.55 * sl.flash;
+      v.flash.alpha = 0.35 + 0.65 * sl.flash;
+      v.flash.position.set(-sl.normal.x * sl.flash * 0.7, -sl.normal.y * sl.flash * 0.7);
+      v.glow.alpha = 0.5 * sl.flash;
+    });
+    // flipper held glow
+    s.flippers.forEach((fl, i) => {
+      const v = this.flippers[i];
+      v.glow.visible = fl.isPressed;
+      v.glow.tint = hex(pal.primary);
+      v.glow.alpha = 0.35;
+      v.glow.position.set(fl.x + Math.cos(fl.angle) * fl.length * 0.5, fl.y + Math.sin(fl.angle) * fl.length * 0.5);
+    });
+    // core: outline in the shot colour, flash on hits
+    const c = s.targets.core;
+    const shotCol = f.shots.CORE !== 'none' ? s.lamps.find((l) => l.id === 'shot-CORE')?.color ?? pal.primary : pal.primary;
+    this.core.outline.tint = this.core.glow.tint = hex(c.progress >= 2 ? '#ff3b5c' : shotCol);
+    this.core.outline.alpha = 0.35 + 0.65 * c.flash + (f.shots.CORE !== 'none' ? 0.25 * (0.5 + 0.5 * Math.sin(this.time * 7)) : 0);
+    this.core.glow.alpha = 0.12 + 0.6 * c.flash;
+    // scoop
+    const lk = s.targets.lock;
+    const lockCol = hex(lk.lit ? pal.accent : f.shots.RO !== 'none' ? (s.lamps.find((l) => l.id === 'shot-RO')?.color ?? pal.primary) : pal.primary);
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
+    this.lock.ring.tint = this.lock.glow.tint = lockCol;
+    this.lock.ring.alpha = lk.lit || f.shots.RO !== 'none' ? 0.55 + 0.45 * pulse : 0.25;
+    this.lock.glow.alpha = (lk.lit || f.shots.RO !== 'none' ? 0.2 + 0.15 * pulse : 0.05) + 0.5 * lk.holdProgress;
+    // portal (zone 0)
+    if (s.zone === 0) {
+      const po = s.targets.portal;
+      const acc = hex(pal.accent);
+      this.portal.swirl.rotation -= this.dt * (po.lit ? 6 : 1.5);
+      this.portal.swirl.tint = this.portal.glow.tint = this.portal.core.tint = po.lit ? acc : 0x5b8cff;
+      this.portal.swirl.alpha = po.lit ? 0.9 : 0.35 + 0.4 * (po.charge / Math.max(1, po.need));
+      this.portal.glow.alpha = po.lit ? 0.45 + 0.25 * pulse : 0.1;
+      this.portal.core.alpha = po.lit ? 0.9 : 0.25;
+      const lbl = po.lit ? 'ENTER LINK' : 'LINK DEAD';
+      if (this.portal.label.text !== lbl) this.portal.label.text = lbl;
+      this.portal.label.tint = po.lit ? acc : 0x5b8cff;
+    } else {
+      const jp = s.targets.jackpot;
+      this.jackpot.lit.alpha = jp.lit ? 0.6 + 0.4 * pulse : 0.1 + 0.2 * (jp.hits / jp.hitsToLight);
+      this.jackpot.lit.tint = jp.lit ? 0xffffff : 0xffc43a;
+      this.jackpot.glow.alpha = jp.lit ? 0.5 + 0.3 * pulse : 0.08;
+      this.hazard.core.tint = 0xff6a3d;
+      this.hazard.core.alpha = 0.8 + 0.2 * Math.sin(this.time * 20);
+      this.hazard.glow.alpha = 0.35;
+    }
+    // plunger glow follows the charge
+    const pl = s.layout.plunger;
+    this.plunger.glow.position.set(pl.x, pl.restTop + s.targets.plunger.pull + 1);
+    this.plunger.glow.setSize(14, 8);
+    this.plunger.glow.tint = hex(pal.secondary);
+    this.plunger.glow.alpha = 0.25 + 0.6 * s.targets.plunger.charge;
+  }
+
+  private updateBalls(s: RenderSnapshot): void {
+    const cyan = 0x19f0ff, magenta = 0xff2bd6;
+    const T = this.tex;
+    const warping = s.warp.active && !s.warp.swapped;
+    this.balls.forEach((v, bi) => {
+      const b = s.balls[bi];
+      const segs = this.trails[bi];
+      if (!b) {
+        v.ball.visible = v.shadow.visible = v.glow.visible = false;
+        for (const seg of segs) seg.visible = false;
+        return;
+      }
+      let scale = 1;
+      if (warping) scale = Math.max(0, 1 - s.warp.progress * 2.2);
+      const d = T.meta.ballSpan * scale;
+      v.ball.visible = scale > 0.02;
+      v.ball.position.set(b.x, b.y);
+      v.ball.setSize(d, d);
+      v.shadow.visible = v.ball.visible && !warping;
+      v.shadow.position.set(b.x + SHADOW.x * 0.8, b.y + SHADOW.y * 0.8);
+      v.shadow.setSize(b.radius * 3.2, b.radius * 3.2);
+      v.shadow.alpha = 0.55;
+      // a faint cool halo so the ball separates from any neon behind it
+      v.glow.visible = v.ball.visible;
+      v.glow.position.set(b.x, b.y);
+      v.glow.setSize(b.radius * 4.2 * scale, b.radius * 4.2 * scale);
+      v.glow.tint = 0xbfe6ff;
+      v.glow.alpha = 0.18;
+      // tapered neon ribbon: newest segment widest; colour + opacity follow speed
+      const tr = b.trail, n = tr.length;
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        const a = tr[i], c = tr[i + 1];
+        if (!a || !c || warping || b.held > 0) { seg.visible = false; continue; }
+        const dx = c.x - a.x, dy = c.y - a.y, len = Math.hypot(dx, dy);
+        if (len < 0.05 || len > 8) { seg.visible = false; continue; }
+        const k = (i + 1) / (n - 1); // 0 oldest .. 1 newest
+        const sp = Math.min(1, c.speed / 200);
+        seg.visible = true;
+        seg.position.set((a.x + c.x) / 2, (a.y + c.y) / 2);
+        seg.rotation = Math.atan2(dy, dx);
+        seg.setSize(len + 0.35, b.radius * 2 * (0.15 + 0.75 * k) * (0.55 + 0.6 * sp));
+        seg.tint = sp > 0.8 ? mix(magenta, 0xffffff, (sp - 0.8) * 5) : mix(cyan, magenta, sp / 0.8);
+        seg.alpha = k * (0.15 + 0.65 * sp);
+      }
+    });
+  }
+
+  private updateOverlay(s: RenderSnapshot, pal: Palette): void {
+    const f = s.feedback, dt = this.dt;
+    this.danger.alpha = f.dangerPulse * 0.22 * 0.5;
+    // touch zone glow
+    const ease = 1 - Math.exp(-dt * 18), t = this.touch;
+    t.gl += ((s.controls.left ? 1 : 0) - t.gl) * ease;
+    t.gr += ((s.controls.right ? 1 : 0) - t.gr) * ease;
+    t.gp += ((s.controls.plunger ? 1 : 0) - t.gp) * ease;
+    t.l.alpha = t.gl * 0.3; t.l.tint = hex(pal.primary);
+    t.r.alpha = t.gr * 0.3; t.r.tint = hex(pal.secondary);
+    t.p.alpha = t.gp * 0.45; t.p.tint = hex(pal.accent);
+    // popups
+    this.popups.forEach((p, i) => {
+      const src = s.popups[i];
+      if (!src) { p.visible = false; return; }
+      const k = src.age / 1.2;
+      p.visible = true;
+      if (p.text !== src.text) p.text = src.text;
+      p.tint = hex(src.color);
+      p.position.set(src.x, src.y - k * 10);
+      p.alpha = 1 - k;
+    });
+    // launch hint
+    const h = this.hint;
+    if (s.hint) {
+      if (!h.text) h.wait = 0.45;
+      if (h.text !== s.hint) {
+        h.text = s.hint;
+        const [a, b] = s.hint.split('\n');
+        h.l1.text = a ?? '';
+        h.l2.text = b ?? '';
+      }
+    }
+    h.wait = Math.max(0, h.wait - dt);
+    const target = s.hint && !s.controls.plunger && h.wait <= 0 ? 1 : 0;
+    h.a += (target - h.a) * (1 - Math.exp(-dt * (target ? 6 : 16)));
+    if (!s.hint && h.a < 0.02) { h.text = ''; h.a = 0; }
+    h.root.alpha = h.a;
+    h.root.visible = h.a >= 0.02;
+    // warp tunnel
+    const w = this.warp;
+    w.root.visible = s.warp.active;
+    if (s.warp.active) {
+      const p = s.warp.progress;
+      const into = 1 - Math.abs(p - 0.5) * 2; // 0 -> 1 at the swap -> 0
+      w.dark.alpha = 0.25 + 0.7 * into;
+      w.rings.forEach((r, i) => {
+        const k = ((this.time * 0.9 + i / w.rings.length) % 1);
+        const dd = 4 + k * k * 160;
+        r.setSize(dd, dd);
+        r.tint = i % 2 ? hex(pal.primary) : hex(pal.secondary);
+        r.alpha = into * (1 - k) * 0.9;
+      });
+      w.flash.alpha = Math.max(0, 1 - Math.abs(p - 0.5) * 12) * 0.9;
+      const msg = s.warp.message || (s.warp.target === 1 ? 'DIALING THE VOID...' : 'RECONNECTING...');
+      if (w.labelText !== msg) { w.labelText = msg; w.label.text = msg; }
+      w.label.alpha = into;
+    }
+  }
+
+  private updateHud(s: RenderSnapshot, pal: Palette): void {
+    const f = s.feedback;
+    if (f.score !== this.hudScoreVal) { this.hudScoreVal = f.score; this.hudScore.text = String(f.score).padStart(8, '0'); }
+    this.hudScore.tint = hex(pal.primary);
+    const m = `x${f.multiplier}`;
+    if (m !== this.hudMultVal) { this.hudMultVal = m; this.hudMult.text = m; }
+    this.hudMult.tint = f.overclock ? 0xffffff : hex(pal.accent);
+    const pName = s.dmd.player ? `P1 ${s.dmd.player.handle}` : '';
+    if (pName !== this.hudPlayerVal) { this.hudPlayerVal = pName; this.hudPlayer.text = pName; }
+    if (s.dmd.player) this.hudPlayer.tint = hex(s.dmd.player.color);
+    if (s.zone !== this.hudZoneVal) { this.hudZoneVal = s.zone; this.hudZone.text = s.layout.zones[s.zone]?.name ?? ''; }
+    const dimC = 0xffffff, off = 0.12;
+    const ballNo = Math.max(1, Math.min(3, 4 - f.ballsLeft));
+    this.hudPips.forEach((g, i) => { const on = i < ballNo; g.tint = on ? hex(pal.secondary) : dimC; g.alpha = on ? 1 : off; });
+    const lk = s.targets.lock;
+    const mbFlash = f.mode === 'mb' && Math.floor(this.time * 6) % 2 === 0;
+    this.hudMem.forEach((g, i) => {
+      const lit = i < lk.locks || mbFlash || (lk.lit && i === lk.locks && Math.floor(this.time * 5) % 2 === 0);
+      g.tint = lit ? hex(pal.accent) : dimC; g.alpha = lit ? 1 : off;
+    });
+    if (this.hudLabels) {
+      this.hudLabels.mem.tint = hex(lk.lit ? pal.accent : visualConfig.palette.dim);
+      this.hudLabels.tilt.tint = hex(f.tiltWarning || f.tilted ? '#ff3b5c' : visualConfig.palette.dim);
+    }
+    const filled = Math.round(Math.min(1, f.tiltLevel) * 8);
+    this.hudTilt.forEach((g, i) => { const on = i < filled; g.tint = on ? (i >= 5 ? 0xff3b5c : 0xffb000) : dimC; g.alpha = on ? 1 : off; });
+    const linkOn = s.zone === 0 ? s.targets.portal.lit : s.targets.jackpot.lit;
+    const saveOn = s.zone === 0 && f.ballSave.active;
+    [[linkOn, pal.accent], [saveOn, '#ffe95c']].forEach(([on, col], i) => {
+      const led = this.hudLeds[i];
+      led.dot.tint = on ? hex(col as string) : dimC; led.dot.alpha = on ? 1 : 0.14;
+      led.label.tint = on ? hex(col as string) : hex(visualConfig.palette.dim);
+    });
+    this.updateDmd(s, pal);
+  }
+
+  /** Redraw the DMD canvas only when what it shows changes (text, scroll column, blink, anim frame). */
+  private updateDmd(s: RenderSnapshot, pal: Palette): void {
+    const colors: Record<string, string> = {
+      idle: pal.secondary, info: pal.primary, good: pal.primary, jackpot: pal.accent, warn: '#ff3b5c', warp: pal.accent, sysop: '#39ff6a',
+    };
+    let txt: string, col: string, off: number, visible = true, invert = false;
+    const anim = s.dmd.anim;
+    if (anim) {
+      const k = anim.t / Math.max(0.01, anim.dur);
+      const labels: Record<string, string> = {
+        lock: `MEM BANK ${anim.n}/3`, mb: k < 0.35 ? 'OVERCLOCK' : 'MULTIBALL!', skill: 'SKILL SHOT', breach: k < 0.4 ? 'FIREWALL' : 'BREACHED!',
+        knock: k < 0.5 ? 'REPLAY!' : 'EXTRA BALL', jackpot: anim.n > 0 ? `JACKPOT ${Math.round(anim.n * Math.min(1, k * 1.6))}` : 'JACKPOT!',
+        root: k < 0.45 ? '> SUDO SU' : 'ROOT ACCESS', rootend: `ROOT BONUS ${Math.round(anim.n * Math.min(1, k * 1.4))}`,
+      };
+      txt = labels[anim.kind] ?? anim.kind.toUpperCase();
+      col = anim.kind === 'breach' || anim.kind === 'root' ? '#ff3b5c' : anim.kind === 'lock' ? pal.primary : '#ffe95c';
+      invert = (anim.kind === 'knock' || anim.kind === 'root' || anim.kind === 'jackpot') && k > 0.45 && Math.floor(this.time * 8) % 2 === 0;
+      visible = s.paused || Math.floor(this.time * 10) % 4 !== 0 || anim.kind === 'lock';
+    } else {
+      const line = s.dmd.line;
+      txt = line.text;
+      col = line.color ?? colors[line.kind] ?? pal.secondary;
+      visible = !line.flash || s.paused || Math.floor(this.time * 7) % 2 === 0;
+    }
+    if (this.dmdCols.text !== txt) this.dmdCols = { text: txt, cols: dmdColumns(txt) };
+    const cols = this.dmdCols.cols;
+    const scrollT = anim ? -1 : s.dmd.line.scrollT;
+    off = cols.length <= DMD_COLS
+      ? Math.floor((DMD_COLS - cols.length) / 2)
+      : scrollT >= 0 ? DMD_COLS - Math.floor(scrollT * MARQUEE_SPEED)
+        : DMD_COLS - (Math.floor(this.time * MARQUEE_SPEED * 0.7) % (cols.length + DMD_COLS));
+    const key = `${txt}|${off}|${visible}|${col}|${invert}`;
+    if (key === this.dmdKey) return;
+    this.dmdKey = key;
+    const c = this.dmdCanvas.getContext('2d')!;
+    c.clearRect(0, 0, this.dmdCanvas.width, this.dmdCanvas.height);
+    c.drawImage(this.dmdBase, 0, 0);
+    if (visible) {
+      c.fillStyle = col;
+      c.shadowColor = col;
+      c.shadowBlur = 4;
+      for (let i = 0; i < DMD_COLS; i++) {
+        const m = cols[i - off] ?? 0;
+        for (let j = 0; j < 7; j++) {
+          const on = !!(m & (1 << j)) !== invert;
+          if (on) c.fillRect(i * DMD_PX, (j + 1) * DMD_PX, DMD_PX - 1, DMD_PX - 1);
+        }
+        if (invert) { c.fillRect(i * DMD_PX, 0, DMD_PX - 1, DMD_PX - 1); c.fillRect(i * DMD_PX, 8 * DMD_PX, DMD_PX - 1, DMD_PX - 1); }
+      }
+      c.shadowBlur = 0;
+    }
+    this.dmdTex.source.update();
+  }
+
+  /** Dev / test hook. */
+  get debug(): { app: Application; layers: PixiLayers } {
+    return { app: this.app, layers: this.layers };
+  }
+}
+
+/** Point + unit normal on the wireform's quadratic curve. */
+function qAt(wf: TableStaticLayout['wireform'], t: number): { x: number; y: number; nx: number; ny: number } {
+  const { p0, c, p1 } = wf, u = 1 - t;
+  const dx = 2 * u * (c.x - p0.x) + 2 * t * (p1.x - c.x), dy = 2 * u * (c.y - p0.y) + 2 * t * (p1.y - c.y);
+  const l = Math.hypot(dx, dy) || 1;
+  return { x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x, y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y, nx: -dy / l, ny: dx / l };
+}

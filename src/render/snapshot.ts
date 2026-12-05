@@ -85,6 +85,38 @@ function shotColor(st: ShotState, pal: Palette): string {
   }
 }
 
+const SHOT_NAME: Record<ShotId, string> = { LO: 'LEFT ORBIT', RO: 'RIGHT ORBIT', CORE: 'THE CORE' };
+
+/** The DMD status line (same rules as the Canvas renderer's dmdText; idle lines cycle on the game clock). */
+function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
+  if (t.alert) {
+    const flash = t.alert.kind !== 'info' && t.alert.kind !== 'sysop' && t.alert.t < Math.min(1.6, t.alert.dur);
+    return { text: t.alert.text, kind: t.alert.kind, flash, scrollT: t.alert.scroll ? t.alert.t : -1, color: t.alert.color };
+  }
+  const o = (text: string, kind: RenderSnapshot['dmd']['line']['kind'], flash = false) => ({ text, kind, flash, scrollT: -1 });
+  if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
+  if (t.phase === 'serve') return o(Math.floor(t.clock / 1.4) % 2 ? 'HIT THE GREEN BAND' : 'PULL PLUNGER', 'idle', true);
+  if (t.tilted) return o('SYSTEM TILT', 'warn', true);
+  if (t.multi === 'root') return o(`ROOT ACCESS ${t.rootT.toFixed(1)}S`, 'jackpot', t.rootT < 8);
+  if (t.multi === 'mb') {
+    return t.mbSuper
+      ? o('SUPER JACKPOT: SHOOT THE CORE', 'jackpot', true)
+      : o(`JACKPOT ${t.jackpotValue * t.totalMult}  SHOOT LIT ARROWS`, 'jackpot');
+  }
+  if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
+  if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
+  if (t.overclock) return o('OVERCLOCK X2', 'good');
+  if (t.zone === 1) return o(`GEOCITIES VOID X${t.zoneMult}  BANK ${t.bank}`, 'idle');
+  const keys = t.rootKeys;
+  const nKeys = Number(keys.lock) + Number(keys.core) + Number(keys.mainframe);
+  const items = [
+    t.chain > 0 ? `CHAIN X${t.chain} NEXT ${SHOT_NAME[t.litShot]}` : `SHOOT ${SHOT_NAME[t.litShot]}`,
+    `LINK ${t.warpCharge}/${t.warpNeed}  CORE ${t.coreProgress}/3  MEM ${t.locks}/3`,
+    nKeys ? `ROOT KEYS ${nKeys}/3` : 'NET-LINK 56K',
+  ];
+  return o(items[Math.floor(t.clock / 2.4) % items.length], 'idle');
+}
+
 /**
  * Per-frame snapshot factory. Keeps a little history of its own (previous flash levels) to derive `lastHitMs`
  * from the rising edge of each part's flash, so no collision handler had to change.
@@ -225,6 +257,7 @@ export class SnapshotBuilder {
         alert: t.alert ? { text: t.alert.text, kind: t.alert.kind, t: t.alert.t, dur: t.alert.dur, scroll: t.alert.scroll, color: t.alert.color } : null,
         anim: t.anim ? { kind: t.anim.kind, t: t.anim.t, dur: t.anim.dur, n: t.anim.n } : null,
         player: t.player ? { handle: t.player.handle, tag: t.player.tag, color: t.player.color } : null,
+        line: dmdLine(t),
       },
       warp: {
         active: t.phase === 'warp', progress: t.warpProgress, target: t.warpTarget, swapped: t.warpSwapped, message: t.warpMsg,

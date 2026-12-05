@@ -252,6 +252,11 @@ export interface DmdSnapshot {
   /** Full-display takeover animation. */
   readonly anim: { readonly kind: DmdAnimKind; readonly t: number; readonly dur: number; readonly n: number } | null;
   readonly player: { readonly handle: string; readonly tag: string; readonly color: string } | null;
+  /**
+   * What the DMD shows when no animation runs: the alert, else a status line. `flash` = blink it (7 Hz);
+   * `scrollT` >= 0 = scroll from its own start (seconds into the marquee), -1 = centre it or loop it if too long.
+   */
+  readonly line: { readonly text: string; readonly kind: DmdAlertKind | 'idle'; readonly flash: boolean; readonly scrollT: number; readonly color?: string };
 }
 
 export interface WarpSnapshot {

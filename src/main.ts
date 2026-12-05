@@ -4,7 +4,7 @@ import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './c
 import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
-import { Canvas2DRenderer } from './render/canvas2d';
+import { createRenderer, preferredRenderer } from './render/factory';
 import { SnapshotBuilder } from './render/snapshot';
 import type { PinballRenderer } from './render/types';
 import { visualConfig } from './render/visualConfig';
@@ -77,11 +77,20 @@ async function boot(): Promise<void> {
   // and the backend (Canvas 2D today) draws it. The simulation never sees the renderer.
   visualConfig.lowPowerMode = new URLSearchParams(location.search).has('lowpower');
   visualConfig.crt.enabled = store.get('nnp-crt') !== '0';
-  const canvas2d = new Canvas2DRenderer(canvas, document.getElementById('amb') as HTMLCanvasElement, table);
-  const renderer: PinballRenderer = canvas2d;
-  await renderer.init();
-  const snapshots = new SnapshotBuilder(table);
   const stage = canvas.parentElement as HTMLElement;
+  // PixiJS (WebGL) by default; Canvas 2D when WebGL fails or `?renderer=canvas` asks for it
+  const choice = await createRenderer({
+    kind: preferredRenderer(location.search, store),
+    canvas,
+    surround: document.getElementById('amb') as HTMLCanvasElement,
+    table,
+    onCanvas: (c) => input.setCanvas(c),
+  });
+  const renderer: PinballRenderer = choice.renderer;
+  document.documentElement.dataset.renderer = choice.kind;
+  if (choice.fallback) console.info(`[renderer] Canvas 2D (${choice.fallback})`);
+  if (import.meta.hot) import.meta.hot.dispose(() => renderer.destroy()); // free the GL context on HMR
+  const snapshots = new SnapshotBuilder(table);
   const fit = (): void => renderer.resize(stage.clientWidth, stage.clientHeight);
   window.addEventListener('resize', fit);
   window.visualViewport?.addEventListener('resize', fit);
@@ -89,7 +98,7 @@ async function boot(): Promise<void> {
   const governor = new FrameGovernor();
   optCrt.checked = visualConfig.crt.enabled;
   optCrt.addEventListener('change', () => { visualConfig.crt.enabled = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: canvas2d.debug, __nnpSnap: snapshots }); // debug hooks (dev server only)
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)

@@ -59,6 +59,16 @@ export const visualConfig = {
     h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4,
   },
 
+  /** PixiJS backend: post-processing (pixi-filters v6). Both filters switch off in `lowPowerMode`. */
+  pixi: {
+    /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
+    bloom: { enabled: true, threshold: 0.45, bloomScale: 1.15, brightness: 1.1, blur: 6, quality: 4 },
+    /** CRTFilter on the whole cabinet. curvature stays 0 so touch positions never skew. Also gated by `crt.enabled`. */
+    crtFilter: { curvature: 0, lineWidth: 1, lineContrast: 0.12, noise: 0.03, vignetting: 0.25, vignettingAlpha: 0.6, timeSpeed: 0.5 },
+    /** Pool sizes (allocated once at init). */
+    pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
+  },
+
   /**
    * Mobile low-power mode: the renderer starts at a reduced resolution and skips decorative animation
    * (Canvas: governor level 1 + no surround rain; Pixi: also no post-process filters). Off by default; the

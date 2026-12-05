@@ -86,14 +86,20 @@ npm run preview
 ```
 
 ### Rendering architecture
-The game and the picture are separated by a small contract in `src/render/`, the first step towards a PixiJS (WebGL) renderer:
+The game and the picture are separated by a small contract in `src/render/`. The game draws with **PixiJS v8 (WebGL)** and falls back to the original Canvas 2D renderer:
 - `types.ts`: `RenderSnapshot`, a read-only description of one frame (balls, flippers, bumpers, slings, targets, lamps, score and feedback, DMD, warp), `TableStaticLayout` (walls and parts, built once) and the `PinballRenderer` interface (`init`, `render(snapshot, dt)`, `resize(w, h)`, `setQuality`, `destroy`).
 - `snapshot.ts`: `SnapshotBuilder` turns the live table into a snapshot each frame. It never touches physics; hit times (`lastHitMs`) come from the parts' flash levels.
-- `visualConfig.ts`: palette, glow, CRT, trail length, wireform shape and `lowPowerMode` in one place.
-- `canvas2d.ts`: the current Canvas 2D renderer behind that interface. It looks pixel-for-pixel the same as before.
-- `textures.ts`: the procedural texture baker for the coming PixiJS v8 renderer (`pixi.js` and `pixi-filters` are installed; the game does not use them yet). At startup it paints the playfield surface (dark brushed metal, hex grid, faint circuit traces, darkened edges), the chrome ball, a tintable glow, a spark and the pop-bumper caps (unlit and lit) on offscreen canvases, with no image files. Baking takes about 65 ms on a CPU slowed 6x as a stand-in for a low-end phone (budget 150 ms). `destroyTextures()` frees them.
+- `visualConfig.ts`: palette, glow, CRT, trail length, wireform shape, the Pixi bloom / CRT filter settings and pool sizes, and `lowPowerMode`, all in one place.
+- `PixiPinballRenderer.ts`: the WebGL renderer. It reads only the snapshot and draws six layers: the baked playfield with shadows; the under-glass LED inserts; the rails, slings, flippers, bumpers and a see-through upper ramp; the neon (tubes, bumper rings, flashes, shockwaves, sparks, bloomed with `AdvancedBloomFilter`); the balls with a tapered neon trail; and the glass sheen, vignette, popups and the backglass DMD/score. A `CRTFilter` covers the whole cabinet. Shake and the lock zoom move the table, but never the backglass. Sparks, shockwaves, trail segments and popups come from pools created at start-up.
+- `canvas2d.ts`: the original Canvas 2D renderer behind the same interface, unchanged.
+- `factory.ts`: picks the backend. If WebGL is missing or Pixi fails to start, the game runs on Canvas 2D (a fresh `#game` canvas replaces the one WebGL claimed). Pixi is a separate chunk, so the Canvas path never downloads it.
+- `textures.ts`: paints the Pixi textures once at startup on offscreen canvases, with no image files: the playfield surface, chrome ball, glow, spark, bumper caps, trail ribbon, shockwave ring and vignette. This takes about 65 ms on a CPU slowed 6x to stand in for a low-end phone (budget 150 ms). `destroyTextures()` frees them.
 
-Add `?lowpower` to the URL to start at a reduced resolution without the surround rain (it only changes anything on high-DPI screens).
+URL switches:
+- `?renderer=canvas` or `?renderer=pixi` forces a backend and remembers the choice (`nnp-renderer` in localStorage). `?renderer=auto` forgets it.
+- `?lowpower` starts at a reduced resolution without the surround rain. On Pixi it also turns off the bloom and CRT filters.
+
+The CRT setting toggles the CRT filter on Pixi and the scanline overlay on Canvas.
 
 ## Deploy
 

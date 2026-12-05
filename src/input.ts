@@ -20,6 +20,11 @@ export class Input {
   /** While true (overlay up), game keys are left alone so Enter/Space can drive the dialog. */
   blocked = false;
 
+  /** The renderer replaced the game canvas (WebGL fallback): measure pointer positions against the new one. */
+  setCanvas(c: HTMLCanvasElement): void {
+    this.canvas = c;
+  }
+
   constructor(private canvas: HTMLCanvasElement, private onGesture: () => void) {
     const opts = { passive: false } as AddEventListenerOptions;
     window.addEventListener('pointerdown', (e) => this.down(e), opts);

@@ -29,6 +29,12 @@ export interface BakedTextures {
   readonly sparkParticle: Texture;
   /** Pop-bumper cap: metal ring with a glass core, unlit and lit. */
   readonly bumperCap: { readonly unlit: Texture; readonly lit: Texture };
+  /** Trail ribbon segment: white, full along x, soft falloff across y (stretch + rotate between trail points). */
+  readonly ribbon: Texture;
+  /** Thin white ring with a soft edge (shockwaves; scale it up and fade it out). */
+  readonly shockRing: Texture;
+  /** Black edge vignette, transparent centre (stretch over the table). */
+  readonly vignette: Texture;
   readonly meta: {
     /** Playfield texture density (px per world unit). */
     readonly pxPerUnit: number;
@@ -449,6 +455,48 @@ function bakeBumperCap(lit: boolean): HTMLCanvasElement {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// ribbon / shockRing / vignette (small helpers for the trail, shockwaves and the glass overlay)
+// ---------------------------------------------------------------------------------------------------------------
+
+function bakeRibbon(): HTMLCanvasElement {
+  const [cv, c] = canvas(32, 32);
+  const g = c.createLinearGradient(0, 0, 0, 32);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.3, 'rgba(255,255,255,0.55)');
+  g.addColorStop(0.5, 'rgba(255,255,255,1)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0.55)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 32, 32);
+  return cv;
+}
+
+const RING_PX = 128;
+
+function bakeRing(): HTMLCanvasElement {
+  const [cv, c] = canvas(RING_PX, RING_PX);
+  const m = RING_PX / 2;
+  const g = c.createRadialGradient(m, m, m * 0.72, m, m, m);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.55, 'rgba(255,255,255,1)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, RING_PX, RING_PX);
+  return cv;
+}
+
+function bakeVignette(): HTMLCanvasElement {
+  const [cv, c] = canvas(90, 160);
+  const g = c.createRadialGradient(45, 84, 30, 45, 84, 100);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(0.6, 'rgba(0,0,0,0.25)');
+  g.addColorStop(1, 'rgba(0,0,0,0.85)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 90, 160);
+  return cv;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 /**
  * Bake every texture (once). A second call returns the same textures until `destroyTextures()` is called.
@@ -465,12 +513,19 @@ export function bakeTextures(opts: BakeOptions = {}): BakedTextures {
   const spark = bakeSpark();
   const capOff = bakeBumperCap(false);
   const capOn = bakeBumperCap(true);
+  const ribbon = bakeRibbon();
+  const ring = bakeRing();
+  const vig = bakeVignette();
+  const keep = new Set([playfield, ball, glow, spark, capOff, capOn, ribbon, ring, vig]);
   baked = {
     playfieldBase: upload(playfield, 'nnp.playfieldBase', false),
     chromeBall: upload(ball, 'nnp.chromeBall', true),
     glowSprite: upload(glow, 'nnp.glowSprite', true),
     sparkParticle: upload(spark, 'nnp.sparkParticle', false),
     bumperCap: { unlit: upload(capOff, 'nnp.bumperCap.unlit', true), lit: upload(capOn, 'nnp.bumperCap.lit', true) },
+    ribbon: upload(ribbon, 'nnp.ribbon', false),
+    shockRing: upload(ring, 'nnp.shockRing', true),
+    vignette: upload(vig, 'nnp.vignette', false),
     meta: {
       pxPerUnit: ppu,
       ballSpan: (PHYS.ballRadius * 2 * (BALL_PX / 2)) / (BALL_PX / 2 - 1),
@@ -479,9 +534,10 @@ export function bakeTextures(opts: BakeOptions = {}): BakedTextures {
     },
   };
   // the scratch canvases (noise tile, brushed strip) are not uploaded: let them go now
-  for (const cv of canvases.splice(0)) if (cv !== playfield && cv !== ball && cv !== glow && cv !== spark && cv !== capOff && cv !== capOn) {
-    cv.width = cv.height = 0;
-  } else canvases.push(cv);
+  for (const cv of canvases.splice(0)) {
+    if (keep.has(cv)) canvases.push(cv);
+    else cv.width = cv.height = 0;
+  }
   return baked;
 }
 
@@ -494,7 +550,10 @@ export function getTextures(): BakedTextures {
 /** Free the GPU textures and their canvases. Safe to call twice; a later `bakeTextures()` bakes afresh. */
 export function destroyTextures(): void {
   if (!baked) return;
-  const all = [baked.playfieldBase, baked.chromeBall, baked.glowSprite, baked.sparkParticle, baked.bumperCap.unlit, baked.bumperCap.lit];
+  const all = [
+    baked.playfieldBase, baked.chromeBall, baked.glowSprite, baked.sparkParticle, baked.bumperCap.unlit, baked.bumperCap.lit,
+    baked.ribbon, baked.shockRing, baked.vignette,
+  ];
   for (const t of all) t.destroy(true);
   for (const cv of canvases.splice(0)) cv.width = cv.height = 0; // release the backing store (Safari keeps it otherwise)
   baked = null;

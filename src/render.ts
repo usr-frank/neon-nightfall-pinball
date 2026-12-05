@@ -9,6 +9,7 @@ import { Fx } from './fx';
 import { art } from './assets';
 import type { AlertKind, Ball, FxEvent, ShotState, Table, TableInput } from './table';
 import { visualConfig } from './render/visualConfig';
+import { sizeDomOverlays, stageScale } from './render/stage';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
@@ -115,7 +116,7 @@ export class Renderer {
     const stage = this.canvas.parentElement;
     const vw = width || stage?.clientWidth || window.innerWidth;
     const vh = height || stage?.clientHeight || window.innerHeight;
-    const s = Math.min(vw / W, vh / CANVAS_H);
+    const s = stageScale(vw, vh);
     // 2x is visually indistinguishable from 3x for glowing lines but ~2.25x cheaper to fill
     const full = Math.min(window.devicePixelRatio || 1, BL.maxDpr);
     // the governor may trade resolution for frame rate, but never below one device pixel per CSS pixel
@@ -128,13 +129,7 @@ export class Renderer {
     this.statics.clear();
     this.sprites.clear();
     this.buildCrt();
-    for (const id of ['overlay', 'select']) { // DOM dialogs share the table's size; 1em = 4 world units
-      const ov = document.getElementById(id);
-      if (!ov) continue;
-      ov.style.width = `${W * s}px`;
-      ov.style.height = `${CANVAS_H * s}px`;
-      ov.style.fontSize = `${s * 4}px`;
-    }
+    sizeDomOverlays(s); // DOM dialogs share the table's size; 1em = 4 world units
   }
 
   /** Set the dynamic-resolution scale (frame governor). Rebuilds the cached layers at the new size. */
