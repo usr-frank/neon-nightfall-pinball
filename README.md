@@ -1,6 +1,6 @@
 # Neon Nightfall Pinball
 
-A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2D + Rapier2D physics, with synthesized Web Audio sound (no audio files).
+A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2D + Rapier2D physics, with Web Audio sound: a recorded SFX pack (13 clips, 160 KB) layered over a full synthesizer that covers every other sound and any clip that fails to load.
 
 ## Play
 
@@ -28,6 +28,7 @@ The playfield tells you what to do: the arrow inserts chase toward the next shot
 - **Replay knocker:** score 25,000 (and 100,000) and the machine knocks loudly and gives you an **extra ball**.
 - **Arcade initials:** a top-5 score lets you enter three-letter initials (tap the arrows, or type) and shows the leaderboard.
 - **The SysOp:** the machine talks back on the dot-matrix display - fast drains, nudges, skill shots, multiballs - with 90s hacker attitude.
+- **Sound:** recorded clips for the flippers, bumpers, slingshots, plunger, core, scoop, skill shot, drain, tilt (buzzer plus a police siren), multiball and the DROP QUARTER coin. Bumper, sling and core clips shift pitch as the combo climbs. The warp modem handshake, ROOT ACCESS, locks and the rest stay synthesized. The pack's drop-target clip is unused until the table has drop targets.
 - **Feel:** every mechanical event has layered synth transients, camera recoil and (on Android) vibration.
 
 ### Career: reasons to come back
