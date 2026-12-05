@@ -31,7 +31,8 @@ export class Input {
     for (const t of ['gesturestart', 'gesturechange', 'gestureend']) {
       document.addEventListener(t, (e) => e.preventDefault());
     }
-    document.addEventListener('touchmove', (e) => e.preventDefault(), opts);
+    // the page never scrolls or zooms, except lists that ask for it (EXPLOITS.DB)
+    document.addEventListener('touchmove', (e) => { if (!(e.target as Element | null)?.closest?.('.dex')) e.preventDefault(); }, opts);
     document.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 

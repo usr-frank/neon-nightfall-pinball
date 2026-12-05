@@ -29,6 +29,16 @@ The playfield tells you what to do: the arrow inserts chase toward the next shot
 - **The SysOp:** the machine talks back on the dot-matrix display - fast drains, nudges, skill shots, multiballs - with 90s hacker attitude.
 - **Feel:** every mechanical event has layered synth transients, camera recoil and (on Android) vibration.
 
+### Career: reasons to come back
+Inspired by the pinball video games that kept people playing for years: Space Cadet's rank ladder and Pokémon Pinball's saved Pokédex.
+- **Clearance rank:** nine ranks from LURKER to ROOT, earned with **REP**. You get 1 REP per 1,000 points, plus bonuses for new exploits and the daily mission. Promotions can land mid-game and show on the dot-matrix display.
+- **EXPLOITS.DB:** a collection of 18 feats, such as your first skill shot, warp, multiball, super jackpot and ROOT ACCESS. Each one shows as `???` with a hint until you find it, and it's saved forever. Open it from the start or game-over screen.
+- **Daily mission:** one goal per day, the same for everyone on that date. For example, "Make a x4 shot chain". It pays 150 REP once a day, and doing it on consecutive days builds a streak.
+- The game-over screen shows the REP you earned, any promotion and the new exploits from that game. Everything is stored in your browser (`localStorage`).
+
+### Install & play offline
+The game is an installable web app. Use *Add to Home Screen* on iOS, or the **INSTALL · PLAY OFFLINE** button that Chrome and Android show on the start screen. It then opens full screen from its own icon. After the first visit, it works with no connection, and new versions are picked up the next time you're online.
+
 ### Look & feel
 - **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.
 - **Playfield art:** PCB traces, hazard stripes, a cyber-city skyline, backlit inserts that pulse when idle and flare when active, a vortex-style Warp Hole, chrome ball, "56K" turbine bumpers, truss-braced slingshots and rubber-edged flippers.
@@ -62,5 +72,6 @@ npm run preview
 
 Pushing to `main` runs `.github/workflows/deploy.yml`, which runs the tests, builds and publishes `dist/` to GitHub Pages
 (enable *Settings → Pages → Source: GitHub Actions* once). `vite.config.ts` uses `base: './'` so it works under any sub-path.
+The build also generates `dist/sw.js`, the offline service worker. It precaches the build, and its cache name changes on every build. The web-app manifest and icons are in `public/`.
 
 See [CLAUDE.md](CLAUDE.md) for architecture and physics constants.
