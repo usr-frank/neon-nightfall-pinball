@@ -8,6 +8,8 @@ import { Input } from './input';
 import { Renderer } from './render';
 import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
+import { profile } from './characters';
+import { SelectScreen } from './select';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
 const store = {
@@ -22,7 +24,7 @@ const store = {
 // Android haptics (iOS Safari has no Vibration API; this is a no-op there)
 const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
   flip: 8, eos: 5, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
-  core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
+  select: 6, confirm: [20, 30, 50], bio: 10, core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
   skill: [20, 30, 20, 30, 80], lockhold: [20, 40, 25, 35, 30, 30, 40, 25, 60], lock: 80,
   mbstart: [40, 50, 40, 50, 40, 50, 160], unlock: [15, 40, 15, 40, 50], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
 };
@@ -126,8 +128,9 @@ async function boot(): Promise<void> {
   let scores = loadScores();
   let best = Math.max(Number(store.get('nnp-best') ?? 0) || 0, scores[0]?.s ?? 0);
   let paused = false;
-  type Mode = 'menu' | 'over' | 'paused' | 'dex' | 'none';
+  type Mode = 'menu' | 'over' | 'paused' | 'dex' | 'select' | 'none';
   let dexFrom: Mode = 'menu';
+  let selectFrom: Mode = 'menu';
   let mode: Mode = 'none';
   // arcade initials entry (shown on game over when the score makes the top 5)
   let entering = false, saved = false, savedRank = -1, slot = 0;
@@ -157,6 +160,7 @@ async function boot(): Promise<void> {
   };
   sub.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).closest('#dex-btn')) { dexFrom = mode; show('dex'); return; }
+    if ((e.target as HTMLElement).closest('#chg-btn')) { audio.unlock(); show('select'); return; }
     if ((e.target as HTMLElement).closest('#install-btn') && installEvt) {
       installEvt.prompt().catch(() => {});
       installEvt = null;
@@ -167,7 +171,33 @@ async function boot(): Promise<void> {
     if (t && entering) bump(Number(t.dataset.i), Number(t.dataset.d));
   });
 
+  const select = new SelectScreen({
+    sfx,
+    get: (k) => store.get(k),
+    set: (k, v) => store.set(k, v),
+    onBack: () => show(selectFrom),
+    onConfirm: (c, tag) => {
+      // the chosen player only changes DMD text and the HUD; rules and scoring are the same for everyone
+      table.player = profile(c, tag);
+      select.hide();
+      saved = false;
+      summary = null;
+      career.beginGame();
+      table.start();
+    },
+  });
+
   const show = (m: Mode): void => {
+    if (m === 'select') {
+      if (mode === 'menu' || mode === 'over') selectFrom = mode;
+      mode = m;
+      input.blocked = true;
+      input.reset();
+      overlay.classList.add('hidden');
+      select.show();
+      return;
+    }
+    select.hide();
     mode = m;
     input.blocked = m !== 'none';
     if (m === 'none') {
@@ -191,13 +221,13 @@ async function boot(): Promise<void> {
         rankPanel() +
         (installEvt ? '<button class="mini" id="install-btn">INSTALL · PLAY OFFLINE</button>' : '') +
         '<p class="kbd">Keys: ← → / A D · Space · ↑ nudge · P&nbsp;pause</p>';
-      btn.textContent = 'LAUNCH';
+      btn.textContent = 'SELECT PLAYER';
     } else if (m === 'over') {
       const rank = scores.findIndex((e) => table.score > e.s);
       const qualifies = table.score > 0 && (rank >= 0 || scores.length < 5);
       if (qualifies && !saved) {
         entering = true;
-        initials = (store.get('nnp-init') ?? 'AAA').toUpperCase().replace(/[^A-Z]/g, 'A').padEnd(3, 'A').slice(0, 3).split('');
+        initials = (table.player?.tag ?? store.get('nnp-init') ?? 'AAA').toUpperCase().replace(/[^A-Z]/g, 'A').padEnd(3, 'A').slice(0, 3).split('');
         slot = 0;
         bar.textContent = 'HIGH_SCORE.EXE';
         title.textContent = table.score > best ? 'NEW HIGH SCORE!' : 'TOP 5 SCORE!';
@@ -210,7 +240,8 @@ async function boot(): Promise<void> {
         title.textContent = 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
-        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel();
+        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() + (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +
+          '<button class="mini" id="chg-btn">CHANGE PLAYER</button>';
         btn.textContent = 'RESTART';
       }
     } else if (m === 'dex') {
@@ -255,6 +286,7 @@ async function boot(): Promise<void> {
     if (mode === 'paused') { setPaused(false); return; }
     if (mode === 'dex') { show(dexFrom); return; }
     if (mode === 'over' && entering) { saveScore(); return; }
+    if (mode === 'menu' || !table.player) { audio.play('select'); show('select'); return; }
     audio.play('launch');
     saved = false;
     summary = null;
@@ -263,6 +295,7 @@ async function boot(): Promise<void> {
   };
   btn.addEventListener('click', activate);
   window.addEventListener('keydown', (e) => {
+    if (mode === 'select') { audio.unlock(); select.handleKey(e); return; }
     if (mode === 'over' && entering) {
       if (e.code === 'ArrowUp') { e.preventDefault(); bump(slot, 1); return; }
       if (e.code === 'ArrowDown') { e.preventDefault(); bump(slot, -1); return; }

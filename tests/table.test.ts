@@ -4,6 +4,9 @@ import { Table } from '../src/table';
 import { FrameGovernor, GOVERNOR } from '../src/governor';
 import { Career, EXPLOITS, MISSIONS, RANKS, DAILY_REP } from '../src/career';
 import { emptyStats } from '../src/table';
+import { CHARACTERS, characterById, cleanTag, profile } from '../src/characters';
+import { dmdColumns } from '../src/dmdfont';
+import { COMBO } from '../src/constants';
 import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN, PHYS, FLIPPER, BUMPER } from '../src/constants';
 await RAPIER.init();
 let fails = 0;
@@ -286,6 +289,37 @@ console.log('# career');
   T(t).awardSkill(); T(t).awardReplay();
   ok(t.stats.skills === 1 && t.stats.replays === 1, 'the table counts skill shots and replays for the career');
   t.start(); ok(t.stats.skills === 0 && t.stats.replays === 0, 'a new game resets the counters'); }
+
+console.log('# character select');
+{
+  ok(CHARACTERS.length === 2 && new Set(CHARACTERS.map((c) => c.id)).size === 2, 'two distinct characters');
+  ok(CHARACTERS.every((c) => /^[A-Z]{3}$/.test(c.tag)), 'default tags are 3 letters A-Z');
+  ok(CHARACTERS.every((c) => Object.values(c.stats).every((v) => v >= 1 && v <= 5 && Number.isInteger(v))), 'flavor stats are 1-5');
+  ok(CHARACTERS.every((c) => /^#[0-9a-f]{6}$/i.test(c.color) && /^#[0-9a-f]{6}$/i.test(c.color2)), 'signature colours are hex');
+  ok(CHARACTERS.every((c) => c.art.svg('t').includes('<svg') && c.art.svg('a', '0 0 10 10').includes('viewBox="0 0 10 10"')), 'portraits are inline SVG and accept a crop');
+  const marks = CHARACTERS.map((c) => c.art.svg('u'));
+  ok(marks.every((m) => (m.match(/id="u/g) ?? []).length >= 3) && marks.every((m) => !/id="(?!u)/.test(m)), 'svg ids are namespaced by the uid (no clashes between hero and card)');
+  // DMD callouts must be renderable by the 5x7 font (no '?' fallback glyph) and upper case
+  const q = dmdColumns('?').join();
+  const bad = CHARACTERS.flatMap((c) => Object.values(c.callouts).filter((x) => x !== x.toUpperCase() || [...x].some((ch) => ch !== '?' && ch !== ' ' && dmdColumns(ch).join() === q)));
+  ok(bad.length === 0, `callouts render on the DMD (${bad.join('|')})`);
+  ok(characterById('nope').id === CHARACTERS[0].id && characterById('claire').id === 'claire', 'unknown id falls back to the first character');
+  ok(cleanTag('ab', CHARACTERS[0]) === 'MCR' && cleanTag('x9y!z', CHARACTERS[1]) === 'XYZ' && cleanTag(' q r s ', CHARACTERS[0]) === 'QRS', 'tag sanitising: A-Z only, else the default');
+  // in game: callouts for launch / combo / tilt warning, and nothing changes without a player
+  const c = CHARACTERS[0];
+  { const { t } = mk(); T(t).player = profile(c, 'ZZZ'); t.start();
+    ok(t.alert?.text === c.callouts.launch && t.alert.color === c.color, 'launch callout appears in the player colour');
+    t.update(1 / 60, inp);
+    T(t).clock += 10; for (let i = 0; i < COMBO.overclockAt; i++) T(t).registerHit();
+    ok(t.alert?.text === c.callouts.combo, 'combo callout replaces DIAL-UP OVERCLOCK'); }
+  { const { t } = mk(); T(t).player = profile(CHARACTERS[1], 'CSM'); go(t); run(t, 1);
+    for (let i = 0; i < 4 && !T(t).warned; i++) { t.nudge(1); run(t, 0.3); }
+    ok(T(t).warned && t.alert?.text === CHARACTERS[1].callouts.tilt, 'tilt warning callout'); }
+  { const { t } = mk(); t.start(); ok(t.alert?.kind === 'sysop' && t.alert.color === undefined, 'no player: the SysOp greets as before'); }
+  // cosmetic only: the same ball physics with either player
+  { const sim = (id: string) => { const { t } = mk(); T(t).player = profile(characterById(id), 'AAA'); go(t, 0.7); run(t, 4); return t.score + ':' + t.ballPos.x.toFixed(2); };
+    ok(sim('marco') === sim('claire'), 'characters do not change the simulation'); }
+}
 
 console.log('# soak');
 function soak(seed: number, seconds: number) {

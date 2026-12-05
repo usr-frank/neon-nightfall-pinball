@@ -4,6 +4,7 @@ A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2
 
 ## Play
 
+- **Pick your player:** it's autumn 1998 at the back wall of *The Copper Relay*, a dive bar, and you call "next" with a quarter on the glass. Press the start button to reach the **player select** screen and choose **Marco "Dialtone" Reyes** (ISP night-shift tech, cyan) or **Claire "Static" Moreau** (late-night radio engineer, magenta and amber). Tap a card (or `←` `→` / `A` `D`) to switch; the backdrop, colours and portrait change with the highlighted player. **READ BIO** (or `B`) opens their dossier. Under the cards, the **TAG** box (three letters, `T` to edit) is your arcade tag. It is remembered per player and pre-filled when you enter high-score initials. **DROP QUARTER** (or `Enter`) plays the `P1 · READY?` slam and starts the game. On Game Over, **RESTART** keeps the same player and **CHANGE PLAYER** returns to the select screen. The players are cosmetic: they get their own DMD lines (game start, combo, tilt warning), a `P1` chip on the backglass and a DMD text colour, but the rules, physics and scoring are identical, so every score on the leaderboard is comparable.
 - **Touch:** hold the left / right half of the screen for the left / right flipper (multi-touch supported; a soft glow rises from the bottom edge on the side you press). Press and hold the bottom-right lane to pull the plunger, release to launch (a quick tap is a soft launch). **You plunge every ball yourself** - watch the green band on the power gauge (see *Skill shot*).
 - **Nudge:** swipe up, or tap the top edge of the table (left / centre / right pushes the ball the other way). Nudge too much and the **tilt meter** fills: *TILT WARNING*, then *SYSTEM TILT* kills your flippers for that ball.
 - **Keyboard:** `←`/`A` left flipper, `→`/`D` right flipper, `Space` plunger, `↑`/`W`/`N` nudge (`Shift` = sideways nudge), `P`/`Esc` pause, `Enter` to start / restart.
@@ -40,6 +41,7 @@ Inspired by the pinball video games that kept people playing for years: Space Ca
 The game is an installable web app. Use *Add to Home Screen* on iOS, or the **INSTALL · PLAY OFFLINE** button that Chrome and Android show on the start screen. It then opens full screen from its own icon. After the first visit, it works with no connection, and new versions are picked up the next time you're online.
 
 ### Look & feel
+- **Player select:** a fighting-game style screen: a slanted callsign, a stylized cyber-noir portrait, `[TAG]` and role, three flavor stat bars (Precision, Nudge, Tempo), and a `P1` cursor on the active card. It sits over a 1998 tavern back wall (brick, wainscot, payphone, jukebox, neon-sign bokeh, a flickering OPEN sign) that shifts colour and motif per player: modem-handshake waves for Marco, radio VU bars for Claire. The select, confirm and pager-beep sounds are synthesized. The portraits are inline SVG; to use your own artwork, see *Custom portraits* below.
 - **Backglass header:** the NET-LINK.EXE score window (score, balls, tilt meter, multiplier) and the dot-matrix display sit in a header strip above the playfield, so the ball is never hidden behind them.
 - **A physical cabinet, not a wireframe:** the playfield is a dark glossy clearcoat surface with soft lamp light pooling under the plastics. The street grid and rain show as reflections in the finish, with the PCB traces, cyber-city skyline and hazard stripes printed on top. Guide rails are raised gunmetal with a neon strip set into them, and everything raised (rails, bumpers, slingshots, the CORE tower, flippers) casts a soft shadow from the same overhead light.
 - **Parts:** "56K" turbine bumpers with chrome rings and glass domes, and smoked-acrylic slingshots that light up from inside when they kick. The flippers are solid pearl-white bats with a neon rubber ring that glows white-hot while held. The polished steel ball is the brightest thing on the table, with a dark edge so it stays readable at speed.
@@ -64,6 +66,9 @@ The physics and feedback are modelled on how a real pinball machine works:
 - **Steel on steel:** balls bounce off each other almost elastically in multiball, while rubber, posts and the plunger tip each have their own bounciness.
 - **Pop bumpers:** each coil needs 50 ms to recharge, so a second touch inside that window is just a bounce. The metal ring visibly pulls down when the coil fires.
 - **Lighting:** inserts fade like incandescent bulbs, lighting quickly and glowing down slowly, so the chasing arrows smear. The general illumination browns out for a moment when a big coil fires (plunger, knocker, lock, multiball).
+
+### Custom portraits
+The two portraits are drawn in code (`src/characters.ts`). To replace one with your own image, drop the file into `public/portraits/` (for example `marco.png`) and set `art: { svg: marcoSvg, png: './portraits/marco.png' }` on that character. The select screen then shows the image in the same slanted frame, and the card thumbnail crops it to a square. Portrait images work best at about 5:6 (width:height), with the face in the upper middle.
 
 ## Develop
 

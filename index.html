@@ -93,6 +93,91 @@
   #opts { margin-top:1em; font-size:.75em; display:flex; gap:1.2em; justify-content:center; }
   #opts label { display:flex; align-items:center; gap:.35em; cursor:pointer; touch-action:manipulation; }
   #opts input { width:1.1em; height:1.1em; margin:0; accent-color:#000080; }
+
+  /* ---- pre-game player select (fighting-game style). Sized by the renderer like #overlay: 1em = 4 world units ---- */
+  #select { position:absolute; z-index:3; overflow:hidden; background:#06050a; color:#dfe8ff; text-align:left;
+    font-family:"Courier New",monospace; --a:#19f0ff; --b:#5b8cff; }
+  #select.hidden { display:none; }
+  #sel-bg { position:absolute; inset:0; width:100%; height:100%; }
+  #select::after { content:""; position:absolute; inset:0; pointer-events:none; z-index:6;
+    background:repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,.6) 100%); }
+  #sel-ui { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; padding:.7em .8em .8em; gap:.55em; }
+  #sel-head { position:relative; text-align:center; padding:.1em 0 .35em; border-bottom:1px solid color-mix(in srgb, var(--a) 55%, transparent); }
+  #sel-head .t { font-weight:bold; font-size:1.05em; letter-spacing:.14em; color:var(--a); text-shadow:0 0 .5em var(--a); }
+  #sel-head .s { font-size:.56em; letter-spacing:.1em; color:#b8c2e6; margin-top:.2em; }
+  #sel-back { position:absolute; left:0; top:.05em; font:bold .62em "Courier New",monospace; color:#dfe8ff; background:rgba(0,0,0,.45);
+    border:1px solid #6b7399; padding:.35em .6em; cursor:pointer; touch-action:manipulation; }
+  #sel-hero { position:relative; flex:none; height:17.4em; }
+  #sel-hero .pic { position:absolute; right:0; top:0; width:12.6em; height:17.4em; clip-path:polygon(14% 0,100% 0,86% 100%,0 100%);
+    background:linear-gradient(160deg,var(--a),var(--b)); }
+  #sel-hero .pic > div { position:absolute; inset:.16em; clip-path:polygon(14% 0,100% 0,86% 100%,0 100%); background:#05060c; }
+  #sel-hero .pic svg, #sel-hero .pic img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  #sel-hero .handle { position:absolute; left:-.05em; top:.2em; font:italic 900 2.15em "Arial Black",Impact,"Courier New",sans-serif; letter-spacing:.01em;
+    transform:skewX(-11deg); color:#fff; white-space:nowrap; text-shadow:.05em .05em 0 var(--a), .1em .1em 0 rgba(0,0,0,.7), 0 0 .6em var(--a); }
+  #sel-hero .meta { position:absolute; left:0; top:3.5em; width:11.2em; }
+  #sel-hero .nm { font-size:.74em; font-weight:bold; color:#fff; line-height:1.25; }
+  #sel-hero .tg { font-size:.7em; margin-top:.25em; color:var(--a); letter-spacing:.06em; }
+  #sel-hero .tg b { color:#fff; }
+  .stats { position:absolute; left:0; bottom:0; width:11.2em; font-size:.62em; letter-spacing:.06em; }
+  .stat { display:flex; align-items:center; justify-content:space-between; margin-top:.5em; color:#c8d2f2; }
+  .stat i { display:flex; gap:.22em; } .stat i s { display:block; width:1.35em; height:.85em; background:#1a1d30; transform:skewX(-14deg); text-decoration:none; }
+  .stat i s.on { background:var(--a); box-shadow:0 0 .5em var(--a); }
+  #sel-intro { flex:none; margin:0; font-size:.68em; line-height:1.5; padding:.2em .2em .2em .8em; color:#e8eeff;
+    border-left:.3em solid var(--a); background:linear-gradient(90deg,rgba(0,0,0,.5),transparent); min-height:6.9em; }
+  #sel-intro::before { content:"“"; color:var(--a); font-weight:bold; } #sel-intro::after { content:"”"; color:var(--a); font-weight:bold; }
+  .sbtn { font:bold .72em "Courier New",monospace; letter-spacing:.1em; color:#fff; background:rgba(0,0,0,.55); cursor:pointer;
+    border:2px solid var(--a); padding:.5em .9em; box-shadow:0 0 .6em color-mix(in srgb, var(--a) 55%, transparent); touch-action:manipulation; }
+  .sbtn:active { background:var(--a); color:#000; }
+  @media (hover:hover) { .sbtn:hover { background:var(--a); color:#000; } }
+  #sel-bio-btn { align-self:flex-start; margin-top:-.15em; }
+  #sel-cards { display:flex; gap:.6em; flex:none; margin-top:auto; }
+  .card { position:relative; flex:1; display:flex; align-items:center; gap:.55em; padding:.5em .55em; cursor:pointer; text-align:left;
+    font:bold .8em "Courier New",monospace; color:#9aa5cc; background:rgba(8,9,18,.78); border:2px solid #343a58; touch-action:manipulation; --a:#19f0ff; }
+  .card .av { width:3.3em; height:3.3em; flex:none; overflow:hidden; background:#05060c; border:1px solid #4a5173; }
+  .card .av svg, .card .av img { width:100%; height:100%; display:block; object-fit:cover; filter:grayscale(.75) brightness(.7); }
+  .card b { display:block; font-size:1.05em; letter-spacing:.08em; } .card small { display:block; font-size:.72em; opacity:.8; margin-top:.2em; }
+  .card.on { color:#fff; border-color:var(--a); box-shadow:0 0 .9em var(--a), inset 0 0 .8em color-mix(in srgb, var(--a) 40%, transparent); background:rgba(10,12,24,.9); }
+  .card.on .av svg, .card.on .av img { filter:none; }
+  .card .p1 { display:none; position:absolute; left:-2px; top:-1.15em; padding:.1em .5em; font-size:.7em; color:#000; background:var(--a); letter-spacing:.1em; }
+  .card.on .p1 { display:block; animation:selblink 1s steps(2) infinite; }
+  @keyframes selblink { 50% { opacity:.45; } }
+  #sel-foot { display:flex; gap:.5em; align-items:stretch; flex:none; }
+  #sel-foot label { display:flex; flex-direction:column; font-size:.5em; letter-spacing:.1em; color:#b8c2e6; justify-content:space-between; }
+  #sel-tag { width:4.6em; font:bold 1.9em "Courier New",monospace; text-align:center; text-transform:uppercase; letter-spacing:.14em; color:var(--a); caret-color:var(--a);
+    background:#05060c; border:2px solid #4a5173; padding:.15em 0; -webkit-user-select:text; user-select:text; touch-action:manipulation; border-radius:0; }
+  #sel-tag:focus { outline:none; border-color:var(--a); box-shadow:0 0 .6em var(--a); }
+  #sel-go { flex:1; font-size:.78em; background:var(--a); color:#000; padding:.5em .4em; text-shadow:none; line-height:1.25; }
+  #sel-go:active { background:#fff; }
+  /* dossier drawer: 1998 pager / terminal */
+  #sel-bio { position:absolute; inset:0; z-index:4; display:flex; align-items:flex-end; background:rgba(0,0,0,.6); }
+  #sel-bio.hidden { display:none; }
+  #sel-bio .sheet { width:100%; max-height:84%; display:flex; flex-direction:column; background:#02100a; color:#6bff9c; font-size:.7em; line-height:1.55;
+    border-top:2px solid #6bff9c; box-shadow:0 -1em 2em rgba(0,0,0,.7), 0 0 1.2em rgba(107,255,156,.35); animation:selup .18s ease-out; }
+  @keyframes selup { from { transform:translateY(30%); opacity:0; } }
+  #sel-bio .bar { display:flex; justify-content:space-between; padding:.45em .8em; background:#6bff9c; color:#02100a; font-weight:bold; letter-spacing:.08em; }
+  #sel-bio .bio-body { padding:.7em .9em; overflow-y:auto; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+  #sel-bio .bio-body p { margin:.2em 0 .9em; } #sel-bio .bio-body h4 { margin:0; color:#fff; font-size:1em; letter-spacing:.06em; }
+  #sel-bio .bio-body .set { color:#9fd8b4; border-top:1px dashed #2e7a4e; padding-top:.7em; }
+  #sel-bio .cur::after { content:"█"; animation:selblink 1s steps(2) infinite; }
+  #sel-bio .sbtn { margin:0 .9em .9em; border-color:#6bff9c; color:#6bff9c; box-shadow:none; }
+  #sel-bio .sbtn:active { background:#6bff9c; color:#02100a; }
+  /* VS / READY slam */
+  #sel-vs { position:absolute; inset:0; z-index:5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.15em;
+    background:radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--a) 55%, #000), #000 75%); }
+  #sel-vs.hidden { display:none; }
+  #sel-vs .p { font:italic 900 1.2em "Arial Black",Impact,sans-serif; color:var(--a); letter-spacing:.2em; transform:skewX(-11deg); animation:vsin .25s ease-out both; }
+  #sel-vs .h { font:italic 900 3em "Arial Black",Impact,sans-serif; color:#fff; transform:skewX(-11deg); text-shadow:.05em .05em 0 var(--a), 0 0 .5em var(--a); animation:vsin .3s .08s ease-out both; }
+  #sel-vs .r { font:bold 1.2em "Courier New",monospace; letter-spacing:.35em; color:#fff; margin-top:.6em; animation:vsin .2s .45s ease-out both, selblink .24s .6s steps(2) 3; }
+  @keyframes vsin { from { transform:translateX(-40%) skewX(-11deg); opacity:0; } }
+  #sel-flash { position:absolute; inset:0; z-index:5; pointer-events:none; background:#fff; opacity:0; }
+  #sel-flash.go { animation:selflash .22s ease-out; }
+  @keyframes selflash { from { opacity:.55; } to { opacity:0; } }
+  #sel-hero.swap .pic, #sel-hero.swap .handle { animation:selswap .22s ease-out; }
+  @keyframes selswap { from { transform:translateX(12%) skewX(-11deg); opacity:.2; } }
+  #sel-hero.swap .pic { animation-name:selswapp; }
+  @keyframes selswapp { from { transform:translateX(10%); opacity:.2; } }
+  @media (prefers-reduced-motion: reduce) { #select *, #select *::before { animation:none !important; } }
 </style>
 </head>
 <body>
@@ -112,6 +197,33 @@
       </div>
     </div>
   </div></div>
+  <div id="select" class="hidden" role="dialog" aria-label="Select player">
+    <canvas id="sel-bg" aria-hidden="true"></canvas>
+    <div id="sel-ui">
+      <div id="sel-head"><button id="sel-back" aria-label="Back">◀ BACK</button>
+        <div class="t">NET-LINK.EXE</div><div class="s">THE COPPER RELAY · 1998 · SELECT PLAYER</div></div>
+      <div id="sel-hero">
+        <div class="pic"><div></div></div>
+        <div class="handle"></div>
+        <div class="meta"><div class="nm"></div><div class="tg"></div></div>
+        <div class="stats"></div>
+      </div>
+      <p id="sel-intro"></p>
+      <button id="sel-bio-btn" class="sbtn" aria-haspopup="dialog">READ BIO</button>
+      <div id="sel-cards" role="radiogroup" aria-label="Players"></div>
+      <div id="sel-foot">
+        <label>TAG<input id="sel-tag" maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="3-letter arcade tag" /></label>
+        <button id="sel-go" class="sbtn"></button>
+      </div>
+    </div>
+    <div id="sel-bio" class="hidden"><div class="sheet" role="dialog" aria-label="Player dossier">
+      <div class="bar"><span id="sel-bio-t"></span><span>PAGER MSG 1998</span></div>
+      <div class="bio-body"></div>
+      <button id="sel-bio-x" class="sbtn">CLOSE</button>
+    </div></div>
+    <div id="sel-vs" class="hidden"></div>
+    <div id="sel-flash"></div>
+  </div>
 </div>
 <script type="module" src="/src/main.ts"></script>
 </body>
