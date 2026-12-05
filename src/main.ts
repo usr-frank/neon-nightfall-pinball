@@ -463,7 +463,7 @@ async function boot(): Promise<void> {
   document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
 
   // dev-only: ?visualTest=1 stages idle / bumper impact / multiball states for screenshots (src/visualTest.ts)
-  let visualDebug: { frozen: boolean } | null = null;
+  let visualDebug: { frozen: boolean; hold: boolean } | null = null;
   if (import.meta.env.DEV && new URLSearchParams(location.search).get('visualTest') === '1') {
     void import('./visualTest').then(({ installVisualTest }) => {
       visualDebug = installVisualTest({
@@ -536,7 +536,7 @@ async function boot(): Promise<void> {
     if (replayed) {
       renderer.render(replayed.snap, dt);
       for (const c of replayed.sfx) audio.play(c.s as Sfx, c.n);
-    } else renderer.render(snapshot, paused ? 0 : dt);
+    } else renderer.render(snapshot, paused || visualDebug?.hold ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {

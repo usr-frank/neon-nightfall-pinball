@@ -28,6 +28,7 @@ import { PlayfieldSurface } from './playfieldSurface';
 import { BallShading } from './ballShader';
 import { GlassSurface } from './glassSurface';
 import { HitGrade } from './hitGrade';
+import { FxParticles } from './particles';
 import { art, onArtLoad } from '../assets';
 import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
@@ -152,6 +153,10 @@ export class PixiPinballRenderer implements PinballRenderer {
   private gradeOn: HitGrade[] = [];
   private gradeK = 0;
   private gradeTint = 0xffffff;
+  /** Blender-rendered embers / smoke / arcs (particles.ts), built once `fx-sheet` decodes; sparks swap to its filaments. */
+  private fxp: FxParticles | null = null;
+  private smokeLayer = new Container(); // top of the structure layer: over the parts, under the glow and the balls
+  private sparkVar = 0;
   private giDip!: Graphics;
   private tubes!: Graphics;
   private tubeCore!: Graphics;
@@ -392,6 +397,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     // removeView false: #game stays in the DOM (a fallback / HMR reload reuses or replaces it)
     if (this.app.renderer) this.app.destroy({ removeView: false }, { children: true, texture: false, textureSource: false });
     this.surface = null; // destroyed with the stage
+    this.fxp?.destroy(); this.fxp = null; // its sprites + atlas frames (the atlas source goes with artTex)
     this.ballShade = null; // meshes destroyed with the stage
     this.glassSurf = null;
     if (this.app.stage) this.app.stage.filters = null;
@@ -877,6 +883,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.balls.push({ shadow, ball: bs, glow, halo, pool, rim, spec });
     }
 
+    structure.addChild(this.smokeLayer);
     this.buildDoor(L);
     this.buildOverlay(L);
     this.buildHud(L);
@@ -927,6 +934,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (wear && this.surface && !this.surfaceWorn) { this.surfaceWorn = true; this.surface.setWear(wear); }
     this.applyBallArt();
     this.applyGlassArt();
+    this.applyFxArt();
     const off = get('bumper-cap-unlit'), on = get('bumper-cap-lit');
     if (off && on && !this.capArt) {
       this.capArt = true; // the rendered caps carry their own printed 56K decal
@@ -977,6 +985,74 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.glassSurf = gs;
     } catch (e) {
       console.warn('[nnp] glass shader unavailable, keeping the flat sheen', e);
+    }
+  }
+
+  /** Particle atlas: build the ember / smoke / arc pools and give every spark one of the rendered filaments. */
+  private applyFxArt(): void {
+    if (this.fxp) return;
+    const img = art('fx-sheet');
+    if (!img) return;
+    const t = Texture.from({ resource: img, label: 'nnp.art.fx-sheet', autoGenerateMipmaps: true, scaleMode: 'linear' }, true);
+    this.artTex.set('fx-sheet', t);
+    const P = visualConfig.pixi.pools;
+    this.fxp = new FxParticles(t, this.smokeLayer, this.layers.emissive, { embers: P.embers, smoke: P.smoke, arcs: P.arcs });
+    // sparks pick one of the rendered filaments as they spawn (events())
+  }
+
+  /** Embers, smoke and arcs for one hit event (sparks / rings are handled by events()). */
+  private fxBurst(s: RenderSnapshot, e: HitEvent, hard: number, pal: Palette): void {
+    const xp = this.fxp, F = visualConfig.pixi.fx;
+    if (!xp || !F.enabled) return;
+    const low = visualConfig.lowPowerMode ? 0.5 : 1, out = Math.atan2(e.ny, e.nx), col = hex(e.color ?? '#ffffff');
+    const smoke = mix(0xc4cad8, hex(pal.primary), 0.25); // light grey: it shows against the dark playfield
+    const core = s.layout.core;
+    switch (e.kind) {
+      case 'bumper': {
+        if (hard > F.emberMinHard) xp.embersAt(e.x, e.y, Math.round(F.bumperEmbers * hard * low), out, 0.9, 22, 58);
+        if (hard > F.arcMinHard) { // electricity crawling along the bumper rim around the contact
+          const cx = e.cx ?? e.x, cy = e.cy ?? e.y, r = 5.9, a = Math.atan2(e.y - cy, e.x - cx);
+          xp.arc(cx + Math.cos(a - 0.7) * r, cy + Math.sin(a - 0.7) * r, cx + Math.cos(a + 0.7) * r, cy + Math.sin(a + 0.7) * r, mix(col, 0xffffff, 0.7), 0.14, 0.8);
+        }
+        break;
+      }
+      case 'sling':
+        if (hard > F.emberMinHard) xp.embersAt(e.x, e.y, Math.round(F.slingEmbers * hard * low), out, 0.8, 18, 46);
+        break;
+      case 'core':
+        xp.embersAt(e.x, e.y, Math.round(3 * low), out, 1.0, 10, 26);
+        xp.puff(e.x, e.y, 5, smoke, 0, -2, 1.1, 0.5);
+        break;
+      case 'breach':
+        for (let i = 0; i < 3; i++) xp.puff(core.x + (i - 1) * 3, core.y - 1 + (i % 2) * 2, 13 + i * 2, smoke, (i - 1) * 4, -4, 2.2, 1);
+        xp.embersAt(core.x, core.y, Math.round(14 * low), 0, Math.PI, 14, 40);
+        xp.arc(core.x - 5, core.y - 3, core.x + 5, core.y - 4, 0xff6070, 0.16, 0.7);
+        xp.arc(core.x - 4, core.y + 3, core.x + 5, core.y + 2, 0xff6070, 0.13, 0.6);
+        break;
+      case 'lock':
+        xp.puff(e.x, e.y, 9, smoke, 0, -3, 1.5, 0.75);
+        xp.arc(e.x - 4, e.y, e.x + 4, e.y - 1, mix(col, 0xffffff, 0.4), 0.12, 0.6);
+        break;
+      case 'jackpot': case 'knock':
+        xp.embersAt(e.x, e.y, Math.round(16 * low), -Math.PI / 2, Math.PI, 18, 46, e.kind === 'knock' ? 0xffffff : 0xffe27a);
+        break;
+      case 'skill':
+        xp.embersAt(e.x, e.y, Math.round(10 * low), Math.PI / 2, Math.PI * 0.6, 14, 36, 0xffffff);
+        break;
+      case 'warp':
+        for (let i = 0; i < 3; i++) {
+          const a = (i / 3) * Math.PI * 2;
+          xp.arc(e.x + Math.cos(a) * 4.5, e.y + Math.sin(a) * 4.5, e.x + Math.cos(a + 1.6) * 4.5, e.y + Math.sin(a + 1.6) * 4.5, mix(col, 0xffffff, 0.4), 0.2, 0.6);
+        }
+        break;
+      case 'tilt':
+        if (e.nx) for (const f of s.layout.flippers) { // TILT: the flipper coils cut out and smoke
+          xp.puff(f.pivot.x, f.pivot.y - 1, 9, 0x8a8f99, 0, -4, 2.2, 0.8);
+          xp.arc(f.pivot.x - 2.5, f.pivot.y - 1.5, f.pivot.x + 2.5, f.pivot.y - 0.5, 0x9fd8ff, 0.15, 0.6);
+        }
+        break;
+      default:
+        break;
     }
   }
 
@@ -1602,6 +1678,7 @@ export class PixiPinballRenderer implements PinballRenderer {
         for (const b of s.balls) { const d = Math.hypot(b.x - e.x, b.y - e.y); if (d < best) { best = d; hard = Math.min(1, b.speed / (PHYS.maxSpeed * 0.7)); } }
         this.impact(s, e, hard);
       }
+      this.fxBurst(s, e, hard, pal);
       const n = impact ? Math.round(IM.sparksMin + (IM.sparksMax - IM.sparksMin) * hard) : SPARKS_PER[e.kind] ?? 0;
       const base = Math.atan2(e.ny, e.nx); // outward: sparks fly away from the surface, against the impact
       const spread = impact ? IM.sparkSpread : Math.PI;
@@ -1614,6 +1691,7 @@ export class PixiPinballRenderer implements PinballRenderer {
         sp.max = sp.life = 0.25 + Math.random() * 0.3;
         sp.len = 1.4 + Math.random() * 1.4;
         sp.s.position.set(e.x, e.y);
+        sp.s.texture = this.fxp && visualConfig.pixi.fx.enabled ? this.fxp.frames.spark[(i + this.sparkVar++) % 8] : this.tex.sparkParticle;
         sp.s.tint = hex(i % 3 ? e.color : '#ffffff');
         sp.s.visible = true;
       }
@@ -1652,9 +1730,11 @@ export class PixiPinballRenderer implements PinballRenderer {
       p.s.x += p.vx * dt; p.s.y += p.vy * dt;
       const k = p.life / p.max;
       p.s.rotation = Math.atan2(p.vy, p.vx);
-      p.s.setSize(p.len * (0.5 + k), 0.5 * (0.4 + 0.6 * k));
+      if (p.s.texture !== this.tex.sparkParticle) { const w = p.len * (0.5 + k) * 1.2; p.s.setSize(w, w * 0.25 * (0.5 + 0.5 * k)); } // rendered filament (4:1 cell)
+      else p.s.setSize(p.len * (0.5 + k), 0.5 * (0.4 + 0.6 * k));
       p.s.alpha = Math.min(1, k * 1.6);
     }
+    this.fxp?.update(dt, visualConfig.pixi.fx);
     const hotDecay = dt / visualConfig.pixi.impact.capFlash;
     for (let i = 0; i < this.capHot.length; i++) this.capHot[i] = Math.max(0, this.capHot[i] - hotDecay);
     for (let i = 0; i < this.slingHot.length; i++) this.slingHot[i] = Math.max(0, this.slingHot[i] - hotDecay);

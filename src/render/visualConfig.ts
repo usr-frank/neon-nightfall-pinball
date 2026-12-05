@@ -73,7 +73,7 @@ export const visualConfig = {
     /** AdvancedBloomFilter on the emissive layer only (neon tubes, bumper rings, flashes, sparks). */
     bloom: { enabled: true, threshold: 0.5, bloomScale: 1.05, brightness: 1.1, blur: 5, quality: 4 },
     /** Pool sizes (allocated once at init). Trail segments per ball = `trail.max - 1`. */
-    pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10 },
+    pools: { sparks: 160, shockwaves: 16, trailBalls: 6, popups: 10, embers: 48, smoke: 12, arcs: 6 },
     /**
      * Bumper / sling impacts: sparks (count scales with the ball's speed at the hit), the white-hot cap flash
      * (seconds) and a damped directional micro-shake of the table (world units; spring `freq` rad/s, damping `zeta`).
@@ -118,6 +118,12 @@ export const visualConfig = {
      * that rolls with the ball (`ball-scuff`, `wear`), highlights of the live lights (`glint`).
      */
     ball: { enabled: true, env: 1.2, wear: 1.0, glint: 1.0 },
+    /**
+     * Blender-rendered particles (particles.ts, `fx-sheet`): embers per hard bumper / sling hit (x hit strength, only
+     * above `emberMinHard`), a rim arc on bumper hits above `arcMinHard`; ember slide (`emberGravity` u/s^2 down the
+     * table, `emberDrag`/s), smoke opacity. Halved spawns in lowPowerMode.
+     */
+    fx: { enabled: true, bumperEmbers: 7, slingEmbers: 4, emberMinHard: 0.35, arcMinHard: 0.45, emberGravity: 26, emberDrag: 2.2, smokeAlpha: 0.85 },
     /**
      * Playfield glass (glassSurface.ts): dust / swirl scratches / smudges lit only by lights under them (`glass-dust`,
      * one tile per `dustTile` world units), the arcade room mirrored faintly (`room`, `glass-room`), lens flares on

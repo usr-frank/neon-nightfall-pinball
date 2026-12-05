@@ -34,6 +34,17 @@ export interface PinballDebug {
    * page, for screenshots. `closeup(0)` removes it. Returns the overlay size in CSS px.
    */
   closeup(zoom?: number, span?: number): { w: number; h: number } | null;
+  /**
+   * Copy a table-space rectangle (world units, x y w h) of the current frame into the fixed overlay, `outW` CSS px
+   * wide. Pair with hires() for real detail. Returns the overlay size.
+   */
+  region(x: number, y: number, w: number, h: number, outW?: number): { w: number; h: number } | null;
+  /** Render the game canvas k x larger than the screen (it overflows; region() / closeup() read it). hires(1) restores. */
+  hires(k: number): void;
+  /** Hold renderer time too (particles, flashes, lamp fades stop where they are) for inspecting one frame. */
+  hold: boolean;
+  /** Advance the held renderer by `ms` of animation (in one step of dt), then hold again. */
+  step(ms: number): void;
   /** The live `visualConfig` (same module instance as the renderer): flip settings for A/B shots. */
   config: typeof visualConfig;
   frozen: boolean;
@@ -59,6 +70,11 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
 
   const dbg: PinballDebug = {
     frozen: false,
+    hold: false,
+    step(ms: number) {
+      const R = (window as unknown as Anyish).__nnpRenderer, snap = (window as unknown as Anyish).__nnpLast;
+      if (R && snap) R.render(snap, ms / 1000);
+    },
     config: visualConfig,
     idle() {
       dbg.frozen = false;
@@ -76,6 +92,7 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       clearBalls();
       const ball = raw.createBall({ x: b.x + nx * dist, y: b.y + ny * dist }) as Anyish;
       ball.body.setLinvel({ x: -nx * PHYS.maxSpeed * 0.6, y: -ny * PHYS.maxSpeed * 0.6 }, true);
+      ball.vx = -nx * PHYS.maxSpeed * 0.6; ball.vy = -ny * PHYS.maxSpeed * 0.6; // physics is frozen: the snapshot reads these
       t.fx.push({ kind: 'bumper', x: b.x + nx * b.r, y: b.y + ny * b.r, nx, ny, color: b.color, cx: b.x, cy: b.y });
       b.flash = 1;
       raw.giDip = Math.max(raw.giDip ?? 0, 0.3);
@@ -99,6 +116,28 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
     },
     thaw() { dbg.frozen = false; },
     zone(z: number) { zoneWanted = z ? 1 : 0; if (t.zone !== zoneWanted) raw.setZone(zoneWanted); },
+    region(x: number, y: number, w: number, h: number, outW = 600) {
+      overlay?.remove();
+      overlay = null;
+      const g = ctx.grab();
+      if (!g) throw new Error('no renderer frame');
+      const p0 = g.toPx(x, y), p1 = g.toPx(x + w, y + h);
+      const c = document.createElement('canvas');
+      const outH = Math.round((outW * h) / w);
+      c.width = Math.round(outW * devicePixelRatio); c.height = Math.round(outH * devicePixelRatio);
+      Object.assign(c.style, { position: 'fixed', left: '0', top: '0', zIndex: '99', width: `${outW}px`, height: `${outH}px`, background: '#000' });
+      const cx = c.getContext('2d')!;
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(g.canvas, p0.x, p0.y, p1.x - p0.x, p1.y - p0.y, 0, 0, c.width, c.height);
+      document.body.appendChild(c);
+      overlay = c;
+      return { w: outW, h: outH };
+    },
+    hires(k: number) {
+      const R = (window as unknown as Anyish).__nnpRenderer;
+      const st = document.getElementById('stage') ?? document.body;
+      R.resize(st.clientWidth * k, st.clientHeight * k);
+    },
     closeup(zoom = 6, span = 4.2) {
       overlay?.remove();
       overlay = null;
