@@ -14,6 +14,7 @@ import { Table, type Phase } from './table';
 import { profile } from './characters';
 import { SelectScreen } from './select';
 import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
+import { MotionNudge } from './motion';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
 const store = {
@@ -61,7 +62,31 @@ async function boot(): Promise<void> {
   const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
 
   const audio = new AudioSynth();
-  const input = new Input(canvas, () => audio.unlock());
+  // shake to nudge (src/motion.ts): a jolt of the phone bumps the table; iOS asks for permission inside a gesture
+  const optMotion = document.getElementById('opt-motion') as HTMLInputElement;
+  const motion = new MotionNudge();
+  type MotionPerm = { requestPermission?: () => Promise<'granted' | 'denied' | 'prompt'> };
+  const motionApi = typeof DeviceMotionEvent !== 'undefined' ? (DeviceMotionEvent as unknown as MotionPerm) : null;
+  const motionSupported = !!motionApi && !!window.matchMedia?.('(pointer: coarse)').matches;
+  let motionOn = false;
+  let motionAsked = false;
+  /** Turn the sensor on; on iOS this must run inside a user gesture (it may show the permission prompt). */
+  const enableMotion = async (): Promise<boolean> => {
+    if (!motionApi) return false;
+    motionAsked = true;
+    if (typeof motionApi.requestPermission === 'function') {
+      // iOS answers granted / denied; newer Chrome has the same call and can answer 'prompt' (no decision needed)
+      try { if ((await motionApi.requestPermission()) === 'denied') return false; } catch { return false; }
+    }
+    motion.reset();
+    motionOn = true;
+    return true;
+  };
+  const input = new Input(canvas, () => {
+    audio.unlock();
+    // a saved "on" needs the iOS permission again after a reload: ask at the first touch
+    if (optMotion.checked && !motionOn && !motionAsked) enableMotion().then((ok) => { if (!ok) optMotion.checked = false; });
+  });
   let vibe = store.get('nnp-vibe') !== '0';
   audio.muted = store.get('nnp-sound') === '0';
   optSound.checked = !audio.muted;
@@ -123,8 +148,30 @@ async function boot(): Promise<void> {
   optReplay.checked = store.get('nnp-replay') !== '0';
   if (!canReplay) (optReplay.parentElement as HTMLElement).style.display = 'none';
   optReplay.addEventListener('change', () => store.set('nnp-replay', optReplay.checked ? '1' : '0'));
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder }); // debug hooks (dev server only)
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
+  if (motionSupported) {
+    (optMotion.parentElement as HTMLElement).style.display = '';
+    optMotion.checked = store.get('nnp-motion') === '1';
+    if (optMotion.checked && typeof motionApi?.requestPermission !== 'function') enableMotion(); // Android: no prompt
+    optMotion.addEventListener('change', () => {
+      store.set('nnp-motion', optMotion.checked ? '1' : '0');
+      if (!optMotion.checked) { motionOn = false; return; }
+      enableMotion().then((ok) => {
+        if (ok) return;
+        optMotion.checked = false;
+        store.set('nnp-motion', '0');
+        alert('Motion access was not allowed, so Shake to nudge stays off. You can allow it in your browser settings.');
+      });
+    });
+    window.addEventListener('devicemotion', (e) => {
+      if (!motionOn) return;
+      const angle = screen.orientation?.angle ?? (window as { orientation?: number }).orientation ?? 0;
+      const dir = motion.handle(e.acceleration, e.accelerationIncludingGravity, (e.interval || 16) / 1000, angle);
+      // only during play, never under a dialog, while paused or during the replay
+      if (dir !== null && mode === 'none' && !paused) table.nudge(dir);
+    });
+  }
 
   // career: rank ladder, EXPLOITS.DB collection and the daily mission (persistent goals beyond the high score)
   const career = new Career(() => store.get('nnp-career'), (x) => store.set('nnp-career', x));
