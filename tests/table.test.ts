@@ -1,6 +1,7 @@
 /** Headless tests for the DMD-free game core (Table). Run with `npm test`. */
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Table } from '../src/table';
+import { FrameGovernor, GOVERNOR } from '../src/governor';
 import { GAME, WARP, JACKPOT, SLING, CORE, LOCK, MULTI, ROOT, SKILL, REPLAY, CHAIN, PHYS, FLIPPER, BUMPER } from '../src/constants';
 await RAPIER.init();
 let fails = 0;
@@ -204,6 +205,43 @@ ok(PHYS.gravity === 85, 'gravity derived from a 27 mm ball on a 6.5 deg playfiel
   ok(T(t).bumperHits === h0 + 1 && bu.coil === 1, 'second contact while the coil recharges does not fire it again');
   for (let i = 0; i < Math.ceil(BUMPER.recharge * 120) + 1; i++) t.update(1 / 120, inp);
   T(t).kick('bumper', 0, b); ok(T(t).bumperHits === h0 + 2, 'recharged coil fires again'); }
+
+// ---------- remaster: fixed tick + interpolated rendering ----------
+console.log('# render interpolation');
+{ const { t } = mk(); go(t); run(t, 1); T(t).phase = 'play'; T(t).acc = 0;
+  put(t, 40, 40, 100, 0); t.update(1 / 120, inp); // exactly one step: the ball is drawn where physics has it
+  const b = T(t).balls[0];
+  t.update(0.5 / 120, inp); // half a step: no physics ran, the drawing sits between the last two states
+  ok(Math.abs(t.alpha - 0.5) < 1e-6, 'alpha is the leftover fraction of a physics step');
+  ok(b.rx > b.ox && b.rx < b.x && Math.abs(b.rx - (b.ox + b.x) / 2) < 1e-6, 'ball is drawn halfway between its last two physics positions');
+  t.update(0.5 / 120, inp);
+  ok(t.alpha < 1e-6 && Math.abs(b.rx - b.ox) < 1e-6, 'a completed step restarts the interpolation from the previous state');
+  // varying frame rates never change the simulation: 144 Hz frames vs 60 Hz frames over the same time
+  const sim = (hz: number) => { const { t: u } = mk(); go(u); for (let i = 0; i < Math.round(1.5 * hz); i++) u.update(1 / hz, inp); return u.ballPos.y; };
+  ok(Math.abs(sim(240) - sim(60)) < 0.5, 'game logic is frame-rate independent (240 Hz vs 60 Hz frames)');
+  b.ox = b.x - 30; T(t).interp(false); // as if a step had moved it 30u (spawn, warp snap, scoop feed)
+  ok(b.rx === b.x && b.ry === b.y, 'a teleported ball is drawn at its new spot, not smeared across the table');
+  const L = { left: true, right: false, plunger: false }; T(t).acc = 0;
+  t.update(1 / 120, L); t.update(0.5 / 120, L);
+  ok(t.leftDraw < T(t).prevLeft && t.leftDraw > t.leftAngle, 'flipper angle is interpolated too'); }
+
+// ---------- frame pacing governor ----------
+console.log('# frame governor');
+{ const g = new FrameGovernor(); let changed = 0;
+  for (let i = 0; i < 600; i++) if (g.sample(6, 1 / 60)) changed++;
+  ok(g.level === 0 && changed === 0, 'a device inside the budget stays at full resolution');
+  const slow = new FrameGovernor();
+  for (let i = 0; i < 60; i++) slow.sample(14, 1 / 60); // one heavy second (e.g. a multiball explosion) is tolerated
+  ok(slow.level === 0, 'a short spike does not drop the resolution');
+  for (let i = 0; i < 120; i++) slow.sample(14, 1 / 60);
+  ok(slow.level === 1 && slow.scale === GOVERNOR.levels[1], 'sustained overrun steps the resolution down');
+  for (let i = 0; i < 60 * 20; i++) slow.sample(14, 1 / 60);
+  ok(slow.level === GOVERNOR.levels.length - 1 && slow.lite, 'it keeps stepping down to the floor and drops decorative animation');
+  for (let i = 0; i < 60 * 13; i++) slow.sample(2, 1 / 60);
+  ok(slow.level === GOVERNOR.levels.length - 2, 'a long calm stretch steps back up one level');
+  const capped = new FrameGovernor(); // 30 Hz low-power mode: long frame intervals, little work
+  for (let i = 0; i < 300; i++) capped.sample(5, 1 / 30);
+  ok(capped.level === 0, 'a 30 Hz-capped phone is not mistaken for a slow one'); }
 
 console.log('# soak');
 function soak(seed: number, seconds: number) {

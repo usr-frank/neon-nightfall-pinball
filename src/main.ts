@@ -1,6 +1,8 @@
 import RAPIER from '@dimforge/rapier2d-compat';
+import { Ambient } from './ambient';
 import { AudioSynth, type Sfx } from './audio';
 import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
+import { FrameGovernor } from './governor';
 import { Input } from './input';
 import { Renderer } from './render';
 import { Table, type Phase } from './table';
@@ -47,6 +49,7 @@ async function boot(): Promise<void> {
   const btn = document.getElementById('ov-btn') as HTMLButtonElement;
   const optSound = document.getElementById('opt-sound') as HTMLInputElement;
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
+  const optCrt = document.getElementById('opt-crt') as HTMLInputElement;
 
   const audio = new AudioSynth();
   const input = new Input(canvas, () => audio.unlock());
@@ -64,6 +67,11 @@ async function boot(): Promise<void> {
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
   });
   const renderer = new Renderer(canvas);
+  const ambient = new Ambient(document.getElementById('amb') as HTMLCanvasElement, canvas);
+  const governor = new FrameGovernor();
+  renderer.crtOn = store.get('nnp-crt') !== '0';
+  optCrt.checked = renderer.crtOn;
+  optCrt.addEventListener('change', () => { renderer.crtOn = optCrt.checked; store.set('nnp-crt', optCrt.checked ? '1' : '0'); });
   if (import.meta.env.DEV) (window as any).__nnp = table; // debug hook (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
 
@@ -222,12 +230,21 @@ async function boot(): Promise<void> {
   const frame = (now: number): void => {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
+    const t0 = performance.now();
     if (!paused) table.update(dt, input);
     const live = !paused && (table.phase === 'play' || table.phase === 'serve');
     audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
     audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
     const hint = table.phase === 'serve' && !paused ? 'HOLD LANE / SPACE\nRELEASE IN THE GREEN' : '';
     renderer.draw(table, paused ? 0 : dt, input, hint);
+    ambient.draw(table, paused ? 0 : dt);
+    // frame pacing: only frames of real play say anything about the rendering cost
+    if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
+      if (governor.sample(performance.now() - t0, dt)) {
+        renderer.setQuality(governor.scale);
+        ambient.lite = governor.lite;
+      }
+    } else governor.reset();
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
