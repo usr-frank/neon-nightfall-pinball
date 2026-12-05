@@ -1,7 +1,7 @@
 import type RAPIERType from '@dimforge/rapier2d-compat';
 import {
   BUMPER, CHAIN, COMBO, CORE, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, LOCK, MIRROR_X, MULTI, NUDGE, PHYS, PLUNGER, REPLAY, ROOT,
-  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId,
+  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId, DOOR, doorWalls,
 } from './constants';
 import type { Sfx } from './audio';
 import type { PlayerProfile } from './characters';
@@ -54,10 +54,12 @@ export interface GameStats {
   warps: number; skills: number; locks: number; multiballs: number; mbJackpots: number; supers: number;
   cacheJackpots: number; breaches: number; roots: number; replays: number; overclocks: number;
   wwwSets: number; maxChain: number; maxStreak: number; bumpers: number; tilts: number;
+  /** BBS DOOR GAME: times entered, SYSOP jackpots collected. */
+  doors: number; miniJackpots: number;
 }
 export const emptyStats = (): GameStats => ({
   warps: 0, skills: 0, locks: 0, multiballs: 0, mbJackpots: 0, supers: 0, cacheJackpots: 0, breaches: 0, roots: 0,
-  replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0,
+  replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0, doors: 0, miniJackpots: 0,
 });
 
 /** Max distance a ball can cover in one 120 Hz step at the speed cap is ~1.9u: anything further is a teleport. */
@@ -106,6 +108,22 @@ export class Table {
   jackpotHits = 0;
   jackpotLit = false;
   hazardX = 40;
+
+  // --- BBS DOOR GAME (mini-playfield, see DOOR in constants.ts) ---
+  doorLit = false;
+  /** The ball is in the DOOR GAME (set at the middle of the transition in, cleared at the middle of the way out). */
+  inDoor = false;
+  doorT = 0; // s left
+  doorTargets: boolean[] = [false, false, false];
+  doorJackpotLit = false;
+  doorJackpots = 0; // collected in this visit (each pays jackpotStep more)
+  doorFlash: number[] = [0, 0, 0, 0, 0, 0]; // 3 bumpers, 3 targets
+  doorCoil: number[] = [0, 0, 0];
+  doorHoleFlash = 0;
+  private doorLitAt = 0;
+  private doorCd: number[] = [0, 0, 0];
+  private doorLeft!: RAPIERType.RigidBody;
+  private doorRight!: RAPIERType.RigidBody;
 
   // --- shots, core tower, lock, multiball, root access ---
   litShot: ShotId = 'LO'; // the flashing "shoot this next" shot
@@ -175,7 +193,7 @@ export class Table {
   private hazardCollider: RAPIERType.Collider;
   private fixed: RAPIERType.RigidBody;
   private bumperColliders: RAPIERType.Collider[] = [];
-  private kickers = new Map<number, { kind: 'bumper' | 'sling' | 'core'; i: number }>();
+  private kickers = new Map<number, { kind: 'bumper' | 'sling' | 'core' | 'door'; i: number }>();
   private byHandle = new Map<number, Ball>();
   private nextId = 1;
   private acc = 0;
@@ -232,10 +250,37 @@ export class Table {
       R.ColliderDesc.segment(GATE.a, GATE.b).setRestitution(0.25).setFriction(0.05),
       this.fixed,
     );
+    this.buildDoor();
     this.spawnBall();
   }
 
   // ---------- construction ----------
+  /** The DOOR GAME island: walls, mini bumpers, BBS targets and two mini flippers, far from the main table. */
+  private buildDoor(): void {
+    const R = this.R, X = DOOR.x0, Y = DOOR.y0;
+    const v = new Float32Array(doorWalls().flatMap(([x, y]) => [X + x, Y + y]));
+    this.world.createCollider(R.ColliderDesc.polyline(v).setRestitution(PHYS.wallRestitution).setFriction(0.05), this.fixed);
+    DOOR.bumpers.forEach((b, i) => {
+      const c = this.world.createCollider(
+        R.ColliderDesc.ball(DOOR.bumperR).setTranslation(X + b.x, Y + b.y).setRestitution(BUMPER.restitution)
+          .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        this.fixed,
+      );
+      this.kickers.set(c.handle, { kind: 'door', i });
+    });
+    DOOR.targets.forEach((t, i) => {
+      const c = this.world.createCollider(
+        R.ColliderDesc.ball(DOOR.targetR).setTranslation(X + t.x, Y + t.y).setRestitution(0.45)
+          .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        this.fixed,
+      );
+      this.kickers.set(c.handle, { kind: 'door', i: 3 + i });
+    });
+    const F = DOOR.flipper;
+    this.doorLeft = this.makeFlipper({ x: X + F.left.x, y: Y + F.left.y }, this.leftAngle, F.length, F.radius);
+    this.doorRight = this.makeFlipper({ x: X + F.right.x, y: Y + F.right.y }, this.rightAngle, F.length, F.radius);
+  }
+
   private buildStatic(): void {
     const R = this.R;
     for (const line of WALLS) {
@@ -299,15 +344,14 @@ export class Table {
     });
   }
 
-  private makeFlipper(pivot: { x: number; y: number }, angle: number): RAPIERType.RigidBody {
+  private makeFlipper(pivot: { x: number; y: number }, angle: number, length = FLIPPER.length, r = FLIPPER.radius): RAPIERType.RigidBody {
     const R = this.R;
     const body = this.world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(pivot.x, pivot.y).setRotation(angle),
     );
     // Capsule-like collider whose base cap is centred ON the pivot (so it doesn't move as the flipper swings)
     // and whose tip reaches FLIPPER.length.
-    const r = FLIPPER.radius;
-    const hx = (FLIPPER.length - r) / 2;
+    const hx = (length - r) / 2;
     this.world.createCollider(
       R.ColliderDesc.roundCuboid(hx, 0.1, r)
         .setTranslation(hx, 0)
@@ -466,6 +510,7 @@ export class Table {
     this.chain = 0;
     this.chainT = 0;
     this.litShot = 'LO';
+    this.doorLit = false;
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
@@ -485,6 +530,8 @@ export class Table {
   /** Per-ball reset (new ball or new game). */
   private resetBallState(): void {
     this.setZone(0);
+    this.inDoor = false;
+    this.doorT = 0;
     this.multiplier = 1;
     this.bumperHits = 0;
     this.warpsThisBall = 0;
@@ -709,6 +756,9 @@ export class Table {
       b.coil = Math.max(0, b.coil - dt / BUMPER.coilPulse);
     }
     this.giDip = Math.max(0, this.giDip - dt * 3.2);
+    for (let i = 0; i < 6; i++) this.doorFlash[i] = Math.max(0, this.doorFlash[i] - dt * 4);
+    for (let i = 0; i < 3; i++) this.doorCoil[i] = Math.max(0, this.doorCoil[i] - dt / BUMPER.coilPulse);
+    this.doorHoleFlash = Math.max(0, this.doorHoleFlash - dt * 1.5);
     for (const s of this.slings) s.flash = Math.max(0, s.flash - dt * 5);
     for (const p of this.popups) p.t += dt;
     this.popups = this.popups.filter((p) => p.t < 1.2);
@@ -742,7 +792,7 @@ export class Table {
   // ---------- warp transitions ----------
   private beginWarp(target: number, msg: string): void {
     this.warpTarget = target;
-    this.warpDur = target === 1 ? WARP.duration : WARP.backDuration;
+    this.warpDur = target === 0 ? WARP.backDuration : WARP.duration;
     this.warpTimer = this.warpDur;
     this.warpMsg = msg;
     this.warpSwapped = false;
@@ -756,19 +806,23 @@ export class Table {
     // swap zone layout under cover of the tunnel effect
     if (!this.warpSwapped && this.warpProgress >= 0.5) {
       this.warpSwapped = true;
-      this.setZone(this.warpTarget);
-      if (this.warpTarget === 1) {
+      if (this.warpTarget === 2) this.openDoor();
+      else this.setZone(this.warpTarget);
+      if (this.warpTarget === 2) {
+        // the door: the ball drops in at the top of the mini table
+      } else if (this.warpTarget === 1) {
         const dir = Math.random() < 0.5 ? -1 : 1;
         this.spawnBall(WARP.entry);
         this.ball.setLinvel({ x: dir * 14, y: 22 }, true);
         this.showAlert('GEOCITIES VOID 2X', 'warp', 2.2, 2);
       } else {
+        this.inDoor = false;
         this.spawnBall();
       }
     }
     if (this.warpTimer <= 0) {
       this.warpDur = 0;
-      if (this.warpTarget === 1) {
+      if (this.warpTarget !== 0) {
         this.setPhase('play');
       } else {
         this.setPhase('serve');
@@ -800,6 +854,8 @@ export class Table {
     this.rightAngle = this.moveFlipper(1, this.rightAngle, Rt, dt);
     this.leftBody.setNextKinematicRotation(this.leftAngle);
     this.rightBody.setNextKinematicRotation(this.rightAngle);
+    this.doorLeft.setNextKinematicRotation(this.leftAngle); // the mini flippers share the buttons and the angles
+    this.doorRight.setNextKinematicRotation(this.rightAngle);
 
     // Plunger
     const charging = playable && input.plunger && this.ballInLane();
@@ -826,10 +882,14 @@ export class Table {
     }
 
     // Forgiving flipper assist (coyote window) + cradling, per ball
+    const F = DOOR.flipper;
+    const lp = this.inDoor ? { x: DOOR.x0 + F.left.x, y: DOOR.y0 + F.left.y } : FLIPPER.leftPivot;
+    const rp = this.inDoor ? { x: DOOR.x0 + F.right.x, y: DOOR.y0 + F.right.y } : FLIPPER.rightPivot;
+    const fl = this.inDoor ? F.length : FLIPPER.length, fr = this.inDoor ? F.radius : FLIPPER.radius;
     for (const b of this.balls) {
       if (b.held > 0) continue;
-      const c1 = this.assist(b, 0, FLIPPER.leftPivot, this.leftAngle, L && this.flipOmega[0] > 0.5, this.clock - this.lPress, L);
-      const c2 = this.assist(b, 1, FLIPPER.rightPivot, this.rightAngle, Rt && this.flipOmega[1] > 0.5, this.clock - this.rPress, Rt);
+      const c1 = this.assist(b, 0, lp, this.leftAngle, L && this.flipOmega[0] > 0.5, this.clock - this.lPress, L, fl, fr);
+      const c2 = this.assist(b, 1, rp, this.rightAngle, Rt && this.flipOmega[1] > 0.5, this.clock - this.rPress, Rt, fl, fr);
       const cradle = c1 || c2;
       if (cradle !== b.cradling) {
         b.cradling = cradle;
@@ -849,6 +909,11 @@ export class Table {
 
     for (const sl of this.slings) sl.cd = Math.max(0, sl.cd - dt);
     for (const bu of this.bumpers) bu.cd = Math.max(0, bu.cd - dt);
+    for (let i = 0; i < 3; i++) this.doorCd[i] = Math.max(0, this.doorCd[i] - dt);
+    if (this.inDoor && this.phase === 'play') {
+      this.doorT -= dt;
+      if (this.doorT <= 0) { this.leaveDoor(false); return; }
+    }
     this.coreCd = Math.max(0, this.coreCd - dt);
 
     // chain clock + root access clock
@@ -905,6 +970,7 @@ export class Table {
       }
     } else b.still = 0;
     if (this.phase !== 'play') return false;
+    if (this.inDoor) return this.doorStep(p);
 
     const single = this.balls.length === 1 && this.multi === 'none' && this.queue === 0;
     // Lit portal: vortex pull, then capture (single-ball zone 0 only)
@@ -958,8 +1024,14 @@ export class Table {
       this.shot('RO', LOCK.x - 6, LOCK.y - 7);
     }
 
-    // WWW rollover lanes across the top of the arch
+    // WWW rollover lanes across the top of the arch; a lit DOOR takes the ball through the middle W
     if (p.y < SKILL.laneY + 3) {
+      const mid = SKILL.laneX[1];
+      if (this.doorLit && single && this.zone === 0 && !this.tilted && this.clock - this.doorLitAt > DOOR.litGrace &&
+        (prevX - mid) * (p.x - mid) < 0) {
+        this.enterDoor(b, mid);
+        return true;
+      }
       SKILL.laneX.forEach((lx, i) => {
         if ((prevX - lx) * (p.x - lx) < 0) this.rollLane(i, lx);
       });
@@ -1027,17 +1099,18 @@ export class Table {
    *  tip speed so near-misses still become shots. Returns true when the ball should be cradled. */
   private assist(
     b: Ball, side: 0 | 1, pivot: { x: number; y: number }, angle: number, rising: boolean, pressAge: number, held: boolean,
+    length = FLIPPER.length, radius = FLIPPER.radius,
   ): boolean {
     const p = b.body.translation();
     const dx = p.x - pivot.x, dy = p.y - pivot.y;
     const c = Math.cos(angle), s = Math.sin(angle);
     const along = dx * c + dy * s;
-    if (along < 0 || along > FLIPPER.length) return false;
+    if (along < 0 || along > length) return false;
     let nx = s, ny = -c;
     if (ny > 0) { nx = -nx; ny = -ny; } // normal on the top side of the flipper
     const dist = dx * nx + dy * ny;
     if (dist < 0) return false;
-    const contact = PHYS.ballRadius + FLIPPER.radius;
+    const contact = PHYS.ballRadius + radius;
     const v = b.body.linvel();
     const vn = v.x * nx + v.y * ny;
     if (rising && dist > contact + 0.1) {
@@ -1071,10 +1144,11 @@ export class Table {
     return this.combo;
   }
 
-  private kick(kind: 'bumper' | 'sling' | 'core', i: number, b: Ball): void {
+  private kick(kind: 'bumper' | 'sling' | 'core' | 'door', i: number, b: Ball): void {
     const p = b.body.translation();
     const v = b.body.linvel();
     const boost = this.overclock ? COMBO.overclockKick : 1;
+    if (kind === 'door') { this.doorKick(i, b, p, v, boost); return; }
     if (kind === 'core') {
       if (this.coreCd > 0) return;
       this.coreCd = CORE.cooldown;
@@ -1265,6 +1339,12 @@ export class Table {
       this.laneResetAt = this.clock + 0.9;
       this.stats.wwwSets++;
       this.addScore(1000, 40, SKILL.laneY + 8, '#ffe95c');
+      if (this.zone === 0 && !this.doorLit && !this.inDoor) {
+        this.doorLit = true;
+        this.doorLitAt = this.clock;
+        this.showAlert('DOOR OPEN: ROLL THE MIDDLE W', 'warp', 2.6, 3, true);
+        this.sfx('ready');
+      }
     }
   }
 
@@ -1424,8 +1504,121 @@ export class Table {
   private addScore(base: number, x: number, y: number, color: string): void {
     const pts = base * this.totalMult;
     this.gain(pts);
-    if (this.zone === 1) this.bank += pts;
+    if (this.zone === 1 || this.inDoor) this.bank += pts;
     this.popups.push({ x, y, text: `+${pts}`, color, t: 0 });
+  }
+
+  // ---------- BBS DOOR GAME ----------
+  /** Through the lit middle W: dial into the door (warp-style transition, physics frozen). */
+  private enterDoor(b: Ball, lx: number): void {
+    this.doorLit = false;
+    this.stats.doors++;
+    b.body.setTranslation({ x: lx, y: SKILL.laneY }, true);
+    this.shake(0, -1, 2);
+    this.showAlert('BBS DOOR GAME', 'warp', 1.6, 3);
+    this.pushFx({ kind: 'warp', x: lx, y: SKILL.laneY, nx: 0, ny: -1, color: '#ffe95c' });
+    this.sfx('warp');
+    this.beginWarp(2, 'BBS DOOR GAME');
+  }
+
+  /** Middle of the transition in: the ball appears at the top of the mini table. */
+  private openDoor(): void {
+    this.inDoor = true;
+    this.doorT = DOOR.time;
+    this.doorTargets = [false, false, false];
+    this.doorJackpotLit = false;
+    this.doorJackpots = 0;
+    this.doorHoleFlash = 0;
+    this.bank = 0;
+    this.zoneMult = DOOR.mult;
+    this.spawnBall({ x: DOOR.x0 + DOOR.entry.x, y: DOOR.y0 + DOOR.entry.y });
+    this.ball.setGravityScale(DOOR.gravityScale, true);
+    this.ball.setLinvel({ x: (Math.random() < 0.5 ? -1 : 1) * 8, y: 10 }, true);
+    this.showAlert(`DOOR GAME ${DOOR.mult}X  ${DOOR.time}S`, 'warp', 2.2, 2);
+  }
+
+  get doorJackpotValue(): number {
+    return DOOR.jackpot + DOOR.jackpotStep * this.doorJackpots;
+  }
+
+  /** Mini bumpers (i 0..2) kick like the real ones, a bit softer; the B-B-S targets (i 3..5) light their letter. */
+  private doorKick(i: number, b: Ball, p: { x: number; y: number }, v: { x: number; y: number }, boost: number): void {
+    if (i < 3) {
+      if (this.doorCd[i] > 0) return;
+      this.doorCd[i] = BUMPER.recharge;
+      const c = DOOR.bumpers[i], cx = DOOR.x0 + c.x, cy = DOOR.y0 + c.y;
+      const combo = this.registerHit();
+      let dx = p.x - cx, dy = p.y - cy;
+      const d = Math.hypot(dx, dy) || 1;
+      dx /= d; dy /= d;
+      const sp = Math.min(PHYS.maxSpeed, Math.max(BUMPER.minKick, Math.hypot(v.x, v.y) * 0.9 + 35) * boost * DOOR.kickScale);
+      b.body.setLinvel({ x: dx * sp, y: dy * sp }, true);
+      this.doorFlash[i] = 1;
+      this.doorCoil[i] = 1;
+      this.pushFx({ kind: 'bumper', x: cx + dx * DOOR.bumperR, y: cy + dy * DOOR.bumperR, nx: dx, ny: dy, color: '#19f0ff', cx, cy });
+      this.shake(dx, dy, 0.7 + sp / 200);
+      this.stats.bumpers++;
+      this.addScore(DOOR.bumperScore, cx, cy - DOOR.bumperR - 2, '#19f0ff');
+      this.sfx('bumper', combo);
+      return;
+    }
+    const k = i - 3, t = DOOR.targets[k], tx = DOOR.x0 + t.x, ty = DOOR.y0 + t.y;
+    this.doorFlash[i] = 1;
+    this.pushFx({ kind: 'core', x: tx, y: ty, nx: 0, ny: -1, color: '#ffe95c' });
+    if (this.doorTargets[k]) { this.addScore(50, tx, ty - 4, '#9fb4ff'); this.sfx('lane', k); return; }
+    this.doorTargets[k] = true;
+    this.addScore(DOOR.targetScore, tx, ty - 4, '#ffe95c');
+    this.sfx('chain', this.doorTargets.filter(Boolean).length);
+    if (this.doorTargets.every(Boolean)) {
+      this.doorJackpotLit = true;
+      this.showAlert('SYSOP ONLINE: SHOOT THE TOP', 'jackpot', 2.4, 3);
+      this.sfx('ready');
+    }
+  }
+
+  /** Per-ball rules inside the door: the SYSOP hole and the drain. */
+  private doorStep(p: { x: number; y: number }): boolean {
+    const lx = p.x - DOOR.x0, ly = p.y - DOOR.y0;
+    const h = DOOR.hole;
+    if (this.doorJackpotLit && Math.hypot(lx - h.x, ly - h.y) < h.r) {
+      this.doorJackpotLit = false;
+      this.doorTargets = [false, false, false];
+      this.hitStop = JACKPOT.hitStop;
+      this.doorHoleFlash = 1;
+      const hx = DOOR.x0 + h.x, hy = DOOR.y0 + h.y;
+      this.addScore(this.doorJackpotValue, hx, hy + 6, '#ffe95c');
+      this.doorJackpots++;
+      this.stats.miniJackpots++;
+      this.shake(0, -1, 2);
+      this.showAlert('SYSOP JACKPOT', 'jackpot', 2.4, 4);
+      this.pushFx({ kind: 'jackpot', x: hx, y: hy, nx: 0, ny: 1, color: '#ffe95c' });
+      this.sfx('jackpot');
+      this.playAnim('jackpot', 1.8);
+    }
+    if (ly > DOOR.drainY) { this.leaveDoor(true); return true; }
+    return false;
+  }
+
+  /**
+   * Out of the door (drained, or the time ran out): the bank pays out like the warp return and the ball goes back
+   * to the plunger, not lost. A tilted drain forfeits the bank and the ball, like the GEOCITIES VOID.
+   */
+  private leaveDoor(drained: boolean): void {
+    if (drained && this.tilted) {
+      this.inDoor = false;
+      for (const b of this.balls) b.body.setGravityScale(1, true);
+      this.drainBall(this.balls[0]);
+      return;
+    }
+    const bonus = WARP.returnBonus + Math.floor(this.bank * WARP.bankShare);
+    this.gain(bonus);
+    this.bank = 0;
+    this.multiplier = 1;
+    this.combo = 0;
+    this.overclockUntil = 0;
+    this.sfx(drained ? 'drain' : 'warpback');
+    this.showAlert(drained ? `NO CARRIER  +${bonus}` : `TIME UP  +${bonus}`, 'good', 2.4, 3);
+    this.beginWarp(0, drained ? `NO CARRIER +${bonus}` : `TIME UP +${bonus}`);
   }
 
   // ---------- draining ----------

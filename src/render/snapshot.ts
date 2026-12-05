@@ -6,7 +6,7 @@
  * used to drain it itself). No physics body, collider or rule state is read through Rapier or written.
  */
 import {
-  BUMPER, CORE, FLIPPER, GAME, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, MIRROR_X, NUDGE, PAUSE_BTN, PHYS, PLUNGER, ROOT, SKILL,
+  BUMPER, CORE, DOOR, doorWalls, FLIPPER, GAME, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, MIRROR_X, NUDGE, PAUSE_BTN, PHYS, PLUNGER, ROOT, SKILL,
   W, WALLS, WARP, ZONES, type Palette, type ShotId,
 } from '../constants';
 import type { FxEvent, ShotState, Table, TableInput } from '../table';
@@ -65,6 +65,16 @@ export function buildStaticLayout(table: Table): TableStaticLayout {
       bumpers: z.bumpers.map((b, i) => ({ id: `bumper-${z.id}-${i}`, x: b.x, y: b.y, r: BUMPER.radius, color: b.color })),
     })),
     pauseButton: { ...PAUSE_BTN },
+    door: {
+      x0: DOOR.x0, y0: DOOR.y0, w: DOOR.w, h: DOOR.h, view: DOOR.view, time: DOOR.time,
+      walls: doorWalls().map(([x, y]) => ({ x: DOOR.x0 + x, y: DOOR.y0 + y })),
+      flippers: (['left', 'right'] as const).map((id) => ({
+        id, pivot: { x: DOOR.x0 + DOOR.flipper[id].x, y: DOOR.y0 + DOOR.flipper[id].y }, length: DOOR.flipper.length, radius: DOOR.flipper.radius,
+      })),
+      bumpers: DOOR.bumpers.map((b) => ({ x: DOOR.x0 + b.x, y: DOOR.y0 + b.y, r: DOOR.bumperR })),
+      targets: DOOR.targets.map((g, i) => ({ x: DOOR.x0 + g.x, y: DOOR.y0 + g.y, r: DOOR.targetR, letter: DOOR.letters[i] })),
+      hole: { x: DOOR.x0 + DOOR.hole.x, y: DOOR.y0 + DOOR.hole.y, r: DOOR.hole.r },
+    },
   });
 }
 
@@ -98,6 +108,12 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
   if (t.phase === 'serve') return o(Math.floor(t.clock / 1.4) % 2 ? 'HIT THE GREEN BAND' : 'PULL PLUNGER', 'idle', true);
   if (t.tilted) return o('SYSTEM TILT', 'warn', true);
+  if (t.inDoor) {
+    const n = t.doorTargets.filter(Boolean).length;
+    return t.doorJackpotLit
+      ? o(`SYSOP ONLINE: SHOOT THE TOP  ${t.doorT.toFixed(0)}S`, 'jackpot', true)
+      : o(`DOOR GAME ${t.doorT.toFixed(1)}S  BBS ${n}/3`, 'warp', t.doorT < 6);
+  }
   if (t.multi === 'root') return o(`ROOT ACCESS ${t.rootT.toFixed(1)}S`, 'jackpot', t.rootT < 8);
   if (t.multi === 'mb') {
     return t.mbSuper
@@ -106,6 +122,7 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   }
   if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
   if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
+  if (t.zone === 0 && t.doorLit && t.multi === 'none') return o('DOOR OPEN: ROLL THE MIDDLE W', 'warp');
   if (t.overclock) return o('OVERCLOCK X2', 'good');
   if (t.zone === 1) return o(`GEOCITIES VOID X${t.zoneMult}  BANK ${t.bank}`, 'idle');
   const keys = t.rootKeys;
@@ -269,9 +286,19 @@ export class SnapshotBuilder {
       controls: { left: controls.left, right: controls.right, plunger: controls.plunger },
       hint: opts.hint ?? '',
       face: null,
+      door: {
+        active: t.inDoor, lit: t.doorLit, timeLeft: Math.max(0, t.doorT), targets: [...t.doorTargets],
+        jackpotLit: t.doorJackpotLit, jackpotValue: t.doorJackpotValue * t.totalMult,
+        bumperFlash: t.doorFlash.slice(0, 3), bumperCoil: [...t.doorCoil], targetFlash: t.doorFlash.slice(3, 6),
+        holeFlash: t.doorHoleFlash, flipperAngles: [t.leftDraw, t.rightDraw],
+      },
     };
+    // in the door the face follows the ball in screen terms (local x 0..50 shown as table x 0..80)
+    const faceBalls = t.inDoor
+      ? balls.map((b) => ({ ...b, x: (b.x - DOOR.x0) * DOOR.view, y: (b.y - DOOR.y0) * DOOR.view, vy: b.vy * DOOR.view }))
+      : balls;
     (snap as { face: RenderSnapshot['face'] }).face = this.face.update({
-      timeMs: now, phase: t.phase, player: t.player, balls, ballsLeft: t.ballsLeft, tilted: t.tilted,
+      timeMs: now, phase: t.phase, player: t.player, balls: faceBalls, ballsLeft: t.ballsLeft, tilted: t.tilted,
       tiltWarning: snap.feedback.tiltWarning, tiltLevel: t.tilt, overclock: t.overclock, mode: t.multi,
       ballSave: saveLeft > 0, events: fx,
     });
@@ -304,6 +331,7 @@ export class SnapshotBuilder {
     SKILL.laneX.forEach((x, i) => {
       const col = t.skillArmed || t.skillFlash > 0 ? gold : pal.primary;
       if (t.skillArmed) lamp(`lane-${i}`, 'lane', x, SKILL.laneY, col, 'blink', 16 / (Math.PI * 2));
+      else if (i === 1 && t.doorLit && t.zone === 0) lamp('lane-1', 'lane', x, SKILL.laneY, '#19f0ff', 'blink', 4); // the DOOR
       else lamp(`lane-${i}`, 'lane', x, SKILL.laneY, col, t.lanes[i] || t.laneFlash[i] > 0.5 ? 'on' : 'off', 0,
         Math.max(t.lanes[i] ? 0.85 : 0, t.laneFlash[i], t.skillFlash));
     });

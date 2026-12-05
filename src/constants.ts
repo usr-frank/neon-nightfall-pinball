@@ -184,6 +184,50 @@ export const WARP = {
   hitStop: 0.02,
 };
 
+/**
+ * BBS DOOR GAME: a mini-playfield ("door games" were the little games you played inside a 1998 BBS). Completing the
+ * WWW lanes lights the DOOR; rolling the middle W while it's lit drops the ball in. It is its own physics island,
+ * far from the main table (world x0, y0), 50 x 100 local units, shown full-screen at `view` x (local x 0..50 ->
+ * table x 0..80; the table's plunger-lane strip shows the countdown). Mini flippers move with the main ones (same
+ * angles). It ends on a drain or when `time` runs out: the ball is never lost (unless tilted), the bank pays out like
+ * the warp return. Everything below is in LOCAL units; add (x0, y0) for world coordinates.
+ */
+export const DOOR = {
+  x0: 300, y0: 0, w: 50, h: 100, view: 1.6,
+  arch: { cx: 25, cy: 25, r: 25 },
+  flipper: { length: 9.5, radius: 1.1, left: { x: 13, y: 85 }, right: { x: 37, y: 85 } },
+  /** Inlane guides end just above the pivots (like the main table), so no ball can rest between guide and flipper. */
+  guideLeft: { x: 12.4, y: 83.2 }, guideTop: 70,
+  bumpers: [{ x: 14, y: 32 }, { x: 36, y: 32 }, { x: 25, y: 47 }], bumperR: 3.4,
+  /** Round standup targets (round, so nothing can rest on them), spelling the door's name. */
+  targets: [{ x: 12, y: 60 }, { x: 25, y: 63 }, { x: 38, y: 60 }], targetR: 1.7, letters: 'BBS',
+  /** The SYSOP hole at the top: lit once B-B-S are all down; the ball passing over it pays the mini-jackpot. */
+  hole: { x: 25, y: 14, r: 3.2 },
+  entry: { x: 25, y: 22 },
+  drainY: 99,
+  time: 25,
+  mult: 3,
+  gravityScale: 0.66, // shown 1.6x: the ball falls about as fast on screen as on the main table
+  kickScale: 0.8,
+  litGrace: 1, // s after the DOOR lights before the middle lane takes the ball
+  bumperScore: 100,
+  targetScore: 250,
+  jackpot: 7500,
+  jackpotStep: 2500, // each further SYSOP jackpot in the same door is worth this much more
+};
+
+/** The DOOR GAME wall polyline in local units: left inlane guide, left wall, the arch, right wall, right guide. */
+export function doorWalls(): [number, number][] {
+  const { arch: A, guideLeft: g, guideTop, w } = DOOR;
+  const pts: [number, number][] = [[g.x, g.y], [0, guideTop], [0, A.cy]];
+  for (let i = 1; i < 18; i++) {
+    const a = Math.PI + (i / 18) * Math.PI;
+    pts.push([A.cx + A.r * Math.cos(a), A.cy + A.r * Math.sin(a)]);
+  }
+  pts.push([w, A.cy], [w, guideTop], [w - g.x, g.y]);
+  return pts;
+}
+
 export const HAZARD = { restitution: 0.6, y: 84, halfW: 7, halfH: 1.2, amp: 26, speed: 1.3 }; // zone 2 "firewall"
 export const JACKPOT = { x: 40, y: 52, r: 4.8, hitsToLight: 4, value: 2500, zoneMultAfter: 3, hitStop: 0.02 };
 
