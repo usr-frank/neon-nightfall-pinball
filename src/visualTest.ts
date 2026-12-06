@@ -187,7 +187,8 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       const mean = (a: number[]): number => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
       const ballLuma: number[] = [], ringLuma: number[] = [], balls: number[] = [];
       for (const b of t.balls) {
-        const p = toPx(b.rx, b.ry), r = PHYS.ballRadius * pxPerUnit;
+        // local scale (under the 3D camera a ball near the far end is smaller on screen)
+        const p = toPx(b.rx, b.ry), q = toPx(b.rx + PHYS.ballRadius, b.ry), r = Math.hypot(q.x - p.x, q.y - p.y) || PHYS.ballRadius * pxPerUnit;
         const disk = sample(p.x, p.y, 0, r * 0.95).sort((a, z) => z - a);
         const top = mean(disk.slice(0, Math.max(1, Math.round(disk.length * 0.1))));
         const ring = mean(sample(p.x, p.y, r * 1.15, r * 1.9));
@@ -195,8 +196,8 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       }
       let bumperLuma = 0;
       for (const b of t.bumpers) {
-        const p = toPx(b.x, b.y);
-        bumperLuma = Math.max(bumperLuma, mean(sample(p.x, p.y, b.r * 0.9 * pxPerUnit, b.r * 1.3 * pxPerUnit)));
+        const p = toPx(b.x, b.y), q = toPx(b.x + b.r, b.y), r = Math.hypot(q.x - p.x, q.y - p.y) || b.r * pxPerUnit;
+        bumperLuma = Math.max(bumperLuma, mean(sample(p.x, p.y, r * 0.9, r * 1.3)));
       }
       return { balls, ballLuma, ringLuma, bumperLuma: +bumperLuma.toFixed(1) };
     },

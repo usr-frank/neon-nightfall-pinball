@@ -80,6 +80,12 @@ export const visualConfig = {
     bloom: { enabled: true, strength: 0.2, radius: 0, threshold: 0.1, clamp: 4 },
     /** Rail-crown neon brightness (HDR: above 1 it reads as light). */
     neon: 1.6,
+    /** Overhead wireform in 3D: height = visualConfig.wireform h (SHADOW multiples) x heightK, wire radius. */
+    wireform: { heightK: 1.6, wire: 0.2 },
+    /** Attract mode (menu / game over): the camera sways slowly (amplitudes in degrees, rate in rad/s, ease in s). */
+    sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2 },
+    /** A held ball sinks into the scoop's bore by this many ball radii. */
+    scoopSink: 1.35,
   },
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },

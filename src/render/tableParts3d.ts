@@ -2,19 +2,21 @@
  * The table hardware as real 3D models for ThreePinballRenderer: rails + posts, slings, pop bumpers, the core tower
  * (4 damage stages), the memory scoop + turbine, the flippers and the plunger tip, all from `public/models/table.glb`
  * (assets/blender/build_glb.py), plus the parts drawn in code here: the neon strip on every rail crown, the core's
- * LEDs and shot outline, the scoop's LED ring, and an invisible depth-only playfield with a hole over the scoop (so the
- * bore and anything below z = 0 is hidden by the table, except inside the hole).
+ * LEDs and shot outline, the scoop's LED ring, the overhead chrome wireform with its data packets, the two flasher
+ * domes, and an invisible depth-only playfield with a hole over the scoop (so the bore and anything below z = 0 is
+ * hidden by the table, except inside the hole).
  *
  * Frame: the renderer's table group (x right, y = -game y, z out of the playfield, 1 unit = 1 world unit), which is
  * also the glTF's frame (exported without the y-up conversion). Reads only the RenderSnapshot; no allocation in
  * `update()` (materials are cloned per instance once; colours are set in place).
  */
 import {
-  BufferGeometry, CatmullRomCurve3, Color, CustomBlending, DoubleSide, OneFactor, SrcAlphaFactor, ZeroFactor, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial,
-  MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry, SphereGeometry, TorusGeometry, TubeGeometry, Vector3,
-  type Material,
+  BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, OneFactor, SrcAlphaFactor, ZeroFactor,
+  Float32BufferAttribute, Group, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry,
+  SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Palette } from '../constants';
 import { visualConfig } from './visualConfig';
 import type { RenderSnapshot, TableStaticLayout } from './types';
@@ -24,6 +26,7 @@ export const TABLE_MODEL_URL = './models/table.glb';
 export const BLOOM_LAYER = 1;
 const GLOWING = ['BumperDome', 'BumperLed', 'SlingCap', 'Slot', 'CrackEmber', 'CoreInside', 'FlipperRubber'];
 const BUMPER_R = 5.5;
+const PACKETS = 4;
 const MAX_BUMPERS = 4;
 const TOP = 1.7; // the tower's top face (build_hero.py)
 
@@ -55,6 +58,11 @@ export class TableParts3d {
   private plunger: Object3D | null = null;
   private slot: MeshStandardMaterial | null = null;
   private flippers: { root: Object3D; rubber: MeshStandardMaterial }[] = [];
+  private domes: { root: Object3D; glass: MeshStandardMaterial; core: MeshBasicMaterial }[] = [];
+  private packets: Mesh[] = [];
+  private packetMat: MeshBasicMaterial | null = null;
+  private packetT = 0;
+  private wf: TableStaticLayout['wireform'] | null = null;
   private spin = 0;
   private t = 0;
   private c = new Color();
@@ -172,6 +180,9 @@ export class TableParts3d {
       R.add(o);
       this.flippers.push({ root: o, rubber: mats.get('FlipperRubber')! });
     }
+    this.buildWireform(L);
+    this.buildDomes();
+
     // lit (PBR) parts cast and take the key light's shadows; the code-built glows and LEDs don't
     R.traverse((m) => {
       if (!(m instanceof Mesh)) return;
@@ -181,7 +192,80 @@ export class TableParts3d {
     });
   }
 
-  update(s: RenderSnapshot, pal: Palette, dt: number): void {
+  /** The overhead "backbone" bridge (visual only, no collider): three chrome wires along the layout's quadratic curve,
+   *  rising from the rail mounts to mid-span, ties every `wireform.tie` units, a post at each end. One merged mesh. */
+  private buildWireform(L: TableStaticLayout): void {
+    const W = visualConfig.wireform, T = visualConfig.three.wireform;
+    this.wf = L.wireform;
+    const geos: BufferGeometry[] = [];
+    const N = 48;
+    for (const off of W.rails) {
+      const pts: Vector3[] = [];
+      for (let i = 0; i <= N; i++) { const q = wireAt(L.wireform, i / N); pts.push(new Vector3(q.x + q.nx * off, -(q.y + q.ny * off), q.z)); }
+      geos.push(new TubeGeometry(new CatmullRomCurve3(pts), N * 2, T.wire, 8, false));
+    }
+    const half = Math.max(...W.rails.map(Math.abs)) + T.wire;
+    const bar = (a: Vector3, b: Vector3, r: number): void => { geos.push(new TubeGeometry(new LineCurve3(a, b), 1, r, 6, false)); };
+    // ties: a flat bar under the wires at equal arc length
+    let prev = wireAt(L.wireform, 0), acc = W.tie * 0.5;
+    for (let i = 1; i <= 400; i++) {
+      const q = wireAt(L.wireform, i / 400);
+      acc += Math.hypot(q.x - prev.x, q.y - prev.y);
+      prev = q;
+      if (acc < W.tie) continue;
+      acc -= W.tie;
+      const z = q.z - T.wire * 1.4;
+      bar(new Vector3(q.x - q.nx * half, -(q.y - q.ny * half), z), new Vector3(q.x + q.nx * half, -(q.y + q.ny * half), z), T.wire * 0.7);
+    }
+    // mount posts down to the rail crown at both ends
+    for (const t of [0, 1]) {
+      const q = wireAt(L.wireform, t);
+      const post = new CylinderGeometry(T.wire * 2.2, T.wire * 2.6, q.z, 10);
+      post.rotateX(Math.PI / 2);
+      post.translate(q.x, -q.y, q.z / 2);
+      geos.push(post);
+    }
+    const chrome = new MeshStandardMaterial({ color: 0xe4ebf6, metalness: 1, roughness: 0.16 });
+    this.root.add(new Mesh(mergeGeometries(geos), chrome));
+    for (const g of geos) g.dispose();
+    // data packets riding the centre wire (like the Canvas fibre), faster with the combo
+    this.packetMat = glowMaterial();
+    const pg = new SphereGeometry(1, 12, 8);
+    for (let i = 0; i < PACKETS; i++) {
+      const m = new Mesh(pg, this.packetMat);
+      m.scale.set(0.9, 0.3, 0.3);
+      this.packets.push(m);
+      this.root.add(m);
+    }
+  }
+
+  /** The two flasher domes at the top corners: a chrome bezel and a tinted glass dome that strobes (fed by Pixi's
+   *  flasher state through `update(..., fl)`). Positions come with the light state, so they are placed there. */
+  private buildDomes(): void {
+    const bezelGeo = new TorusGeometry(3.25, 0.42, 10, 40);
+    const glassGeo = new SphereGeometry(3.0, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+    glassGeo.rotateX(Math.PI / 2); // pole on +z
+    const coreGeo = new SphereGeometry(1.1, 16, 8);
+    const bezel = new MeshStandardMaterial({ color: 0xd8dfec, metalness: 1, roughness: 0.2 });
+    for (let i = 0; i < 2; i++) {
+      const root = new Group();
+      const ring = new Mesh(bezelGeo, bezel);
+      ring.position.z = 0.42;
+      const glass = new MeshStandardMaterial({ color: 0x20242e, metalness: 0, roughness: 0.12, transparent: true, opacity: 0.9, emissive: 0xffffff, emissiveIntensity: 0 });
+      const dome = new Mesh(glassGeo, glass);
+      dome.scale.z = 0.85;
+      dome.position.z = 0.3;
+      const core = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, opacity: 0 });
+      const bulb = new Mesh(coreGeo, core);
+      bulb.position.z = 1.2;
+      root.add(ring, dome, bulb);
+      root.visible = false;
+      this.root.add(root);
+      this.domes.push({ root, glass, core });
+    }
+  }
+
+  update(s: RenderSnapshot, pal: Palette, dt: number, fl?: Float64Array): void {
     if (!this.ready) return;
     this.t += dt;
     const t = this.t, c = this.c, f = s.feedback;
@@ -251,16 +335,45 @@ export class TableParts3d {
       this.slot.emissiveIntensity = 0.3 + 2.2 * pg.charge;
     }
 
-    s.flippers.forEach((fl, i) => {
+    s.flippers.forEach((fp, i) => {
       const v = this.flippers[i];
       if (!v) return;
-      v.root.position.set(fl.x, -fl.y, 0);
-      v.root.rotation.z = -fl.angle;
-      const col = fl.isPressed ? 0xffffff : hexOf(pal.primary);
+      v.root.position.set(fp.x, -fp.y, 0);
+      v.root.rotation.z = -fp.angle;
+      const col = fp.isPressed ? 0xffffff : hexOf(pal.primary);
       v.rubber.color.setHex(col);
       v.rubber.emissive.setHex(col);
-      v.rubber.emissiveIntensity = fl.isPressed ? 0.9 : 0.45;
+      v.rubber.emissiveIntensity = fp.isPressed ? 0.9 : 0.45;
     });
+
+    // flasher domes: [x, y, level, colour] per dome; a dark tinted glass that strobes white-hot at its core
+    if (fl) this.domes.forEach((d, i) => {
+      const k = i * 4, v = fl[k + 2];
+      d.root.visible = true;
+      d.root.position.set(fl[k], -fl[k + 1], 0);
+      d.glass.color.setHex(fl[k + 3]).multiplyScalar(0.22);
+      d.glass.emissive.setHex(fl[k + 3]);
+      d.glass.emissiveIntensity = 0.15 + 2.4 * v;
+      d.core.color.setHex(fl[k + 3]).lerp(c.setHex(0xffffff), v * 0.7).multiplyScalar(1 + 2 * v);
+      d.core.opacity = Math.min(1, v * 1.4);
+    });
+
+    // data packets along the wireform's centre wire
+    const wf = this.wf;
+    if (wf && this.packetMat) {
+      this.packetT += dt * (0.16 + 0.03 * Math.min(8, f.combo)) * (f.overclock ? 1.8 : 1);
+      this.packetMat.color.setHex(hexOf(pal.primary)).multiplyScalar(2.2);
+      this.packetMat.opacity = 0.85 * (1 - 0.5 * f.giDip);
+      const q = WIRE_OUT;
+      for (let i = 0; i < PACKETS; i++) {
+        const u = (this.packetT + i / PACKETS) % 1;
+        wireAt(wf, u, q);
+        const m = this.packets[i];
+        m.position.set(q.x, -q.y, q.z);
+        m.rotation.z = Math.atan2(q.nx, q.ny); // along the tangent: game (ny, -nx) -> plane (ny, nx)
+        m.visible = !s.door.active;
+      }
+    }
   }
 
   dispose(): void {
@@ -270,6 +383,21 @@ export class TableParts3d {
       (o.material as Material).dispose();
     });
   }
+}
+
+const WIRE_OUT = { x: 0, y: 0, nx: 0, ny: 0, z: 0 };
+/** Point, unit normal (game frame, +y down) and height on the wireform's quadratic curve (visualConfig.wireform h0 -> h1
+ *  in SHADOW multiples, scaled to world units by three.wireform.heightK). */
+function wireAt(wf: TableStaticLayout['wireform'], t: number, out = { x: 0, y: 0, nx: 0, ny: 0, z: 0 }): typeof WIRE_OUT {
+  const W = visualConfig.wireform, u = 1 - t;
+  out.x = u * u * wf.p0.x + 2 * u * t * wf.c.x + t * t * wf.p1.x;
+  out.y = u * u * wf.p0.y + 2 * u * t * wf.c.y + t * t * wf.p1.y;
+  const dx = 2 * u * (wf.c.x - wf.p0.x) + 2 * t * (wf.p1.x - wf.c.x);
+  const dy = 2 * u * (wf.c.y - wf.p0.y) + 2 * t * (wf.p1.y - wf.c.y);
+  const l = Math.hypot(dx, dy) || 1;
+  out.nx = -dy / l; out.ny = dx / l;
+  out.z = (W.h0 + (W.h1 - W.h0) * Math.sin(Math.PI * t)) * visualConfig.three.wireform.heightK;
+  return out;
 }
 
 /** Additive glow that leaves alpha alone: in the bloom target alpha is the parts' coverage (the composite over the

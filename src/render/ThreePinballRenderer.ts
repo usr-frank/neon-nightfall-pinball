@@ -72,10 +72,16 @@ export class ThreePinballRenderer implements PinballRenderer {
   private fitKey = '';
   private snap: RenderSnapshot | null = null;
   private corners = [0, 0, 0, 0, 0, 0, 0, 0];
+  private fitM = new Matrix4();
   private v = new Vector3();
   private destroyed = false;
   private dt = 0;
   private time = 0;
+  /** Attract-mode camera sway: eased 0..1 (menu / game over, not in a replay, not under prefers-reduced-motion). */
+  private swayK = 0;
+  private yaw = 0;
+  private pitch = 0;
+  private reducedMotion = false;
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -92,6 +98,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     r.toneMappingExposure = visualConfig.three.exposure;
     r.shadowMap.enabled = visualConfig.three.shadows;
     r.shadowMap.type = PCFSoftShadowMap;
+    this.reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     await this.pixi.init({ context: gl, between: () => this.draw3d() });
     this.pixi.setView3d(true);
     this.buildScene(r);
@@ -254,14 +261,16 @@ export class ThreePinballRenderer implements PinballRenderer {
   private fit(): void {
     const T = visualConfig.three, cam = this.camera;
     const tilt = this.tilt ? T.tiltDeg : 0;
-    const key = `${tilt}:${T.fov}`;
+    const yawD = Math.round(this.yaw * 100) / 100, pitchD = Math.round(this.pitch * 100) / 100;
+    const key = `${tilt}:${T.fov}:${yawD}:${pitchD}`;
     if (key === this.fitKey) return;
     this.fitKey = key;
-    const th = (tilt * Math.PI) / 180;
+    const th = ((tilt + pitchD) * Math.PI) / 180, ph = (yawD * Math.PI) / 180;
     cam.fov = T.fov;
     cam.aspect = W / CANVAS_H;
     const D = (H * 0.5) / Math.tan((T.fov * Math.PI) / 360) * 1.1;
-    cam.position.set(W / 2, -H / 2 - D * Math.sin(th), D * Math.cos(th));
+    // on a sphere round the table centre: tilt toward the drain, yaw sideways (attract sway)
+    cam.position.set(W / 2 + D * Math.sin(th) * Math.sin(ph), -H / 2 - D * Math.sin(th) * Math.cos(ph), D * Math.cos(th));
     cam.up.set(0, 1, 0);
     cam.lookAt(W / 2, -H / 2, 0);
     cam.updateMatrixWorld(true);
@@ -269,18 +278,18 @@ export class ThreePinballRenderer implements PinballRenderer {
     const ndc = (x: number, y: number): Vector3 => this.v.set(x, y, 0).project(cam);
     // (ndc() reuses one vector: read the numbers out at once)
     let p = ndc(W, -H);
-    const xN = p.x, yN = p.y;
-    p = ndc(W / 2, -H);
-    const wN = xN - p.x;
-    const yF = ndc(W, 0).y;
+    const xR = p.x, yR = p.y;
+    p = ndc(0, -H);
+    const wN = (xR - p.x) / 2, yN = Math.min(yR, p.y), xMid = (xR + p.x) / 2;
+    const yF = Math.max(ndc(W, 0).y, ndc(0, 0).y);
     // isotropic NDC correction: near edge spans the canvas width at its bottom; if the far edge would then rise
-    // under the backglass, scale down to fit vertically instead
+    // under the backglass, scale down to fit vertically instead (with yaw the near edge is re-centred)
     const farMin = 1 - (2 * (HEADER + T.farGap)) / CANVAS_H;
     let a = 1 / wN;
     if (a * (yF - yN) > farMin + 1) a = (farMin + 1) / (yF - yN);
     const b = -1 - a * yN;
-    const S = new Matrix4().set(a, 0, 0, 0, 0, a, 0, b, 0, 0, 1, 0, 0, 0, 0, 1);
-    cam.projectionMatrix.premultiply(S);
+    // (a reused matrix: during the attract sway this runs every frame)
+    cam.projectionMatrix.premultiply(this.fitM.set(a, 0, 0, -a * xMid, 0, a, 0, b, 0, 0, 1, 0, 0, 0, 0, 1));
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     const c = this.corners;
     const put = (i: number, x: number, y: number): void => {
@@ -297,6 +306,14 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.snap = s;
     this.dt = dt;
     this.time += dt;
+    // attract sway: only behind the menu / game-over dialogs, eased in and out so play never starts mid-swing
+    const SW = visualConfig.three.sway;
+    const want = (s.phase === 'menu' || s.phase === 'over') && !s.replay && this.tilt && !this.reducedMotion ? 1 : 0;
+    // linear ramp over `ease` s, smoothstep-shaped: reaches exactly 0, so the static fit (cached by key) is back at once
+    this.swayK = want ? Math.min(1, this.swayK + dt / SW.ease) : Math.max(0, this.swayK - dt / SW.ease);
+    const k = this.swayK * this.swayK * (3 - 2 * this.swayK);
+    this.yaw = SW.yaw * k * Math.sin(this.time * SW.rate);
+    this.pitch = SW.pitch * k * Math.sin(this.time * SW.rate * 1.37 + 1.1);
     this.fit();
     if (!this.partsLoading && visualConfig.three.parts) {
       this.partsLoading = true;
@@ -366,8 +383,8 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.table.scale.setScalar(f.s);
     this.table.position.set(f.x, -(f.y - HEADER), 0);
     const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
-    this.parts.update(s, pal, this.dt);
     this.updateLights(s);
+    this.parts.update(s, pal, this.dt, this.lightIn.fl);
     const warping = s.warp.active && !s.warp.swapped;
     for (let i = 0; i < MAX_BALLS; i++) {
       const m = this.balls[i], b = s.balls[i];
@@ -375,7 +392,9 @@ export class ThreePinballRenderer implements PinballRenderer {
       const k = warping ? Math.max(0, 1 - s.warp.progress * 2.2) : 1;
       m.visible = k > 0.02;
       m.scale.setScalar(b.radius * k);
-      m.position.set(b.x, -b.y, b.radius * k);
+      // a held ball sinks into the scoop's bore (the depth-only playfield has a hole there)
+      const sink = b.held > 0 ? visualConfig.three.scoopSink * b.radius * Math.min(1, b.held / 0.3) ** 2 * (3 - 2 * Math.min(1, b.held / 0.3)) : 0;
+      m.position.set(b.x, -b.y, b.radius * k - sink);
     }
     r.resetState();
     if (this.envPending) { this.envPending = false; this.useBallEnv(); r.resetState(); }

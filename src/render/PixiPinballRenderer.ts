@@ -198,6 +198,9 @@ export class PixiPinballRenderer implements PinballRenderer {
   private tableParts: LitParts | null = null;
   private railsGfx: Graphics | null = null;
   private aoGfx: Graphics | null = null;
+  /** The wireform's flat shadow and body (hidden once the 3D renderer draws and shadows the real one). */
+  private rampShadow: Graphics | null = null;
+  private ramp: Graphics | null = null;
   private tableAo = false;
   private snapLayout: TableStaticLayout | null = null;
   /** Animated Blender backglass behind the header (backglass.ts); the flat panel until `backglass*` decode. */
@@ -387,6 +390,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       for (const v of this.bumpers) v.shadow.visible = false;
       for (const v of this.flippers) v.shadow.visible = false;
       for (const v of this.balls) v.shadow.visible = false;
+      if (this.rampShadow) this.rampShadow.visible = false;
     }
     if (this.v3on && this.v3rt) {
       // pass 1: the table into the texture (shifted up by the header); pass 2: the stage (mesh, walls, flat hud)
@@ -438,6 +442,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     const hp = this.heroParts, hg = this.heroGlow;
     if (hp) hp.core.mesh.visible = hp.scoop.mesh.visible = hp.turbine.mesh.visible = hp.plunger.mesh.visible = false;
     if (hg) hg.core.visible = hg.plunger.visible = false;
+    if (this.ramp) this.ramp.visible = false;
+    for (const fl of this.flashers) fl.dome.visible = fl.lit.visible = false; // the glow and the playfield wash stay
   }
 
   resize(width: number, height: number): void {
@@ -644,11 +650,12 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
     for (const sl of L.slings) ao.poly(sl.points.flatMap((p) => [p.x + SHADOW.x * 1.5, p.y + SHADOW.y * 1.5])).fill({ color: 0x000000, alpha: 0.45 });
     ao.poly(L.core.hull.flatMap((p) => [p.x + SHADOW.x * 1.6, p.y + SHADOW.y * 1.6])).fill({ color: 0x000000, alpha: 0.5 });
-    // the ramp's shadow falls further away (it is higher)
-    this.rampPath(L, ao, 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
     // plunger lane floor, slightly recessed
     ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
     bg.addChild(ao);
+    // the ramp's shadow falls further away (it is higher); its own Graphics so the 3D pass can replace it
+    this.rampShadow = this.rampPath(L, new Graphics(), 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
+    bg.addChild(this.rampShadow);
     bg.addChild(this.poolLayer); // light pools sit on the lacquer, under the bumper shadows and the GI dip
     for (let i = 0; i < 4; i++) {
       const sh = sprite(T.glowSprite, bg);
@@ -933,6 +940,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.flippers.push({ shadow: sh, body, ring, glow, bodyArt, ringArt });
     }
     structure.addChild(ramp); // above the flippers / bumpers: it is an overhead part
+    this.ramp = ramp;
 
     // flasher domes
     for (const fl of FLASHERS) {
@@ -1167,7 +1175,6 @@ export class PixiPinballRenderer implements PinballRenderer {
         // the bake has the rails', slings' and core's shadows: keep only what it doesn't know (wireform, lane recess)
         const ao = this.aoGfx!;
         ao.clear();
-        this.rampPath(L, ao, 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
         ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
       }
     }
