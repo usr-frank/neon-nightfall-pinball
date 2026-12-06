@@ -65,6 +65,12 @@ export class ThreePinballRenderer implements PinballRenderer {
   private white = new Color(0xffffff);
   /** The two cabinet neon strips as area lights (in the scene root: never hidden, so the light count stays fixed). */
   private areas: RectAreaLight[] = [];
+  /** The cabinet neon (strips + area lights) wears the player's colour in play (`s.face.color`), the stock cyan
+   *  otherwise; eased so a game start fades it over. Linear colour, max component 1. */
+  private cabNeon: MeshBasicMaterial | null = null;
+  private cabCur = new Color(0.175, 0.8, 1);
+  private cabTgt = new Color(0.175, 0.8, 1);
+  private cabKey = '';
   /** Auto exposure multiplier, eased. */
   private expo = 1;
   private env: ThreeTexture | null = null;
@@ -281,6 +287,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     const wallMat = new MeshStandardMaterial({ color: 0x0b0c12, metalness: 0.1, roughness: 0.35, envMapIntensity: C.envGain });
     const lipMat = new MeshStandardMaterial({ color: 0x8a92a0, metalness: 1, roughness: 0.36, envMapIntensity: 0.45 });
     const neon = new MeshBasicMaterial({ color: new Color(0.35, 1.6, 2.0), toneMapped: false });
+    this.cabNeon = neon;
     const box = (w: number, d: number, h: number, x: number, y: number, z: number, mat: MeshStandardMaterial | MeshBasicMaterial): Mesh => {
       const m = new Mesh(new BoxGeometry(w, d, h), mat);
       m.position.set(x, y, z);
@@ -478,6 +485,21 @@ export class ThreePinballRenderer implements PinballRenderer {
   }
 
   /** The game's live lights on the 3D parts and balls (the flat playfield keeps Pixi's own light pools). */
+  /** Ease the cabinet neon toward the player's colour (the character select is opaque, so this is where the pick shows). */
+  private cabinetColour(s: RenderSnapshot): void {
+    const key = s.face?.color ?? '';
+    if (key !== this.cabKey) {
+      this.cabKey = key;
+      if (key) {
+        this.cabTgt.setStyle(key);
+        const m = Math.max(this.cabTgt.r, this.cabTgt.g, this.cabTgt.b, 1e-3);
+        this.cabTgt.multiplyScalar(1 / m);
+      } else this.cabTgt.setRGB(0.175, 0.8, 1);
+    }
+    this.cabCur.lerp(this.cabTgt, 1 - Math.exp(-this.dt * 2.5));
+    if (this.cabNeon) this.cabNeon.color.copy(this.cabCur).multiplyScalar(2);
+  }
+
   private updateLights(s: RenderSnapshot): void {
     const T = visualConfig.three.lights, li = this.lightIn, Ls = this.lights, c = this.tmp;
     this.pixi.partLights(li);
@@ -601,7 +623,11 @@ export class ThreePinballRenderer implements PinballRenderer {
     const tau = target < this.expo ? AE.down : AE.up;
     this.expo += (target - this.expo) * Math.min(1, this.dt / Math.max(0.01, tau));
     r.toneMappingExposure = visualConfig.three.exposure * this.expo;
-    for (const a of this.areas) a.intensity = low ? 0 : visualConfig.three.areaNeon * (1 - 0.5 * s.feedback.giDip);
+    this.cabinetColour(s);
+    for (const a of this.areas) {
+      a.intensity = low ? 0 : visualConfig.three.areaNeon * (1 - 0.5 * s.feedback.giDip);
+      a.color.copy(this.cabCur);
+    }
     this.updateLights(s);
     this.parts.update(s, pal, this.dt, this.lightIn.fl);
     const warping = s.warp.active && !s.warp.swapped;

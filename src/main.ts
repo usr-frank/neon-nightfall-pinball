@@ -30,7 +30,7 @@ const store = {
 // Android haptics (iOS Safari has no Vibration API; this is a no-op there)
 const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
   flip: 8, eos: 5, bumper: 14, sling: 10, nudge: 25, drain: 90, jackpot: [30, 40, 60], warp: [20, 30, 20, 30, 60], tilt: 250,
-  select: 6, confirm: [20, 30, 50], bio: 10, core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
+  select: 6, confirm: [20, 30, 50], bio: 10, blip: 3, core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
   skill: [20, 30, 20, 30, 80], lockhold: [20, 40, 25, 35, 30, 30, 40, 25, 60], lock: 80,
   mbstart: [40, 50, 40, 50, 40, 50, 160], unlock: [15, 40, 15, 40, 50], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
 };
