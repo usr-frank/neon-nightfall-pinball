@@ -77,6 +77,19 @@ export const PLUNGER = {
   maxPower: 225,
   laneLeft: 80,
   floorY: 158,
+  /**
+   * Spring tension the player picks in the lane (tap the lane / T): launch speed = min + (max - min) x pull. SOFT can
+   * dribble back down the lane (a gentle plunge never clears the gate), STIFF tops out at the speed cap.
+   */
+  springs: [
+    { name: 'SOFT', min: 140, max: 195 },
+    { name: 'STD', min: 175, max: 225 },
+    { name: 'STIFF', min: 200, max: 230 },
+  ],
+  /** Touch pull-back: a drag of this fraction of the table's on-screen height = a full pull. */
+  pullSpan: 0.16,
+  /** A drag release below this pull does not fire (the plunger just slides back). */
+  minFire: 0.04,
 };
 
 export const BUMPER = {
@@ -309,6 +322,14 @@ export const MULTI = {
   jackpotStep: 2500, // added per completed round
   superJackpot: 25000,
 };
+
+/**
+ * DUAL LINK: keep one ball alive `first` s (then `first + step`, `first + 2 step`... per game) and a second ball is
+ * kicked out of the scoop. Both play at x`mult` until one drains (that drain costs nothing); the first `save` s are
+ * covered by a ball save. The clock counts single-ball play only (zone 0 and 1, not in the door, not tilted, not
+ * during multiball / ROOT) and restarts with every new ball; it only fires on the main table, zone 0.
+ */
+export const DUAL = { first: 60, step: 30, save: 8, mult: 2 };
 
 export const ROOT = {
   duration: 35, // s of frenzy

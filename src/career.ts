@@ -34,6 +34,7 @@ export const EXPLOITS: Exploit[] = [
   { id: 'skill', name: 'SKILL SHOT', hint: 'Release the plunger in the green band', rep: 50, test: (s) => s.skills >= 1 },
   { id: 'overclock', name: 'DIAL-UP OVERCLOCK', hint: 'Chain 8 quick hits', rep: 50, test: (s) => s.overclocks >= 1 },
   { id: 'warp', name: 'HYPERLINK', hint: 'Warp to the Mainframe', rep: 50, test: (s) => s.warps >= 1 },
+  { id: 'dual', name: 'CALL WAITING', hint: 'Keep one ball alive long enough for DUAL LINK', rep: 75, test: (s) => s.duals >= 1 },
   { id: 'breach', name: 'FIREWALL BREACH', hint: 'Crack the CORE three times', rep: 50, test: (s) => s.breaches >= 1 },
   { id: 'lock', name: 'MEMORY LOCK', hint: 'Lock a ball in the scoop', rep: 50, test: (s) => s.locks >= 1 },
   { id: 'cache', name: 'CACHE HIT', hint: 'Collect the Mainframe jackpot', rep: 75, test: (s) => s.cacheJackpots >= 1 },

@@ -1,7 +1,7 @@
 import type RAPIERType from '@dimforge/rapier2d-compat';
 import {
   BUMPER, CHAIN, COMBO, CORE, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, LOCK, MIRROR_X, MULTI, NUDGE, PHYS, PLUNGER, REPLAY, ROOT,
-  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId, DOOR, doorWalls,
+  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId, DOOR, doorWalls, DUAL,
 } from './constants';
 import type { Sfx } from './audio';
 import type { PlayerProfile } from './characters';
@@ -13,7 +13,7 @@ export type AlertKind = 'info' | 'good' | 'jackpot' | 'warn' | 'warp' | 'sysop';
 export type AnimKind = 'lock' | 'mb' | 'skill' | 'root' | 'rootend' | 'breach' | 'knock' | 'jackpot';
 /** Full-DMD takeover animation (rendered by the backglass; purely visual). */
 export interface DmdAnim { kind: AnimKind; t: number; dur: number; n: number }
-export type Multi = 'none' | 'mb' | 'root';
+export type Multi = 'none' | 'mb' | 'root' | 'dual';
 export type ShotState = 'none' | 'chain' | 'jackpot' | 'super' | 'lock' | 'root';
 
 export interface BumperState { x: number; y: number; r: number; color: string; flash: number; coil: number; cd: number }
@@ -48,7 +48,11 @@ export interface Ball {
   held: number; // > 0: held in the lock scoop (suspense), seconds left
   heldDur: number;
 }
-export interface TableInput { left: boolean; right: boolean; plunger: boolean }
+/**
+ * `plunger` = hold-to-charge (keyboard, old touch). `pull` (0..1, touch / mouse drag in the lane) sets the plunger's pull
+ * directly while it is >= 0; leave it out (or < 0) when nobody is dragging.
+ */
+export interface TableInput { left: boolean; right: boolean; plunger: boolean; pull?: number }
 /** Per-game counters for the career layer (ranks, exploits, daily missions). Reset by start(). Never read by rules. */
 export interface GameStats {
   warps: number; skills: number; locks: number; multiballs: number; mbJackpots: number; supers: number;
@@ -56,10 +60,12 @@ export interface GameStats {
   wwwSets: number; maxChain: number; maxStreak: number; bumpers: number; tilts: number;
   /** BBS DOOR GAME: times entered, SYSOP jackpots collected. */
   doors: number; miniJackpots: number;
+  /** DUAL LINK two-ball rounds started. */
+  duals: number;
 }
 export const emptyStats = (): GameStats => ({
   warps: 0, skills: 0, locks: 0, multiballs: 0, mbJackpots: 0, supers: 0, cacheJackpots: 0, breaches: 0, roots: 0,
-  replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0, doors: 0, miniJackpots: 0,
+  replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0, doors: 0, miniJackpots: 0, duals: 0,
 });
 
 /** Max distance a ball can cover in one 120 Hz step at the speed cap is ~1.9u: anything further is a teleport. */
@@ -74,6 +80,15 @@ export class Table {
   bumperHits = 0;
   charge = 0;
   plungerPull = 0;
+  /** Spring tension index into PLUNGER.springs (0 SOFT, 1 STD, 2 STIFF); main.ts restores the saved one. */
+  spring = 1;
+  /** DUAL LINK: s of single-ball play on this ball, s needed for the next one, ball save end, rounds this game. */
+  dualT = 0;
+  dualNeed: number = DUAL.first;
+  dualSaveUntil = 0;
+  private dualRuns = 0;
+  /** The last plunger stroke came from a drag (a too-small drag release doesn't fire). */
+  private dragPull = false;
   stats: GameStats = emptyStats();
   leftAngle = FLIPPER.restAngle;
   rightAngle = Math.PI - FLIPPER.restAngle;
@@ -447,7 +462,7 @@ export class Table {
     return this.clock < this.overclockUntil;
   }
   get totalMult(): number {
-    return this.multiplier * this.zoneMult * (this.overclock ? COMBO.overclockMult : 1) * (this.multi === 'root' ? ROOT.mult : 1);
+    return this.multiplier * this.zoneMult * (this.overclock ? COMBO.overclockMult : 1) * (this.multi === 'root' ? ROOT.mult : 1) * (this.multi === 'dual' ? DUAL.mult : 1);
   }
   /** Bumper hits needed to light the portal for the next warp of this ball. */
   get warpNeed(): number {
@@ -511,6 +526,8 @@ export class Table {
     this.chainT = 0;
     this.litShot = 'LO';
     this.doorLit = false;
+    this.dualNeed = DUAL.first;
+    this.dualRuns = 0;
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
@@ -554,6 +571,8 @@ export class Table {
     this.chain = 0;
     this.chainT = 0;
     this.zoom = 0;
+    this.dualT = 0;
+    this.dualSaveUntil = 0;
   }
 
   private setZone(z: number): void {
@@ -609,7 +628,8 @@ export class Table {
 
   private launch(power01: number): void {
     if (!this.ballInLane()) return;
-    const v = PLUNGER.minPower + (PLUNGER.maxPower - PLUNGER.minPower) * power01;
+    const sp = PLUNGER.springs[this.spring] ?? PLUNGER.springs[1];
+    const v = sp.min + (sp.max - sp.min) * power01;
     this.ball.setLinvel({ x: 0, y: -v }, true);
     if (!this.saveUsed && this.zone === 0) this.ballSaveUntil = this.clock + GAME.ballSave;
     if (this.phase === 'serve') this.judgeSkill(power01);
@@ -655,6 +675,24 @@ export class Table {
       this.sfx('warn');
       this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 0, ny: 0, color: '#ff2a2a' });
     } else if (Math.random() < 0.35) this.say('nudge', 1);
+  }
+
+  /** Next spring tension (SOFT -> STD -> STIFF -> SOFT). Only while a ball waits in the lane and nobody is pulling. */
+  cycleSpring(): boolean {
+    if (!(this.phase === 'serve' || this.phase === 'play') || !this.ballInLane() || this.charge > 0) return false;
+    this.spring = (this.spring + 1) % PLUNGER.springs.length;
+    this.showAlert(`SPRING ${PLUNGER.springs[this.spring].name}`, 'info', 1.1, 2);
+    this.sfx('select');
+    return true;
+  }
+
+  get springName(): string {
+    return PLUNGER.springs[this.spring]?.name ?? 'STD';
+  }
+
+  /** 0..1 progress of the DUAL LINK clock (1 = ready, waiting for single-ball zone-0 play). */
+  get dualProgress(): number {
+    return this.multi === 'dual' ? 1 : Math.min(1, this.dualT / this.dualNeed);
   }
 
   update(frameDt: number, input: TableInput): void {
@@ -858,14 +896,17 @@ export class Table {
     this.doorRight.setNextKinematicRotation(this.rightAngle);
 
     // Plunger
-    const charging = playable && input.plunger && this.ballInLane();
+    const drag = input.pull !== undefined && input.pull >= 0;
+    const charging = playable && (input.plunger || drag) && this.ballInLane();
     if (charging) {
-      this.charge = Math.min(1, this.charge + dt / PLUNGER.chargeTime);
+      this.dragPull = drag;
+      this.charge = drag ? Math.min(1, Math.max(0, input.pull as number)) : Math.min(1, this.charge + dt / PLUNGER.chargeTime);
       this.plungerPull = this.charge * PLUNGER.maxPull;
     } else {
       if (this.wasCharging) {
-        this.launch(this.charge);
+        if (!this.dragPull || this.charge >= PLUNGER.minFire) this.launch(this.charge);
         this.charge = 0;
+        this.dragPull = false;
       }
       this.plungerPull = Math.max(0, this.plungerPull - 500 * dt);
     }
@@ -938,6 +979,41 @@ export class Table {
     if (this.phase === 'play' && this.multi === 'none' && this.zone === 0 && this.rootReady && this.balls.length === 1 && !this.holding && !this.balls[0].cradling) {
       this.startRoot();
     }
+    this.stepDual(dt);
+  }
+
+  /** DUAL LINK clock: single-ball play fills it; full + a plain zone-0 single-ball moment kicks out a second ball. */
+  private stepDual(dt: number): void {
+    if (this.phase !== 'play' || this.multi !== 'none' || this.tilted || this.inDoor || this.queue > 0) return;
+    if (this.balls.length !== 1 || this.holding || this.inLane(this.balls[0])) return;
+    const before = this.dualT;
+    this.dualT = Math.min(this.dualNeed, this.dualT + dt);
+    const left = this.dualNeed - this.dualT;
+    if (left <= 10 && this.dualNeed - before > 10) this.showAlert('DUAL LINK IN 10S', 'warp', 1.6, 2);
+    if (left <= 0 && this.zone === 0) this.startDual();
+  }
+
+  private startDual(): void {
+    this.multi = 'dual';
+    this.dualT = 0;
+    this.dualRuns++;
+    this.dualNeed = DUAL.first + DUAL.step * this.dualRuns;
+    this.dualSaveUntil = this.clock + DUAL.save;
+    this.stats.duals++;
+    this.addFeedBall();
+    this.showAlert('DUAL LINK  X2', 'jackpot', 2.4, 5);
+    this.sfx('mbstart');
+    this.zoom = 0.6;
+    this.dangerPulse = 1;
+    this.sayAfter('dual', 2.5, 4);
+  }
+
+  private endDual(): void {
+    this.multi = 'none';
+    this.dualSaveUntil = 0;
+    this.sfx('mbend');
+    this.showAlert('DUAL LINK OVER', 'warn', 1.6, 3);
+    this.sayAfter('dualEnd', 1.7, 2);
   }
 
   /** Per-ball rules. Returns true when a warp has started (stop simulating this frame). */
@@ -1247,7 +1323,7 @@ export class Table {
 
   /** One more hit toward breaching the core (lights the lock scoop). */
   private advanceCore(): void {
-    if (this.lockLit || this.multi !== 'none' || this.locks >= LOCK.banks) return;
+    if (this.lockLit || this.multi === 'mb' || this.multi === 'root' || this.locks >= LOCK.banks) return;
     this.coreProgress++;
     if (this.coreProgress >= CORE.hitsPerLock) {
       this.lockLit = true;
@@ -1304,7 +1380,7 @@ export class Table {
       this.chainT = CHAIN.window;
       const step = Math.min(this.chain, CHAIN.maxStep);
       this.addScore(CHAIN.base * step, x, y - 3.5, '#ffe95c');
-      if (this.multi === 'none') this.showAlert(`CHAIN X${this.chain}`, 'good', 1.3, 2);
+      if (this.multi === 'none' || this.multi === 'dual') this.showAlert(`CHAIN X${this.chain}`, 'good', 1.3, 2);
       this.sfx('chain', this.chain);
       if (this.chain >= 3 && this.chain % 3 === 0) this.say('chain', 1);
     } else {
@@ -1648,6 +1724,20 @@ export class Table {
         return;
       }
       this.endMultiball(); // last ball: falls through to a normal loss
+    }
+    if (this.multi === 'dual') {
+      if (this.clock < this.dualSaveUntil && !this.tilted) { // early drains in the first seconds are re-fed
+        this.addFeedBall();
+        this.removeBall(b);
+        this.showAlert('BALL SAVED', 'good', 1.4, 3);
+        return;
+      }
+      if (this.balls.length > 1) { // the first of the pair to drain is free
+        this.removeBall(b);
+        this.endDual();
+        return;
+      }
+      this.endDual();
     }
     b.body.setLinvel({ x: 0, y: 0 }, true);
     // Ball save: an early drain gives the ball straight back (once per ball, not when tilted)

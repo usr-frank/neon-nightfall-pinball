@@ -42,7 +42,7 @@ export interface FaceInput {
   readonly tiltWarning: boolean;
   readonly tiltLevel: number;
   readonly overclock: boolean;
-  readonly mode: 'none' | 'mb' | 'root';
+  readonly mode: 'none' | 'mb' | 'root' | 'dual';
   readonly ballSave: boolean;
   readonly events: readonly { readonly kind: string }[];
 }
@@ -141,7 +141,7 @@ export class FaceDirector {
     this.lastWarn = s.tiltWarning;
     this.lastTilt = s.tiltLevel;
     if (s.events.some((e) => GRIN_ON.has(e.kind))) this.react('grin', FACE.grin);
-    if (s.mode === 'mb' && this.lastMode !== 'mb') this.react('grin', { dur: 2, prio: FACE.grin.prio });
+    if ((s.mode === 'mb' || s.mode === 'dual') && this.lastMode !== s.mode) this.react('grin', { dur: 2, prio: FACE.grin.prio });
     this.lastMode = s.mode;
     if (this.exprT > 0) this.exprT = Math.max(0, this.exprT - dt);
     if (this.exprT <= 0) this.prio = 0;

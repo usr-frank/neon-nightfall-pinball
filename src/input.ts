@@ -1,4 +1,4 @@
-import { CANVAS_H, H, HEADER, NUDGE } from './constants';
+import { CANVAS_H, H, HEADER, NUDGE, PLUNGER } from './constants';
 
 type Zone = 'L' | 'R' | 'P' | 'N';
 
@@ -8,6 +8,13 @@ export class Input {
   left = false;
   right = false;
   plunger = false;
+  /**
+   * Pull-back plunger: 0..1 while a finger / mouse drags down in the lane (the drag distance over `PLUNGER.pullSpan` of
+   * the table's height), -1 when nobody is dragging. A pointer that has not moved yet reads 0 (the plunger stays home).
+   */
+  pull = -1;
+  /** A quick tap in the lane (no drag) or T / ArrowDown: next spring tension. */
+  onSpring: () => void = () => {};
   /** Called with dir: +1 = nudge from the left, -1 = from the right, 0 = straight up. */
   onNudge: (dir: number) => void = () => {};
   /** Tap hotspot hook (normalized table coords); return true to consume the touch. */
@@ -15,6 +22,8 @@ export class Input {
   private pointers = new Map<number, Zone>();
   private starts = new Map<number, { x: number; y: number; t: number }>();
   private keys = new Set<string>();
+  private pulls = new Map<number, number>();
+  private moved = new Set<number>();
   /** Which kind of control the player is using right now (drives on-screen copy: "HOLD THE LANE" vs "HOLD SPACE"). */
   touchUI = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
   /** While true (overlay up), game keys are left alone so Enter/Space can drive the dialog. */
@@ -29,6 +38,7 @@ export class Input {
     const opts = { passive: false } as AddEventListenerOptions;
     window.addEventListener('pointerdown', (e) => this.down(e), opts);
     window.addEventListener('pointerup', (e) => this.up(e), opts);
+    window.addEventListener('pointermove', (e) => this.move(e), opts);
     window.addEventListener('pointercancel', (e) => this.up(e, true), opts);
     window.addEventListener('touchend', () => this.onGesture(), opts);
     window.addEventListener('keydown', (e) => this.key(e, true));
@@ -74,6 +84,20 @@ export class Input {
     }
     this.pointers.set(e.pointerId, z);
     this.starts.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() });
+    if (z === 'P') this.pulls.set(e.pointerId, 0);
+    this.sync();
+  }
+
+  /** Lane drags: how far below its start each lane pointer is (the deepest point it has reached is not kept: the
+   *  plunger follows the finger, like a real knob). */
+  private move(e: PointerEvent): void {
+    if (this.pointers.get(e.pointerId) !== 'P') return;
+    const s = this.starts.get(e.pointerId);
+    if (!s) return;
+    const h = this.canvas.getBoundingClientRect().height * (H / CANVAS_H);
+    const p = Math.max(0, Math.min(1, (e.clientY - s.y) / (h * PLUNGER.pullSpan)));
+    this.pulls.set(e.pointerId, p);
+    if (Math.abs(e.clientY - s.y) > 6 || Math.abs(e.clientX - s.x) > 6) this.moved.add(e.pointerId);
     this.sync();
   }
 
@@ -81,6 +105,10 @@ export class Input {
     this.onGesture();
     const s = this.starts.get(e.pointerId);
     const z = this.pointers.get(e.pointerId);
+    // a quick tap in the lane with no drag picks the next spring tension
+    if (s && !cancelled && z === 'P' && !this.moved.has(e.pointerId) && performance.now() - s.t < 300) this.onSpring();
+    this.pulls.delete(e.pointerId);
+    this.moved.delete(e.pointerId);
     if (s && !cancelled && z !== 'P') {
       const dy = e.clientY - s.y;
       const dx = e.clientX - s.x;
@@ -97,7 +125,7 @@ export class Input {
   private key(e: KeyboardEvent, down: boolean): void {
     if (down) this.onGesture();
     if (down && !e.repeat) this.touchUI = false;
-    const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'KeyW', 'KeyN', 'ShiftLeft', 'ShiftRight'];
+    const handled = ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'KeyW', 'KeyN', 'ShiftLeft', 'ShiftRight', 'KeyT', 'ArrowDown'];
     if (this.blocked) return;
     if (!handled.includes(e.code)) return;
     if ((e.target as HTMLElement).tagName === 'BUTTON' && e.code === 'Space') return;
@@ -106,6 +134,7 @@ export class Input {
       if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'KeyN') this.onNudge(0);
       else if (e.code === 'ShiftLeft') this.onNudge(1);
       else if (e.code === 'ShiftRight') this.onNudge(-1);
+      else if (e.code === 'KeyT' || e.code === 'ArrowDown') this.onSpring();
     }
     if (down) this.keys.add(e.code);
     else this.keys.delete(e.code);
@@ -115,6 +144,8 @@ export class Input {
   reset(): void {
     this.pointers.clear();
     this.starts.clear();
+    this.pulls.clear();
+    this.moved.clear();
     this.keys.clear();
     this.sync();
   }
@@ -123,6 +154,14 @@ export class Input {
     const zones = new Set(this.pointers.values());
     this.left = zones.has('L') || this.keys.has('ArrowLeft') || this.keys.has('KeyA');
     this.right = zones.has('R') || this.keys.has('ArrowRight') || this.keys.has('KeyD');
-    this.plunger = zones.has('P') || this.keys.has('Space');
+    this.plunger = this.keys.has('Space');
+    let pull = -1;
+    for (const p of this.pulls.values()) pull = Math.max(pull, p);
+    this.pull = pull;
+  }
+
+  /** True while the lane zone is touched (touch glow / hint), whether it is pulling or not. */
+  get laneHeld(): boolean {
+    return this.pulls.size > 0 || this.keys.has('Space');
   }
 }

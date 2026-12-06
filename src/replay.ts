@@ -62,6 +62,7 @@ export const HIGHLIGHTS: readonly { key: string; title: string; weight: number }
   { key: 'miniJackpots', title: 'SYSOP JACKPOT', weight: 7 },
   { key: 'cacheJackpots', title: 'CACHE JACKPOT', weight: 6 },
   { key: 'skills', title: 'SKILL SHOT', weight: 6 },
+  { key: 'duals', title: 'DUAL LINK', weight: 6 },
   { key: 'warps', title: 'NET-WARP', weight: 5 },
   { key: 'doors', title: 'BBS DOOR GAME', weight: 5 },
   { key: 'locks', title: 'BALL LOCKED', weight: 4 },

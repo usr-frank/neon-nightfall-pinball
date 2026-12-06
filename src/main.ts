@@ -165,6 +165,10 @@ async function boot(): Promise<void> {
   }
   if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
+  // spring tension: tap the lane (or T / ArrowDown) while a ball waits there; remembered between games
+  const savedSpring = store.get('nnp-spring');
+  if (savedSpring === '0' || savedSpring === '1' || savedSpring === '2') table.spring = Number(savedSpring);
+  input.onSpring = () => { if (!paused && mode === 'none' && table.cycleSpring()) store.set('nnp-spring', String(table.spring)); };
   if (motionSupported) {
     (optMotion.parentElement as HTMLElement).style.display = '';
     motionWanted = optMotion.checked = store.get('nnp-motion') !== '0';
@@ -537,7 +541,7 @@ async function boot(): Promise<void> {
       }
     }
     // launch hint in the player's own controls (no "SPACE" on a phone)
-    const hint = table.phase === 'serve' && !paused ? `${input.touchUI ? 'HOLD THE LANE' : 'HOLD SPACE'}\nRELEASE IN THE GREEN` : '';
+    const hint = table.phase === 'serve' && !paused ? (input.touchUI ? 'PULL THE LANE DOWN, LET GO\nTAP IT: SPRING ' : 'HOLD SPACE, RELEASE IN GREEN\nT: SPRING ') + table.springName : '';
     const snapshot = snapshots.build(table, input, { hint, paused });
     if (import.meta.env.DEV) (window as any).__nnpLast = snapshot;
     if (!paused && ['serve', 'play', 'drained', 'warp'].includes(table.phase)) {

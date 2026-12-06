@@ -106,7 +106,10 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   }
   const o = (text: string, kind: RenderSnapshot['dmd']['line']['kind'], flash = false) => ({ text, kind, flash, scrollT: -1 });
   if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
-  if (t.phase === 'serve') return o(Math.floor(t.clock / 1.4) % 2 ? 'HIT THE GREEN BAND' : 'PULL PLUNGER', 'idle', true);
+  if (t.phase === 'serve') {
+    const k = Math.floor(t.clock / 1.4) % 3;
+    return o(k === 0 ? 'PULL PLUNGER' : k === 1 ? 'HIT THE GREEN BAND' : `SPRING ${t.springName}`, 'idle', true);
+  }
   if (t.tilted) return o('SYSTEM TILT', 'warn', true);
   if (t.inDoor) {
     const n = t.doorTargets.filter(Boolean).length;
@@ -120,6 +123,7 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
       ? o('SUPER JACKPOT: SHOOT THE CORE', 'jackpot', true)
       : o(`JACKPOT ${t.jackpotValue * t.totalMult}  SHOOT LIT ARROWS`, 'jackpot');
   }
+  if (t.multi === 'dual') return o('DUAL LINK X2  TWO BALLS', 'jackpot');
   if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
   if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
   if (t.zone === 0 && t.doorLit && t.multi === 'none') return o('DOOR OPEN: ROLL THE MIDDLE W', 'warp');
@@ -131,6 +135,7 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
     t.chain > 0 ? `CHAIN X${t.chain} NEXT ${SHOT_NAME[t.litShot]}` : `SHOOT ${SHOT_NAME[t.litShot]}`,
     `LINK ${t.warpCharge}/${t.warpNeed}  CORE ${t.coreProgress}/3  MEM ${t.locks}/3`,
     nKeys ? `ROOT KEYS ${nKeys}/3` : 'NET-LINK 56K',
+    `DUAL LINK IN ${Math.ceil(Math.max(0, t.dualNeed - t.dualT))}S`,
   ];
   return o(items[Math.floor(t.clock / 2.4) % items.length], 'idle');
 }
@@ -263,7 +268,7 @@ export class SnapshotBuilder {
         jackpot: { id: 'jackpot', active: t.zone === 1, lit: t.jackpotLit, hits: t.jackpotHits, hitsToLight: JACKPOT.hitsToLight },
         hazard: { id: 'firewall', active: t.zone === 1, x: t.hazardX },
         gate: { id: 'gate', closed: t.gateClosed },
-        plunger: { id: 'plunger', pull: t.plungerPull, charge: t.charge, skillBand: { lo: t.skillBand.lo, hi: t.skillBand.hi } },
+        plunger: { id: 'plunger', pull: t.plungerPull, charge: t.charge, skillBand: { lo: t.skillBand.lo, hi: t.skillBand.hi }, spring: t.spring, springName: t.springName },
         lanes: SKILL.laneX.map((_, i) => ({ id: `lane-${i}`, lit: t.lanes[i], flash: t.laneFlash[i] })),
       },
       lamps: this.lamps(t, pal, shots, saveLeft),
@@ -289,6 +294,7 @@ export class SnapshotBuilder {
         ballSave: { active: saveLeft > 0, timeLeft: saveLeft },
         skill: { armed: t.skillArmed, flash: t.skillFlash },
         mode: t.multi,
+        dual: { active: t.multi === 'dual', progress: t.dualProgress, timeLeft: Math.max(0, t.dualNeed - t.dualT), need: t.dualNeed },
         multiball: { superLit: t.mbSuper, jackpotValue: t.jackpotValue },
         root: { timeLeft: t.rootT, keys: t.rootKeys },
         bank: t.bank,
@@ -303,7 +309,7 @@ export class SnapshotBuilder {
         active: t.phase === 'warp', progress: t.warpProgress, target: t.warpTarget, swapped: t.warpSwapped, message: t.warpMsg,
       },
       popups: t.popups.map((p) => ({ x: p.x, y: p.y, text: p.text, color: p.color, age: p.t })),
-      controls: { left: controls.left, right: controls.right, plunger: controls.plunger },
+      controls: { left: controls.left, right: controls.right, plunger: controls.plunger || (controls.pull ?? -1) >= 0 },
       hint: opts.hint ?? '',
       face: null,
       sky: { dawn: this.sky.dawn, ball: this.sky.lost },

@@ -12,6 +12,7 @@ import { visualConfig } from './render/visualConfig';
 import { sizeDomOverlays, stageScale } from './render/stage';
 import type { FaceSnapshot } from './face';
 import { FACE_H, FACE_W, faceKey, paintFace } from './faceArt';
+import { dualColor, perimeter } from './render/dualMeter';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
@@ -624,7 +625,7 @@ export class Renderer {
     const ease = 1 - Math.exp(-dt * 18);
     this.glow.l += ((input.left ? 1 : 0) - this.glow.l) * ease;
     this.glow.r += ((input.right ? 1 : 0) - this.glow.r) * ease;
-    this.glow.p += ((input.plunger ? 1 : 0) - this.glow.p) * ease;
+    this.glow.p += ((input.plunger || (input.pull ?? -1) >= 0 ? 1 : 0) - this.glow.p) * ease;
 
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.fillStyle = pal.bg;
@@ -846,7 +847,7 @@ export class Renderer {
       h.text = text;
     }
     h.wait = Math.max(0, h.wait - this.dt);
-    const target = text && !input.plunger && h.wait <= 0 ? 1 : 0;
+    const target = text && !input.plunger && (input.pull ?? -1) < 0 && h.wait <= 0 ? 1 : 0;
     h.a += (target - h.a) * (1 - Math.exp(-this.dt * (target ? 6 : 16)));
     if (!text && h.a < 0.02) { h.text = ''; h.a = 0; }
     if (h.a < 0.02 || !h.text) return;
@@ -1675,6 +1676,7 @@ export class Renderer {
   }
 
   /** The apron status bar (same layout as the Pixi one, see visualConfig.apron): face window + BALL / MULT / P1 / keys / tilt. */
+  private dualPts: number[] = [];
   private drawApron(t: Table, pal: Palette): void {
     const c = this.ctx, A = visualConfig.apron, b = A.bar, f = A.face;
     c.save();
@@ -1722,6 +1724,20 @@ export class Renderer {
     c.lineWidth = 0.35; c.strokeStyle = col; c.stroke();
     c.beginPath(); c.roundRect(f.x, f.y, f.w, f.h, 0.6);
     c.fillStyle = '#070912'; c.fill();
+    const dualOn = t.phase !== 'menu' && !t.inDoor && (t.multi === 'dual' || t.dualProgress > 0);
+    if (dualOn) { // DUAL LINK meter round the window
+      const m = 0.85, dc = dualColor(t.multi === 'dual', t.dualNeed - t.dualT, this.time);
+      const n = perimeter(f.x - m, f.y - m, f.w + 2 * m, f.h + m, t.dualProgress, this.dualPts);
+      c.beginPath();
+      c.moveTo(this.dualPts[0], this.dualPts[1]);
+      for (let i = 1; i < n; i++) c.lineTo(this.dualPts[i * 2], this.dualPts[i * 2 + 1]);
+      c.save();
+      c.globalAlpha = dc.alpha;
+      c.lineWidth = 0.55; c.lineCap = 'round'; c.lineJoin = 'round';
+      c.strokeStyle = dc.color;
+      c.stroke();
+      c.restore();
+    }
     if (face) {
       const key = faceKey(face);
       if (!this.faceCv) { this.faceCv = document.createElement('canvas'); this.faceCv.width = FACE_W; this.faceCv.height = FACE_H; }
@@ -1872,7 +1888,8 @@ export class Renderer {
     const c = this.ctx;
     const top = PLUNGER.restTop + t.plungerPull;
     c.beginPath();
-    const n = 8;
+    const S = visualConfig.spring, k = t.spring;
+    const n = S.coils[k] ?? 8;
     for (let i = 0; i <= n; i++) {
       const y = top + PLUNGER.halfH * 2 + (i / n) * (PLUNGER.floorY - top - PLUNGER.halfH * 2);
       const x = PLUNGER.x + (i % 2 ? 3 : -3);
@@ -1881,7 +1898,7 @@ export class Renderer {
     }
     c.save();
     c.globalAlpha = 0.8;
-    this.neon(c, pal.violet, 0.5, 3);
+    this.neon(c, S.colors[k] ?? pal.violet, S.width[k] ?? 0.5, 3);
     c.restore();
     c.beginPath();
     c.moveTo(PLUNGER.x - PLUNGER.halfW, top + 1);
@@ -2364,6 +2381,7 @@ export class Renderer {
     c.fillStyle = 'rgba(200,215,255,0.45)';
     for (let i = 0; i <= 10; i++) c.fillRect(x - 1.1, yAt(i / 10) - 0.08, 0.7, 0.16);
     this.textCrisp('SKILL', 84.4, top - 3, 1.5, '#39ff6a');
+    this.textCrisp(t.springName, 85, bot + 2.2, 1.35, visualConfig.spring.colors[t.spring] ?? '#ffffff');
   }
 
   /** Suspense overlay: darkening vignette while a ball is held, root-access red pulse, drain flash. */
@@ -2419,7 +2437,10 @@ export class Renderer {
     }
     const o = (text: string, kind: AlertKind | 'idle', flash = false) => ({ text, kind, flash, scrollT: -1 });
     if (t.phase === 'menu') return o('NET-LINK 56K  INSERT COIN', 'idle');
-    if (t.phase === 'serve') return o(Math.floor(this.time / 1.4) % 2 ? 'HIT THE GREEN BAND' : 'PULL PLUNGER', 'idle', true);
+    if (t.phase === 'serve') {
+      const k = Math.floor(this.time / 1.4) % 3;
+      return o(k === 0 ? 'PULL PLUNGER' : k === 1 ? 'HIT THE GREEN BAND' : `SPRING ${t.springName}`, 'idle', true);
+    }
     if (t.tilted) return o('SYSTEM TILT', 'warn', true);
     if (t.multi === 'root') return o(`ROOT ACCESS ${t.rootT.toFixed(1)}S`, 'jackpot', t.rootT < 8);
     if (t.multi === 'mb') {
@@ -2427,6 +2448,7 @@ export class Renderer {
         ? o('SUPER JACKPOT: SHOOT THE CORE', 'jackpot', true)
         : o(`JACKPOT ${t.jackpotValue * t.totalMult}  SHOOT LIT ARROWS`, 'jackpot');
     }
+    if (t.multi === 'dual') return o('DUAL LINK X2  TWO BALLS', 'jackpot');
     if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
     if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
     if (t.overclock) return o('OVERCLOCK X2', 'good');
@@ -2437,6 +2459,7 @@ export class Renderer {
       t.chain > 0 ? `CHAIN X${t.chain} NEXT ${name[t.litShot]}` : `SHOOT ${name[t.litShot]}`,
       `LINK ${t.warpCharge}/${t.warpNeed}  CORE ${t.coreProgress}/3  MEM ${t.locks}/3`,
       nKeys ? `ROOT KEYS ${nKeys}/3` : 'NET-LINK 56K',
+      `DUAL LINK IN ${Math.ceil(Math.max(0, t.dualNeed - t.dualT))}S`,
     ];
     return o(items[Math.floor(this.time / 2.4) % items.length], 'idle');
   }

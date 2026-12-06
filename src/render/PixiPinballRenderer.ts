@@ -37,6 +37,7 @@ import { effectiveQuality, visualConfig } from './visualConfig';
 import { sizeDomOverlays, stageScale } from './stage';
 import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
 import { FACE_H, FACE_W, faceKey, paintFace } from '../faceArt';
+import { dualColor, perimeter } from './dualMeter';
 
 const SHADOW = { x: 0.55, y: 0.95 }; // the one light rig shared with the Canvas renderer
 const TEXT_SS = 6; // Text is rasterised at TEXT_SS px per world unit (x renderer resolution), then scaled down
@@ -223,7 +224,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   private gate!: Graphics;
   private plunger!: { rod: Graphics; spring: Graphics; glow: Sprite };
   private springTop = NaN; // the spring geometry's current top (redrawn only when it moves)
-  private gauge!: { root: Container; band: Graphics; fill: Graphics; glow: Sprite };
+  private gauge!: { root: Container; band: Graphics; fill: Graphics; glow: Sprite; spring: Text; springVal: string };
   private flashers: { dome: Graphics; lit: Graphics; glow: Sprite; wash: Sprite; v: number; n: number; t: number }[] = [];
   private police = 0;
   private policeT = 0;
@@ -297,6 +298,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     face: Sprite; frame: Graphics; glow: Sprite; noSignal: Text; key: string;
     balls: Text; ballsVal: string; mult: Text; multVal: string; tag: Text; tagVal: string;
     keys: Graphics[]; tilt: Graphics[];
+    dual: Graphics; dualKey: string; dualPts: number[];
   };
 
   constructor(private gameCanvas: HTMLCanvasElement, private surround: HTMLCanvasElement) {}
@@ -899,6 +901,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     const skillLbl = text('SKILL', 1.5, '#39ff6a');
     skillLbl.position.set(84.4, top - 3);
     gRoot.addChild(skillLbl);
+    const springLbl = text('STD', 1.35, '#ffffff'); // spring tension, under the gauge
+    springLbl.position.set(85, bot + 2.2);
+    gRoot.addChild(springLbl);
     const band = new Graphics().rect(0, 0, 1, 1).fill({ color: 0xffffff });
     band.tint = 0x39ff6a;
     const fill = new Graphics().rect(0, 0, 1, 1).fill({ color: 0xffffff });
@@ -906,7 +911,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     structure.addChild(gRoot);
     const gGlow = sprite(T.glowSprite, emissive, { add: true });
     gGlow.tint = 0x39ff6a;
-    this.gauge = { root: gRoot, band, fill, glow: gGlow };
+    this.gauge = { root: gRoot, band, fill, glow: gGlow, spring: springLbl, springVal: '' };
 
     // translucent upper ramp (the wireform bridge) with crisp rim highlights
     const ramp = new Graphics();
@@ -1601,7 +1606,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     const noSignal = text('NO\nCARRIER', 1.3, '#5f6a90');
     noSignal.position.set(f.x + f.w / 2, f.y + f.h / 2);
     root.addChild(noSignal);
-    this.apron = { face, frame, glow, noSignal, key: '-', balls, ballsVal: '', mult, multVal: '', tag, tagVal: '', keys, tilt };
+    const dual = new Graphics(); // DUAL LINK meter round the face window, redrawn when its key changes
+    root.addChild(dual);
+    this.apron = { face, frame, glow, noSignal, key: '-', balls, ballsVal: '', mult, multVal: '', tag, tagVal: '', keys, tilt, dual, dualKey: '', dualPts: [] };
     this.drawFaceFrame('#5f6a90');
   }
 
@@ -1642,6 +1649,22 @@ export class PixiPinballRenderer implements PinballRenderer {
     a.keys.forEach((g, i) => { g.tint = have[i] ? 0xffe95c : 0x3a4060; });
     const lit = Math.min(6, Math.round(fb.tiltLevel * 6));
     a.tilt.forEach((g, i) => { g.tint = i < lit ? (fb.tilted || i >= 4 ? 0xff3b30 : 0xffb400) : 0x2a3150; });
+    // DUAL LINK meter: only in a game (not in the menu / door), redrawn when the rounded progress or colour changes
+    const d = fb.dual, show = s.phase !== 'menu' && !s.door.active && (d.active || d.progress > 0);
+    const dc = dualColor(d.active, d.timeLeft, this.time);
+    const dk = show ? `${Math.round(d.progress * 240)}|${dc.color}` : '';
+    if (dk !== a.dualKey) {
+      a.dualKey = dk;
+      a.dual.clear();
+      if (show) {
+        const f = visualConfig.apron.face, m = 0.85;
+        const n = perimeter(f.x - m, f.y - m, f.w + 2 * m, f.h + m, d.progress, a.dualPts);
+        a.dual.moveTo(a.dualPts[0], a.dualPts[1]);
+        for (let i = 1; i < n; i++) a.dual.lineTo(a.dualPts[i * 2], a.dualPts[i * 2 + 1]);
+        a.dual.stroke({ width: 0.55, color: hex(dc.color), cap: 'round', join: 'round' });
+      }
+    }
+    a.dual.alpha = dc.alpha;
   }
 
   /** Flipper bat in local space (pivot at the origin, pointing +x), tapering to 0.6 r at the tip like the collider. */
@@ -1981,14 +2004,15 @@ export class PixiPinballRenderer implements PinballRenderer {
    * Plunger coil from y0 (under the knob) to the lane floor. Redrawn (Graphics.clear, no new object) when the pull
    * moves it, so the stroke width stays constant: a stretched Graphics would thicken the coils into a slab at rest.
    */
-  private drawSpring(x: number, y0: number, floorY: number): void {
-    const top = Math.round(y0 * 20) / 20; // 0.05 u steps: a held plunger doesn't redraw every frame
+  private drawSpring(x: number, y0: number, floorY: number, k = 1): void {
+    const top = Math.round(y0 * 20) / 20 + k * 1000; // 0.05 u steps (+ the tension): a held plunger doesn't redraw every frame
     if (top === this.springTop) return;
     this.springTop = top;
-    const g = this.plunger.spring, n = 8, len = Math.max(0.4, floorY - top);
-    g.clear().moveTo(x, top);
-    for (let i = 1; i <= n; i++) g.lineTo(x + (i === n ? 0 : i % 2 ? 3 : -3), top + (i / n) * len);
-    g.stroke({ width: 0.45, color: 0x9b4dff, join: 'round' });
+    const S = visualConfig.spring, y = top - k * 1000;
+    const g = this.plunger.spring, n = S.coils[k] ?? 8, len = Math.max(0.4, floorY - y);
+    g.clear().moveTo(x, y);
+    for (let i = 1; i <= n; i++) g.lineTo(x + (i === n ? 0 : i % 2 ? 3 : -3), y + (i / n) * len);
+    g.stroke({ width: S.width[k] ?? 0.45, color: hex(S.colors[k] ?? '#9b4dff'), join: 'round' });
   }
 
   /** Damped spring for the impact micro-shake (substepped so long frames stay stable). */
@@ -2392,7 +2416,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     const pl = L.plunger, pg = s.targets.plunger;
     const top = pl.restTop + pg.pull;
     this.plunger.rod.position.set(0, top);
-    this.drawSpring(pl.x, top + pl.halfH * 2, pl.floorY);
+    this.drawSpring(pl.x, top + pl.halfH * 2, pl.floorY, pg.spring);
     const showGauge = s.phase === 'serve' || pg.charge > 0;
     this.gauge.root.visible = this.gauge.glow.visible = showGauge;
     if (showGauge) {
@@ -2410,6 +2434,11 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.gauge.glow.position.set(gx + gw / 2, (yAt(pg.skillBand.lo) + yAt(pg.skillBand.hi)) / 2);
       this.gauge.glow.setSize(20, 20);
       this.gauge.glow.alpha = 0.25 + 0.3 * pulse;
+      if (pg.springName !== this.gauge.springVal) {
+        this.gauge.springVal = pg.springName;
+        this.gauge.spring.text = pg.springName;
+        this.gauge.spring.tint = hex(visualConfig.spring.colors[pg.spring] ?? '#ffffff');
+      }
     }
   }
 

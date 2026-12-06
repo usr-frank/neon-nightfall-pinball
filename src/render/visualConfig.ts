@@ -56,6 +56,13 @@ export const visualConfig = {
     ballColor: '#ff3b30',
   },
 
+  /** Plunger spring look per tension (SOFT, STD, STIFF): label / coil colour, coil wire width, coil count. */
+  spring: {
+    colors: ['#7fd8ff', '#c48bff', '#ff7a3c'],
+    width: [0.3, 0.45, 0.65],
+    coils: [6, 8, 11],
+  },
+
   /**
    * Night -> morning cycle: every game starts at night; each lost ball moves the sky to the next chapter
    * (`chapters`: ball 1 night, ball 2 pre-dawn, ball 3 sunrise; 1 = morning from ball 4 on), and during live play

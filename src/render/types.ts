@@ -184,7 +184,7 @@ export interface TargetsSnapshot {
   readonly jackpot: { readonly id: 'jackpot'; readonly active: boolean; readonly lit: boolean; readonly hits: number; readonly hitsToLight: number };
   readonly hazard: { readonly id: 'firewall'; readonly active: boolean; readonly x: number };
   readonly gate: { readonly id: 'gate'; readonly closed: boolean };
-  readonly plunger: { readonly id: 'plunger'; readonly pull: number; readonly charge: number; readonly skillBand: { readonly lo: number; readonly hi: number } };
+  readonly plunger: { readonly id: 'plunger'; readonly pull: number; readonly charge: number; readonly skillBand: { readonly lo: number; readonly hi: number }; /** Spring tension: 0 SOFT, 1 STD, 2 STIFF. */ readonly spring: number; readonly springName: string };
   readonly lanes: readonly { readonly id: string; readonly lit: boolean; readonly flash: number }[];
 }
 
@@ -254,7 +254,9 @@ export interface FeedbackSnapshot {
   readonly shots: { readonly LO: ShotLight; readonly RO: ShotLight; readonly CORE: ShotLight };
   readonly ballSave: { readonly active: boolean; readonly timeLeft: number };
   readonly skill: { readonly armed: boolean; readonly flash: number };
-  readonly mode: 'none' | 'mb' | 'root';
+  readonly mode: 'none' | 'mb' | 'root' | 'dual';
+  /** DUAL LINK clock: `progress` 0..1 of the single-ball time needed (`need` s, `timeLeft` s), `active` while two balls play. */
+  readonly dual: { readonly active: boolean; readonly progress: number; readonly timeLeft: number; readonly need: number };
   readonly multiball: { readonly superLit: boolean; readonly jackpotValue: number };
   readonly root: { readonly timeLeft: number; readonly keys: { readonly lock: boolean; readonly core: boolean; readonly mainframe: boolean } };
   /** Zone-1 points banked for the return. */
