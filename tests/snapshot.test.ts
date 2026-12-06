@@ -40,7 +40,7 @@ console.log('# per-frame snapshot');
   ok(s.feedback.score === t.score && s.feedback.multiplier === t.totalMult && s.feedback.ballsLeft === t.ballsLeft, 'score / multiplier / balls');
   ok(s.lamps.length > 10 && s.lamps.every((l) => l.level >= 0 && l.level <= 1 && l.phase >= 0 && l.phase < 1), 'lamps have sane level + phase');
   ok(new Set(s.lamps.map((l) => l.id)).size === s.lamps.length, 'lamp ids are unique');
-  ok(s.lamps.find((l) => l.id === 'lock-0')!.x === LOCK.x - 3, 'lock bank lamps sit under the scoop');
+  ok(s.lamps.find((l) => l.id === 'lock-0')!.x === LOCK.x + 5.5, 'lock bank lamps sit beside the scoop');
   const s2 = sb.build(t, idle);
   ok(s2.frame === s.frame + 1, 'frame counter increments'); }
 

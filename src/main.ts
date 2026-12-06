@@ -36,6 +36,7 @@ const HAPTICS: Partial<Record<Sfx, number | number[]>> = {
   select: 6, confirm: [20, 30, 50], bio: 10, blip: 3, core: 20, crack: [8, 20, 8], breach: [30, 30, 70], chain: 8, lane: 5, release: 18,
   skill: [20, 30, 20, 30, 80], lockhold: [20, 40, 25, 35, 30, 30, 40, 25, 60], lock: 80,
   mbstart: [40, 50, 40, 50, 40, 50, 160], unlock: [15, 40, 15, 40, 50], mbend: 40, knock: 170, root: [60, 40, 60, 40, 60, 40, 220], rootend: [30, 30, 30, 30, 90],
+  drop: 14, dropbank: [20, 30, 50], kickback: 90, spinner: 4, ramp: 12, combo: [15, 25, 40], scoop: 30,
 };
 
 interface Score { n: string; s: number }
@@ -128,7 +129,7 @@ async function boot(): Promise<void> {
     let at = 0;
     return () => { const t = performance.now(); if (t - at > 60) { at = t; label.click(); } };
   })();
-  const IOS_TICK = new Set<Sfx>(['flip', 'bumper', 'drain', 'tilt', 'jackpot', 'knock', 'lock', 'select', 'confirm', 'mbstart', 'skill', 'relay']);
+  const IOS_TICK = new Set<Sfx>(['flip', 'bumper', 'drain', 'tilt', 'jackpot', 'knock', 'lock', 'select', 'confirm', 'mbstart', 'skill', 'relay', 'kickback', 'combo', 'dropbank']);
   const sfx = (s: Sfx, n?: number): void => {
     audio.play(s, n);
     recorder.sfx(s, n);

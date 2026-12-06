@@ -28,7 +28,8 @@ console.log('# dual link');
   // past the save: the first drain is free and ends the mode
   T(t).dualSaveUntil = 0;
   const lost = t.ballsLeft;
-  const b1 = T(t).balls[0];
+  for (let i = 0; i < 60 * 6 && !T(t).balls.some((b: any) => !b.ride); i++) t.update(1 / 60, idle); // both may still ride the habitrail
+  const b1 = T(t).balls.find((b: any) => !b.ride);
   b1.body.setTranslation({ x: 40, y: 159 }, true); b1.body.setLinvel({ x: 0, y: 30 }, true);
   run(t, 0.1);
   ok(t.multi === 'none' && T(t).balls.length === 1 && t.ballsLeft === lost && t.phase === 'play', 'the first drain of the pair costs nothing and ends DUAL LINK');

@@ -3,7 +3,8 @@ export type Sfx =
   | 'warp' | 'warpback' | 'ready' | 'jackpot' | 'overclock' | 'nudge' | 'tilt' | 'warn'
   | 'select' | 'confirm' | 'bio' | 'blip' | 'relay'
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
-  | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock';
+  | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock'
+  | 'drop' | 'dropbank' | 'kickback' | 'spinner' | 'ramp' | 'combo' | 'scoop';
 
 /** Recorded samples (public/sfx). Short latency-critical ones are WAV, the longer ones MP3. */
 const SAMPLES: Record<string, string> = {
@@ -372,6 +373,49 @@ export class AudioSynth {
         this.tone('sine', 110, 28, 0.4, 1.1);
         this.tone('square', 220, 70, 0.1, 0.4);
         [392, 523, 659].forEach((f, i) => this.tone('triangle', f, f, 0.2, 0.3, 0.1 + i * 0.07));
+        break;
+      case 'drop': // a drop target slaps down into the playfield: plastic clack + coil thunk
+        this.noise(0.025, 0.55, 'bandpass', 2600, 1400, 0, 2.5);
+        this.tone('square', 520 * pitch, 260 * pitch, 0.06, 0.25);
+        this.tone('sine', 95, 40, 0.12, 0.6);
+        break;
+      case 'dropbank': // bank cleared: the firewall falls (descending glitch) + the bank reset relay
+        [1568, 1319, 1047, 784, 523].forEach((f, i) => this.tone('square', f, f * 0.9, 0.07, 0.22, i * 0.05));
+        this.noise(0.3, 0.4, 'highpass', 5000, 600, 0.05);
+        this.tone('sine', 80, 30, 0.35, 0.9, 0.25);
+        break;
+      case 'kickback': // the outlane kicker: a hard solenoid crack and the ball flying back up
+        this.noise(0.04, 0.9, 'highpass', 2400, 900);
+        this.tone('sine', 70, 26, 0.3, 1.1);
+        this.tone('sawtooth', 160, 1400, 0.22, 0.32, 0.02);
+        break;
+      case 'spinner': { // the spinner flipping over: a burst of ticks, n = turns
+        const k = Math.min(10, Math.max(1, n));
+        for (let i = 0; i < k; i++) {
+          const d = i * (0.035 + i * 0.006);
+          this.noise(0.012, 0.3 * (1 - i / (k + 2)), 'bandpass', 3800, 3000, d, 4);
+          this.tone('square', 1400, 1300, 0.012, 0.07, d);
+        }
+        break;
+      }
+      case 'ramp': // the ball rolling up the wireform: a rising rumble + a data chirp at the top
+        this.noise(0.45, 0.3, 'bandpass', 400, 2400, 0, 1.5);
+        this.tone('sawtooth', 110, 440, 0.45, 0.16);
+        [784, 1047, 1319].forEach((f, i) => this.tone('square', f, f, 0.06, 0.18, 0.35 + i * 0.05));
+        break;
+      case 'combo': { // escalating with every shot of the combo: a higher, longer arpeggio and a bass hit
+        const st = Math.min(Math.max(2, n), 6) - 2;
+        const base = 523 * Math.pow(2, st / 4);
+        [1, 1.25, 1.5, 2].slice(0, 2 + Math.min(2, st)).forEach((m, i) => this.tone('square', base * m, base * m, 0.09, 0.3, i * 0.055));
+        this.tone('sawtooth', 220 * Math.pow(2, st / 4), 1760, 0.25, 0.18);
+        this.tone('sine', 90, 30, 0.3, 0.9);
+        if (st >= 3) this.noise(0.3, 0.4, 'highpass', 3000, 9000, 0.1);
+        break;
+      }
+      case 'scoop': // the ball drops into the scoop: a hollow thunk
+        this.noise(0.04, 0.5, 'lowpass', 1400, 300);
+        this.tone('sine', 150, 50, 0.18, 0.8);
+        this.tone('triangle', 330, 165, 0.1, 0.25, 0.02);
         break;
       case 'release': // ball pops out of the scoop
         this.noise(0.04, 0.6, 'bandpass', 1200, 2500, 0, 2);

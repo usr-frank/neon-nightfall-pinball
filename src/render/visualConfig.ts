@@ -113,8 +113,8 @@ export const visualConfig = {
       mips: [1, 0.7, 0.3, 0.1, 0.03] },
     /** Rail-crown neon brightness (HDR: above 1 it reads as light). */
     neon: 1.6,
-    /** Overhead wireform in 3D: height = visualConfig.wireform h (SHADOW multiples) x heightK, wire radius. */
-    wireform: { heightK: 1.6, wire: 0.2 },
+    /** Wireform ramps in 3D: wire radius. */
+    wireform: { wire: 0.2 },
     /** Attract mode (menu / game over): the camera sways slowly (amplitudes in degrees, rate in rad/s, ease in s). */
     sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2, menuPitch: 9, menuZoom: 0.14, menuFocus: { x: 42, y: 60 }, overPull: 0.08, overFocus: { x: 40, y: 120 } },
     /** Instant replays: a cinematic camera (they are not live play): extra tilt and a slow yaw (degrees, rad/s), a
@@ -129,13 +129,10 @@ export const visualConfig = {
   trail: { length: 18 },
 
   /**
-   * Overhead chrome wireform ("backbone" bridge, visual only): quadratic curve p0 -> c -> p1, height h0 -> h1
-   * (in SHADOW multiples) from the rail mounts to mid-span, three wires at `rails` offsets, ties every `tie` units.
+   * Wireform ramps (paths from `RAMP` in constants.ts): three wires at `rails` offsets, ties every `tie` units; the
+   * drawn shadow offset is SHADOW x wire height x `heightK`.
    */
-  wireform: {
-    p0: { x: 0.6, y: 36 }, c: { x: 45, y: 22 }, p1: { x: 89.4, y: 36 },
-    h0: 2.2, h1: 3.6, rails: [-1.05, 0, 1.05], tie: 3.4,
-  },
+  wireform: { rails: [-1.05, 0, 1.05], tie: 3.4, heightK: 0.45 },
 
   /** PixiJS backend: post-processing (pixi-filters v6). In `lowPowerMode` bloom runs at `lowPower.bloomQuality`. */
   pixi: {

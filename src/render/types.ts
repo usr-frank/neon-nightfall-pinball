@@ -28,7 +28,11 @@ export interface ZoneLayout {
   readonly bumpers: readonly { readonly id: string; readonly x: number; readonly y: number; readonly r: number; readonly color: string }[];
 }
 
-/** Static geometry of the cabinet. The game has no ramps: "rails" are the walls plus the visual-only wireform. */
+/** A wireform's path: the ball centre's track (z = height of the ball centre above the playfield). */
+/** An elevated wireform, already smoothed (about one point per 0.5 u); z = height of the ball centre on it. */
+export interface WirePath { readonly id: 'ramp' | 'scoop' | 'merge'; readonly points: readonly { readonly x: number; readonly y: number; readonly z: number }[] }
+
+/** Static geometry of the cabinet. Rails are the walls; the ramp and the scoop's habitrail are elevated wireforms. */
 export interface TableStaticLayout {
   readonly width: number; // 90
   readonly height: number; // 160
@@ -39,8 +43,18 @@ export interface TableStaticLayout {
   readonly ballRadius: number;
   /** Physics wall polylines (outer wall + arch + lane, right inlane guide). */
   readonly walls: readonly Polyline[];
-  /** Visual-only chrome bridge over the upper playfield (quadratic curve p0 -> c -> p1; no collider). */
-  readonly wireform: { readonly p0: Vec2; readonly c: Vec2; readonly p1: Vec2 };
+  /** The ramp and the scoop's habitrail (each lead-in plus the shared run down to the left inlane). */
+  readonly wires: readonly WirePath[];
+  /** The ramp's entrance pocket (its walls are in `walls`): centre of the mouth and the lift line. */
+  readonly rampMouth: { readonly x: number; readonly y: number };
+  /** Rubber posts on the outlane dividers. */
+  readonly posts: readonly { readonly x: number; readonly y: number; readonly r: number }[];
+  /** Drop targets (centre, angle of the face along the wall, half length / thickness). */
+  readonly drops: readonly { readonly x: number; readonly y: number; readonly angle: number; readonly halfLen: number; readonly halfThick: number }[];
+  /** Left outlane kickback (kicker x, sensor y). */
+  readonly kickback: { readonly x: number; readonly y: number };
+  /** Left orbit spinner (centre, half width across the lane). */
+  readonly spinner: { readonly x: number; readonly y: number; readonly halfW: number };
   readonly flippers: readonly {
     readonly id: 'left' | 'right';
     readonly pivot: Vec2;
@@ -55,9 +69,10 @@ export interface TableStaticLayout {
     readonly face: readonly [Vec2, Vec2]; // rubber kicking face
     readonly normal: Vec2; // outward face normal
   }[];
-  /** Centre "server tower" bash toy: convex hull in absolute coordinates. */
-  readonly core: { readonly x: number; readonly y: number; readonly hull: Polyline };
-  /** Memory-bank scoop (right orbit). */
+  /** Centre "server tower" bash toy: convex hull in absolute coordinates, turned `angle` deg (clockwise). */
+  /** The tower: centre, hull (world coordinates, already rotated), rotation of its art (rad, clockwise on screen). */
+  readonly core: { readonly x: number; readonly y: number; readonly hull: Polyline; readonly angle: number };
+  /** Memory-bank scoop (right of the core). */
   readonly lock: { readonly x: number; readonly y: number; readonly r: number; readonly feed: Vec2; readonly banks: number };
   /** Warp portal at the left orbit exit (zone 0). */
   readonly portal: { readonly x: number; readonly y: number; readonly r: number };
@@ -105,6 +120,7 @@ export interface DoorLayout {
 
 export type GamePhase = 'menu' | 'serve' | 'play' | 'drained' | 'warp' | 'over';
 export type ShotLight = 'none' | 'chain' | 'jackpot' | 'super' | 'lock' | 'root';
+export type ShotName = 'LO' | 'RAMP' | 'RO' | 'SCOOP' | 'CORE';
 
 export interface TrailSample { readonly x: number; readonly y: number; readonly speed: number }
 
@@ -119,6 +135,10 @@ export interface BallSnapshot {
   readonly speed: number;
   /** Lock-scoop suspense: 0 = free, else 0..1 through the hold (ball is frozen in the scoop). */
   readonly held: number;
+  /** Height of the ball above the playfield (0 = rolling on it; > 0 on a wireform). */
+  readonly z: number;
+  /** On a wireform (no physics contact). */
+  readonly riding: boolean;
   /** Oldest first, newest last; at most `visualConfig.trail.length` samples. */
   readonly trail: readonly TrailSample[];
 }
@@ -186,10 +206,16 @@ export interface TargetsSnapshot {
   readonly gate: { readonly id: 'gate'; readonly closed: boolean };
   readonly plunger: { readonly id: 'plunger'; readonly pull: number; readonly charge: number; readonly skillBand: { readonly lo: number; readonly hi: number }; /** Spring tension: 0 SOFT, 1 STD, 2 STIFF. */ readonly spring: number; readonly springName: string };
   readonly lanes: readonly { readonly id: string; readonly lit: boolean; readonly flash: number }[];
+  /** Drop targets: down, hit flash 0..1. */
+  readonly drops: { readonly down: readonly boolean[]; readonly flash: readonly number[] };
+  /** Left outlane kickback: lit (armed), flash 0..1 after it fired. */
+  readonly kickback: { readonly lit: boolean; readonly flash: number };
+  /** Left orbit spinner: angle (rad, about the axis across the lane), angular speed (rad/s). */
+  readonly spinner: { readonly angle: number; readonly speed: number };
 }
 
 export type LampState = 'off' | 'on' | 'blink';
-export type LampGroup = 'shot' | 'lane' | 'target' | 'rootkey' | 'lock' | 'mode' | 'save';
+export type LampGroup = 'shot' | 'lane' | 'target' | 'rootkey' | 'lock' | 'mode' | 'save' | 'kickback' | 'drop';
 
 /**
  * A playfield lamp (insert, lane light, mission lamp). `level` is the intended brightness this frame (0..1,
@@ -209,7 +235,8 @@ export interface LampSnapshot {
 }
 
 export type HitKind =
-  | 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt';
+  | 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt'
+  | 'drop' | 'kickback' | 'ramp';
 
 /** A visual hit event this frame (spark / ripple / flasher cue). Each is delivered in exactly one snapshot. */
 export interface HitEvent {
@@ -239,6 +266,8 @@ export interface FeedbackSnapshot {
   /** Tilt bob 0..1+ (warning at 0.7, TILT at 1). */
   readonly tiltLevel: number;
   readonly tiltWarning: boolean;
+  /** Plumb-bob warnings on this ball (the third tilts). */
+  readonly tiltWarnings: number;
   readonly tilted: boolean;
   readonly busted: boolean;
   /** Camera micro-shake: offset = dir * amp * cos(t * 75). */
@@ -250,8 +279,10 @@ export interface FeedbackSnapshot {
   /** Danger heartbeat (lock suspense / last-ball tension) 0..1. */
   readonly dangerPulse: number;
   readonly recentHitEvents: readonly HitEvent[];
-  readonly chain: { readonly count: number; readonly timeLeft: number; readonly litShot: 'LO' | 'RO' | 'CORE' };
-  readonly shots: { readonly LO: ShotLight; readonly RO: ShotLight; readonly CORE: ShotLight };
+  readonly chain: { readonly count: number; readonly timeLeft: number; readonly litShot: ShotName };
+  readonly shots: { readonly LO: ShotLight; readonly RAMP: ShotLight; readonly RO: ShotLight; readonly SCOOP: ShotLight; readonly CORE: ShotLight };
+  /** Shot combo: major shots in a row (`count`), the multiplier it pays (x1..x5) and the s left to extend it. */
+  readonly shotCombo: { readonly count: number; readonly mult: number; readonly timeLeft: number };
   readonly ballSave: { readonly active: boolean; readonly timeLeft: number };
   readonly skill: { readonly armed: boolean; readonly flash: number };
   readonly mode: 'none' | 'mb' | 'root' | 'dual';

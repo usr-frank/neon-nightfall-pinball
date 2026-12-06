@@ -1,7 +1,8 @@
 import {
   BUMPER, CANVAS_H, CHAIN, COMBO, CORE, FLIPPER, MIRROR_X, SLING, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, NUDGE, PAUSE_BTN, PLUNGER, ROOT, SKILL, W, WALLS, WARP,
-  ZONES, type Palette, type ShotId, DOOR, doorWalls,
+  ZONES, type Palette, type ShotId, DOOR, doorWalls, RAMP, DROPS, SPINNER, KICKBACK, POSTS,
 } from './constants';
+import { smoothPath } from './wirePath';
 import { MARQUEE_SPEED } from './sysop';
 import { dmdColumns } from './dmdfont';
 import { drawHazardStripes, drawSkyline, drawTraces } from './art';
@@ -13,6 +14,7 @@ import { sizeDomOverlays, stageScale } from './render/stage';
 import type { FaceSnapshot } from './face';
 import { FACE_H, FACE_W, faceKey, paintFace } from './faceArt';
 import { dualColor, perimeter } from './render/dualMeter';
+import { INSERTS, SHOT_LAMPS } from './render/snapshot';
 
 const LINK_BLUE = '#5b8cff';
 const DMD_COLS = 112;
@@ -34,26 +36,33 @@ function playfieldPath(c: CanvasRenderingContext2D): void {
 }
 
 /**
- * The overhead "backbone" wireform: a chrome wire bridge bolted to the arch rail on both sides, hanging above the
- * upper playfield. Purely visual (no collider): the ball rolls underneath it, and its shadow sitting well away from the
- * wires is what sells the height. Quadratic curve p0 -> c -> p1 in plan view; height (in SHADOW multiples) rises from
- * `h0` at the rail mounts to `h1` mid-span.
+ * The wireform ramps (visual side; the Table moves riding balls along the same smoothed paths): the ramp lead-in from
+ * the mouth over to the left orbit, the scoop's habitrail round the top arch, and the shared run down to the left
+ * inlane. No colliders: a riding ball is off the physics. The higher the wire, the further its shadow falls.
  */
 const WIRE = visualConfig.wireform;
 const BL = visualConfig.bloom;
-/** Point, unit normal and height of the wireform at t in [0, 1]. */
-function wireAt(t: number): { x: number; y: number; nx: number; ny: number; h: number } {
-  const { p0, c, p1 } = WIRE, u = 1 - t;
-  const dx = 2 * u * (c.x - p0.x) + 2 * t * (p1.x - c.x), dy = 2 * u * (c.y - p0.y) + 2 * t * (p1.y - c.y);
-  const l = Math.hypot(dx, dy) || 1;
-  return {
-    x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x, y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y,
-    nx: -dy / l, ny: dx / l, h: WIRE.h0 + (WIRE.h1 - WIRE.h0) * Math.sin(Math.PI * t),
-  };
-}
-const WIRE_STEPS = 64;
+interface WirePt { x: number; y: number; nx: number; ny: number; h: number; s: number }
+const wirePts = (ctrl: [number, number, number][]): WirePt[] => {
+  const pts = smoothPath(ctrl);
+  let s = 0;
+  return pts.map((p, i) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    if (i) s += Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]);
+    return { x: p[0], y: p[1], nx: -dy / l, ny: dx / l, h: p[2] * WIRE.heightK, s };
+  });
+};
+/** 0 = ramp lead-in, 1 = scoop habitrail, 2 = the shared run to the left inlane. */
+const WIRES: WirePt[][] = [wirePts(RAMP.lead), wirePts(RAMP.scoopLead), wirePts(RAMP.merge)];
 /** The band of the table the wireform layer covers: only this strip is baked and blitted each frame. */
-const WIRE_BAND = { y0: 18, y1: 42 };
+const WIRE_BAND = { y0: 12, y1: 114 };
+/** Point at arc length s along wire w (clamped). */
+function wireAt(w: WirePt[], s: number): WirePt {
+  let i = 1;
+  while (i < w.length - 1 && w[i].s < s) i++;
+  return w[i];
+}
 
 interface Drop { x: number; y: number; v: number; len: number; ch: string }
 interface Streak { a: number; s: number; o: number; l: number }
@@ -379,7 +388,7 @@ export class Renderer {
     this.wireShadow(c);
   }
 
-  /** The wireform's shadow: the higher the wire, the further (and softer) its shadow falls from it. */
+  /** The wireforms' shadow: the higher the wire, the further (and softer) its shadow falls from it. */
   private wireShadow(c: CanvasRenderingContext2D): void {
     c.save();
     playfieldPath(c);
@@ -389,41 +398,37 @@ export class Renderer {
     c.strokeStyle = 'rgba(0,0,0,0.5)';
     c.shadowColor = 'rgba(0,0,0,0.8)';
     c.shadowBlur = 1.2 * this.px;
-    c.lineWidth = 0.42;
-    for (const off of WIRE.rails) {
+    for (const w of WIRES) {
+      c.lineWidth = 0.42;
+      for (const off of WIRE.rails) {
+        c.beginPath();
+        w.forEach((p, i) => {
+          const x = p.x + p.nx * off + SHADOW.x * p.h, y = p.y + p.ny * off + SHADOW.y * p.h;
+          if (i) c.lineTo(x, y); else c.moveTo(x, y);
+        });
+        c.stroke();
+      }
+      c.lineWidth = 0.3;
       c.beginPath();
-      for (let i = 0; i <= WIRE_STEPS; i++) {
-        const p = wireAt(i / WIRE_STEPS);
-        const x = p.x + p.nx * off + SHADOW.x * p.h, y = p.y + p.ny * off + SHADOW.y * p.h;
-        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+      for (const p of this.wireTies(w)) {
+        const sx = SHADOW.x * p.h, sy = SHADOW.y * p.h;
+        c.moveTo(p.x - p.nx * 1.35 + sx, p.y - p.ny * 1.35 + sy);
+        c.lineTo(p.x + p.nx * 1.35 + sx, p.y + p.ny * 1.35 + sy);
       }
       c.stroke();
     }
-    c.lineWidth = 0.3;
-    c.beginPath();
-    for (const p of this.wireTies()) {
-      const sx = SHADOW.x * p.h, sy = SHADOW.y * p.h;
-      c.moveTo(p.x - p.nx * 1.35 + sx, p.y - p.ny * 1.35 + sy);
-      c.lineTo(p.x + p.nx * 1.35 + sx, p.y + p.ny * 1.35 + sy);
-    }
-    c.stroke();
     c.restore();
   }
 
-  /** Evenly spaced (by arc length) cross-tie positions along the wireform. */
-  private wireTies(): ReturnType<typeof wireAt>[] {
-    const pts: ReturnType<typeof wireAt>[] = [];
-    let prev = wireAt(0), acc = WIRE.tie * 0.5;
-    for (let i = 1; i <= 400; i++) {
-      const p = wireAt(i / 400);
-      acc += Math.hypot(p.x - prev.x, p.y - prev.y);
-      if (acc >= WIRE.tie && i < 396) { pts.push(p); acc = 0; }
-      prev = p;
-    }
+  /** Evenly spaced (by arc length) cross-tie positions along a wireform. */
+  private wireTies(w: WirePt[]): WirePt[] {
+    const pts: WirePt[] = [];
+    let next = WIRE.tie * 0.5;
+    for (const p of w) if (p.s >= next && p.s < w[w.length - 1].s - 1) { pts.push(p); next = p.s + WIRE.tie; }
     return pts;
   }
 
-  /** The wireform itself, baked once: chrome wires and cross-ties, a lit fibre in the centre wire, rail mounts. */
+  /** The wireforms, baked once: chrome wires and cross-ties, a lit fibre in the centre wire, the ramp's entry flap. */
   private buildOverhead(cv: HTMLCanvasElement, pal: Palette): void {
     const c = cv.getContext('2d')!;
     cv.width = Math.round(W * this.px);
@@ -431,80 +436,64 @@ export class Renderer {
     c.setTransform(this.px, 0, 0, this.px, 0, -WIRE_BAND.y0 * this.px);
     c.lineCap = 'round';
     c.lineJoin = 'round';
-    const rail = (off: number, dx = 0, dy = 0) => {
-      c.beginPath();
-      for (let i = 0; i <= WIRE_STEPS; i++) {
-        const p = wireAt(i / WIRE_STEPS);
-        const x = p.x + p.nx * off + dx, y = p.y + p.ny * off + dy;
-        if (i) c.lineTo(x, y); else c.moveTo(x, y);
+    for (const w of WIRES) {
+      const rail = (off: number, dx = 0, dy = 0) => {
+        c.beginPath();
+        w.forEach((p, i) => {
+          const x = p.x + p.nx * off + dx, y = p.y + p.ny * off + dy;
+          if (i) c.lineTo(x, y); else c.moveTo(x, y);
+        });
+      };
+      const ties = this.wireTies(w);
+      for (const [col, lw, dx, dy] of [['#04050b', 0.5, 0, 0], ['#7a85a8', 0.28, 0, 0], ['rgba(255,255,255,0.55)', 0.09, -0.06, -0.08]] as const) {
+        c.beginPath();
+        for (const p of ties) {
+          c.moveTo(p.x - p.nx * 1.35 + dx, p.y - p.ny * 1.35 + dy);
+          c.lineTo(p.x + p.nx * 1.35 + dx, p.y + p.ny * 1.35 + dy);
+        }
+        c.strokeStyle = col;
+        c.lineWidth = lw;
+        c.stroke();
       }
-    };
-    const ties = this.wireTies();
-    const tie = (p: ReturnType<typeof wireAt>, half: number, dx = 0, dy = 0) => {
-      c.moveTo(p.x - p.nx * half + dx, p.y - p.ny * half + dy);
-      c.lineTo(p.x + p.nx * half + dx, p.y + p.ny * half + dy);
-    };
-    // cross-ties (under the long wires): dark edge, chrome body, a lit top edge
-    for (const [col, w, dx, dy] of [['#04050b', 0.5, 0, 0], ['#7a85a8', 0.28, 0, 0], ['rgba(255,255,255,0.55)', 0.09, -0.06, -0.08]] as const) {
-      c.beginPath();
-      for (const p of ties) tie(p, 1.35, dx, dy);
-      c.strokeStyle = col;
-      c.lineWidth = w;
-      c.stroke();
-    }
-    // the centre wire sits lowest in the channel: darker, and it carries a lit fibre (the "backbone")
-    rail(0);
-    c.strokeStyle = '#04050b';
-    c.lineWidth = 0.5;
-    c.stroke();
-    rail(0);
-    c.strokeStyle = '#4b5577';
-    c.lineWidth = 0.3;
-    c.stroke();
-    rail(0);
-    this.neon(c, pal.primary, 0.12, 1.6);
-    // the two side wires: bright polished chrome
-    for (const off of [WIRE.rails[0], WIRE.rails[2]]) {
-      rail(off);
+      rail(0);
       c.strokeStyle = '#04050b';
-      c.lineWidth = 0.56;
+      c.lineWidth = 0.5;
       c.stroke();
-      rail(off);
-      c.strokeStyle = '#9aa6c8';
-      c.lineWidth = 0.36;
+      rail(0);
+      c.strokeStyle = '#4b5577';
+      c.lineWidth = 0.3;
       c.stroke();
-      rail(off, -0.07, -0.1);
-      c.strokeStyle = 'rgba(255,255,255,0.8)';
-      c.lineWidth = 0.1;
-      c.stroke();
-    }
-    // mounts: chrome brackets clamped onto the arch rail, two screws each
-    for (const t of [0, 1]) {
-      const p = wireAt(t);
-      const a = Math.atan2(p.ny, p.nx);
-      c.save();
-      c.translate(p.x, p.y);
-      c.rotate(a);
-      const g = c.createLinearGradient(-1.8, -1, 1.8, 1);
-      g.addColorStop(0, '#e8eeff');
-      g.addColorStop(0.5, '#5a6488');
-      g.addColorStop(1, '#c9d2ee');
-      c.fillStyle = '#04050b';
-      c.fillRect(-2, -1.25, 4, 2.5);
-      c.fillStyle = g;
-      c.fillRect(-1.8, -1.05, 3.6, 2.1);
-      for (const sx of [-1.15, 1.15]) {
-        c.fillStyle = '#1a1f33';
-        c.beginPath();
-        c.arc(sx, 0, 0.42, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = '#dfe6ff';
-        c.beginPath();
-        c.arc(sx - 0.1, -0.1, 0.2, 0, Math.PI * 2);
-        c.fill();
+      rail(0);
+      this.neon(c, pal.primary, 0.12, 1.6);
+      for (const off of [WIRE.rails[0], WIRE.rails[2]]) {
+        rail(off);
+        c.strokeStyle = '#04050b';
+        c.lineWidth = 0.56;
+        c.stroke();
+        rail(off);
+        c.strokeStyle = '#9aa6c8';
+        c.lineWidth = 0.36;
+        c.stroke();
+        rail(off, -0.07, -0.1);
+        c.strokeStyle = 'rgba(255,255,255,0.8)';
+        c.lineWidth = 0.1;
+        c.stroke();
       }
-      c.restore();
     }
+    // the ramp's entry flap: a chrome plate where the ball leaves the playfield
+    const p = WIRES[0][0];
+    c.save();
+    c.translate(p.x, p.y);
+    c.rotate(Math.atan2(p.ny, p.nx));
+    const g = c.createLinearGradient(0, -1.5, 0, 1.5);
+    g.addColorStop(0, '#e8eeff');
+    g.addColorStop(0.5, '#5a6488');
+    g.addColorStop(1, '#c9d2ee');
+    c.fillStyle = '#04050b';
+    c.fillRect(-3.4, -1.6, 6.8, 3.2);
+    c.fillStyle = g;
+    c.fillRect(-3.2, -1.4, 6.4, 2.8);
+    c.restore();
   }
 
   /** Raised guide rails: soft cast shadow, dark gunmetal body, lit top bevel, a neon light strip set into the rail. */
@@ -664,6 +653,7 @@ export class Renderer {
     this.drawGiDip(t);
     this.drawInserts(t, pal);
     this.drawGate(t, pal);
+    this.drawShotParts(t, pal);
 
     this.drawSlings(t, pal);
     this.drawBumpers(t);
@@ -681,6 +671,7 @@ export class Renderer {
     this.drawSave(t);
     this.drawBall(t, pal);
     this.drawWireform(t, pal);
+    this.drawBall(t, pal, true);
     this.drawFlashers(pal);
     this.fx.draw(c);
     this.drawPopups(t, pal);
@@ -775,8 +766,9 @@ export class Renderer {
     }
     this.packets = (this.packets + this.dt * (0.09 + Math.min(t.combo, 8) * 0.03)) % 1;
     c.fillStyle = pal.primary;
-    for (let i = 0; i < 4; i++) {
-      const p = wireAt((this.packets + i / 4) % 1);
+    for (let i = 0; i < 6; i++) {
+      const w = WIRES[i % 3], k = (this.packets + Math.floor(i / 3) / 2 + i * 0.17) % 1;
+      const p = wireAt(w, k * w[w.length - 1].s);
       c.globalAlpha = 0.35;
       c.fillRect(p.x - 0.8, p.y - 0.8, 1.6, 1.6);
       c.globalAlpha = 0.9;
@@ -1018,36 +1010,31 @@ export class Renderer {
 
   private drawInserts(t: Table, pal: Palette): void {
     const c = this.ctx;
-    const up = (x: number, y: number, s: number) => () => {
-      c.moveTo(x, y - s * 0.62);
-      c.lineTo(x - s * 0.58, y + s * 0.5);
-      c.lineTo(x + s * 0.58, y + s * 0.5);
-      c.closePath();
-    };
     const disc = (x: number, y: number, r: number) => () => c.arc(x, y, r, 0, Math.PI * 2);
 
-    // -- left orbit lane arrows: "shoot the flashing light". Chase toward the orbit when it is the lit shot,
-    //    the warp portal is lit, or a multiball jackpot waits there; flash on orbit passes
-    const stL = t.shotState('LO');
+    // -- shot arrows ("shoot the flashing light"): every strip points at its shot and chases toward it while the shot is
+    //    lit (the left orbit also for a lit portal / cache); the right orbit lights with the hit combo / overclock
     const leftLit = t.zone === 0 ? t.warpLit : t.jackpotLit;
-    const colL = stL !== 'none' ? this.stateColor(stL, pal) : pal.secondary;
-    for (let i = 0; i < 5; i++) {
-      const y = 90 - i * 6;
-      let lv = this.arrowBoost * Math.max(0, 1 - i * 0.12);
-      if (leftLit || stL !== 'none') lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 6)) * 0.55));
-      this.insert(up(4.2, y, 3), 4.2, y, 2.2, colL, lv, -i * 0.8);
-    }
-    // -- right lane arrows: chase toward the scoop when it is the lit shot / the lock is lit / a jackpot waits;
-    //    otherwise they light up with the hit combo (and chase while overclocked)
-    const stR = t.shotState('RO');
-    const comboLit = Math.min(4, Math.floor(t.combo / 2));
-    const colR = stR !== 'none' ? this.stateColor(stR, pal) : pal.primary;
-    for (let i = 0; i < 4; i++) {
-      const y = 92 - i * 6;
-      let lv = i < comboLit ? 0.9 : 0;
-      if (t.overclock) lv = Math.max(0, 1 - Math.abs(i - ((this.time * 5) % 5)) * 0.5);
-      if (stR !== 'none') lv = Math.max(lv, Math.max(0, 1 - Math.abs(i - ((this.time * 3.2) % 5)) * 0.55));
-      this.insert(up(75.8, y, 3), 75.8, y, 2.2, colR, lv, -i * 0.8);
+    const comboLit = Math.min(3, Math.floor(t.combo / 2));
+    for (const id of ['LO', 'RAMP', 'RO', 'SCOOP'] as const) {
+      const a = SHOT_LAMPS[id], st = t.shotState(id);
+      const col = st !== 'none' ? this.stateColor(st, pal) : id === 'LO' ? pal.secondary : pal.primary;
+      const rot = Math.atan2(a.dx, -a.dy);
+      for (let i = 0; i < a.n; i++) {
+        const x = a.x - a.dx * 5.5 * i, y = a.y - a.dy * 5.5 * i;
+        let lv = id === 'LO' ? this.arrowBoost * Math.max(0, 1 - i * 0.12) : 0;
+        if (id === 'RO') {
+          lv = a.n - 1 - i < comboLit ? 0.9 : 0;
+          if (t.overclock) lv = Math.max(0, 1 - Math.abs(i - ((this.time * 5) % (a.n + 1))) * 0.5);
+        }
+        if (st !== 'none' || (id === 'LO' && leftLit)) lv = Math.max(lv, Math.max(0, 1 - Math.abs((a.n - 1 - i) - ((this.time * 3.2) % (a.n + 1))) * 0.55));
+        const tri = () => {
+          const p = (px: number, py: number) => [x + px * Math.cos(rot) - py * Math.sin(rot), y + px * Math.sin(rot) + py * Math.cos(rot)] as const;
+          const [x0, y0] = p(0, -1.86), [x1, y1] = p(-1.74, 1.5), [x2, y2] = p(1.74, 1.5);
+          c.moveTo(x0, y0); c.lineTo(x1, y1); c.lineTo(x2, y2); c.closePath();
+        };
+        this.insert(tri, x, y, 2.2, col, lv, -i * 0.8);
+      }
     }
 
     // -- circular target badges: LINK charge (zone 1) / DATA-cache charge (zone 2)
@@ -1055,15 +1042,16 @@ export class Renderer {
       ? (t.warpLit ? 3 : Math.floor((t.warpCharge / t.warpNeed) * 3))
       : (t.jackpotLit ? 3 : Math.floor((t.jackpotHits / JACKPOT.hitsToLight) * 3));
     const labels = t.zone === 0 ? ['1', '2', '3'] : ['D', 'A', 'T'];
-    [31, 40, 49].forEach((x, i) => {
+    INSERTS.badges.x.forEach((x, i) => {
       const lit = i < filled;
       const col = lit ? pal.accent : pal.violet;
-      this.insert(disc(x, 110, 2.9), x, 110, 2.9, col, lit ? 0.85 + 0.15 * Math.sin(this.time * 6) : 0, i);
-      this.textCrisp(labels[i], x, 110.15, 2.3, lit ? '#06130a' : DIM, lit ? 'rgba(255,255,255,0.0)' : '#05060c');
+      const by = INSERTS.badges.y;
+      this.insert(disc(x, by, 2.9), x, by, 2.9, col, lit ? 0.85 + 0.15 * Math.sin(this.time * 6) : 0, i);
+      this.textCrisp(labels[i], x, by + 0.15, 2.3, lit ? '#06130a' : DIM, lit ? 'rgba(255,255,255,0.0)' : '#05060c');
     });
 
     // -- central status ring: combo meter; full ring = overclock
-    const cx = 40, cy = 96, R = 6.4, N = 20;
+    const cx = INSERTS.ring.x, cy = INSERTS.ring.y, R = INSERTS.ring.r, N = 20;
     const litN = t.overclock ? N : Math.min(N, Math.round((t.combo / COMBO.overclockAt) * N));
     const ringCol = t.overclock ? '#ffffff' : pal.primary;
     c.save();
@@ -1095,18 +1083,84 @@ export class Renderer {
     c.restore();
     if (litN > 0) this.bloom(cx, cy, R * 2.6, ringCol, 0.25 * (litN / N) + (t.overclock ? 0.2 : 0));
     this.textCrisp(`x${t.totalMult}`, cx, cy - 0.2, 3.4, t.overclock ? '#ffffff' : litN > 0 ? pal.primary : '#9fb0d8');
-    this.decal('MULT', cx, cy + R + 3.1, 1.5, pal.primary, t.overclock ? 0.75 + 0.25 * Math.sin(this.time * 9) : t.totalMult > 1 ? 0.8 : 0);
+    this.decal('MULT', INSERTS.mult.x, INSERTS.mult.y, 1.5, pal.primary, t.overclock ? 0.75 + 0.25 * Math.sin(this.time * 9) : t.totalMult > 1 ? 0.8 : 0);
 
     // -- "WARP" callout beside the left orbit
     if (t.zone === 0) {
       const pulse = 0.5 + 0.5 * Math.sin(this.time * 5);
-      this.decal('WARP', 10, 62, 2.4, pal.accent, t.warpLit ? 0.7 + 0.3 * pulse : 0);
+      this.decal('WARP', 14, 40, 2.4, pal.accent, t.warpLit ? 0.7 + 0.3 * pulse : 0);
     }
     this.drawLanes(t, pal);
     this.drawChain(t, pal);
   }
 
   // ---------- hardware ----------
+  /** Drop targets, the left-orbit spinner, the kickback, the outlane posts and the ramp's mouth. */
+  private drawShotParts(t: Table, pal: Palette): void {
+    const c = this.ctx;
+    // ramp mouth: a dark recess between its two guide walls, lit with the shot colour
+    const st = t.shotState('RAMP');
+    const mx = (RAMP.mouth.x0 + RAMP.mouth.x1) / 2;
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.55)';
+    c.beginPath();
+    c.moveTo(22, 74); c.lineTo(20.5, 60); c.lineTo(27.5, 58); c.lineTo(29, 72); c.closePath();
+    c.fill();
+    c.restore();
+    if (st !== 'none') this.bloom(mx, RAMP.mouth.enterY, 9, this.stateColor(st, pal), 0.25 + 0.15 * Math.sin(this.time * 7));
+    // drop targets: a lit face while up, a dark slot (and a flash) once knocked down
+    DROPS.targets.forEach((d, i) => {
+      c.save();
+      c.translate(d.x, d.y);
+      c.rotate(d.angle);
+      const down = t.drops[i];
+      if (down) {
+        c.fillStyle = '#05060c';
+        c.fillRect(-DROPS.halfLen, -0.3, DROPS.halfLen * 2, 0.6);
+      } else {
+        c.fillStyle = 'rgba(0,0,0,0.45)';
+        c.fillRect(-DROPS.halfLen + 0.3, -DROPS.halfThick + 0.5, DROPS.halfLen * 2, DROPS.halfThick * 2);
+        c.fillStyle = '#ffe95c';
+        c.fillRect(-DROPS.halfLen, -DROPS.halfThick, DROPS.halfLen * 2, DROPS.halfThick * 2);
+        c.fillStyle = 'rgba(255,255,255,0.6)';
+        c.fillRect(-DROPS.halfLen, -DROPS.halfThick, DROPS.halfLen * 2, 0.25);
+      }
+      c.restore();
+      if (t.dropFlash[i] > 0) this.bloom(d.x, d.y, 6, '#ffe95c', 0.6 * t.dropFlash[i]);
+    });
+    // spinner: a flat plate on a wire across the left orbit, its width follows the spin (cos of the angle)
+    const sw = Math.abs(Math.cos(t.spinnerAngle));
+    c.save();
+    c.strokeStyle = '#9aa6c8';
+    c.lineWidth = 0.25;
+    c.beginPath();
+    c.moveTo(SPINNER.x - SPINNER.halfW - 0.4, SPINNER.y);
+    c.lineTo(SPINNER.x + SPINNER.halfW + 0.4, SPINNER.y);
+    c.stroke();
+    c.fillStyle = sw > 0.5 ? '#c9d2ee' : '#5a6488';
+    c.fillRect(SPINNER.x - SPINNER.halfW, SPINNER.y - 0.9 * sw, SPINNER.halfW * 2, 1.8 * sw + 0.15);
+    c.restore();
+    if (Math.abs(t.spinnerOmega) > 4) this.bloom(SPINNER.x, SPINNER.y, 6, pal.secondary, Math.min(0.5, Math.abs(t.spinnerOmega) / 120));
+    // kickback: the plunger plate at the bottom of the left outlane + its arrow lamp
+    const ky = KICKBACK.sensorY + 6, kl = t.kickbackLit ? 0.75 + 0.25 * Math.sin(this.time * 8) : t.kickbackFlash;
+    c.fillStyle = '#2a3050';
+    c.fillRect(KICKBACK.x - 1.6, ky, 3.2, 1.2);
+    c.fillStyle = '#c9d2ee';
+    c.fillRect(KICKBACK.x - 1.4, ky - 0.5 - 2 * t.kickbackFlash, 2.8, 0.6);
+    this.insert(() => {
+      c.moveTo(KICKBACK.x + 0.2, 134); c.lineTo(KICKBACK.x - 1.4, 138); c.lineTo(KICKBACK.x + 1.8, 138); c.closePath();
+    }, KICKBACK.x + 0.2, 136, 2, pal.accent, kl, 0);
+    // rubber posts on the outlane dividers
+    for (const p of POSTS) {
+      c.fillStyle = '#05060c';
+      c.beginPath(); c.arc(p.x + 0.3, p.y + 0.5, p.r + 0.3, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#c9d2ee';
+      c.beginPath(); c.arc(p.x, p.y, p.r, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#ffffff';
+      c.beginPath(); c.arc(p.x - 0.3, p.y - 0.3, p.r * 0.35, 0, Math.PI * 2); c.fill();
+    }
+  }
+
   /** Slingshots: rubberised neon face band that flexes on impact, inner truss bracing, metal corner posts. */
   private drawSlings(t: Table, pal: Palette): void {
     const c = this.ctx;
@@ -1907,8 +1961,9 @@ export class Renderer {
   }
 
   /** Heavy chrome ball: neon trail, contact shadow, multi-stop metal, environment reflection, specular. */
-  private drawBall(t: Table, pal: Palette): void {
-    for (const b of t.balls) this.drawOneBall(t, pal, b);
+  /** Balls on the playfield (`riding` false) or up on the wireforms, drawn after the wires (`riding` true). */
+  private drawBall(t: Table, pal: Palette, riding = false): void {
+    for (const b of t.balls) if ((b.ride !== null) === riding) this.drawOneBall(t, pal, b);
   }
 
   private drawOneBall(t: Table, pal: Palette, ball: Ball): void {
@@ -1945,14 +2000,17 @@ export class Renderer {
       if (br < 0.05) return;
     }
 
-    // soft dark contact shadow on the glass, offset away from the overhead light
-    const sh = c.createRadialGradient(p.x + 0.55, p.y + 0.95, br * 0.2, p.x + 0.55, p.y + 0.95, br * 1.55);
+    // soft dark contact shadow on the glass, offset away from the overhead light (further when the ball rides a wire)
+    const lift = 1 + ball.rz * WIRE.heightK;
+    const sxo = SHADOW.x * lift, syo = SHADOW.y * lift;
+    br *= 1 + ball.rz * 0.025;
+    const sh = c.createRadialGradient(p.x + sxo, p.y + syo, br * 0.2, p.x + sxo, p.y + syo, br * 1.55);
     sh.addColorStop(0, 'rgba(0,0,0,0.6)');
     sh.addColorStop(0.6, 'rgba(0,0,0,0.28)');
     sh.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = sh;
     c.beginPath();
-    c.ellipse(p.x + 0.55, p.y + 0.95, br * 1.55, br * 1.3, 0, 0, Math.PI * 2);
+    c.ellipse(p.x + sxo, p.y + syo, br * 1.55, br * 1.3, 0, 0, Math.PI * 2);
     c.fill();
 
     const ballImg = this.artOn.ball ? art('pinball-chrome') : null;
@@ -2195,8 +2253,8 @@ export class Renderer {
     const c = this.ctx;
     const x = LOCK.x, y = LOCK.y;
     const live = t.zone === 0;
-    const open = live && t.lockLit && t.multi === 'none';
-    const st = t.shotState('RO');
+    const open = t.lockReady;
+    const st = t.shotState('SCOOP');
     const col = open ? pal.accent : st === 'none' ? pal.primary : this.stateColor(st, pal);
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
     const hold = t.holdProgress;
@@ -2298,7 +2356,7 @@ export class Renderer {
     });
     if (t.multi === 'root') {
       const k = Math.max(0, t.rootT / ROOT.duration);
-      const x0 = 24, w = 32, y = 19;
+      const x0 = 24, w = 32, y = INSERTS.keys.y;
       const col = k < 0.25 ? '#ff3b5c' : '#ff2bd6';
       this.bloom(40, y, 24, col, 0.18 + 0.1 * Math.sin(this.time * 9));
       this.textCrisp('ROOT ACCESS', 40, y - 3.4, 2.5, col);
@@ -2318,9 +2376,9 @@ export class Renderer {
     const on = [keys.lock, keys.core, keys.mainframe];
     const lbl = ['L', 'C', 'M'];
     const nOn = on.filter(Boolean).length;
-    this.decal('ROOT KEYS', 40, 16.4, 1.5, '#ffe95c', nOn === 3 ? 0.75 + 0.25 * Math.sin(this.time * 8) : nOn ? 0.6 : 0);
+    this.decal('ROOT KEYS', 40, INSERTS.keys.labelY, 1.5, '#ffe95c', nOn === 3 ? 0.75 + 0.25 * Math.sin(this.time * 8) : nOn ? 0.6 : 0);
     on.forEach((o, i) => {
-      const x = 34.5 + i * 5.5, y = 21;
+      const x = INSERTS.keys.x[i], y = INSERTS.keys.y;
       this.insert(() => c.arc(x, y, 2, 0, Math.PI * 2), x, y, 2, '#ffe95c', o ? 0.85 + 0.15 * Math.sin(this.time * 6 + i) : 0, i);
       this.textCrisp(lbl[i], x, y + 0.1, 1.9, o ? '#1a1300' : DIM, o ? 'rgba(0,0,0,0)' : '#05060c');
     });
@@ -2430,7 +2488,7 @@ export class Renderer {
 
   // ---------- backglass header ----------
   private dmdText(t: Table): { text: string; kind: AlertKind | 'idle'; flash: boolean; scrollT: number; color?: string } {
-    const name: Record<ShotId, string> = { LO: 'LEFT ORBIT', RO: 'RIGHT ORBIT', CORE: 'THE CORE' };
+    const name: Record<ShotId, string> = { LO: 'LEFT ORBIT', RAMP: 'THE RAMP', RO: 'RIGHT ORBIT', SCOOP: 'THE SCOOP', CORE: 'THE CORE' };
     if (t.alert) {
       const flash = t.alert.kind !== 'info' && t.alert.kind !== 'sysop' && t.alert.t < Math.min(1.6, t.alert.dur);
       return { text: t.alert.text, kind: t.alert.kind, flash, scrollT: t.alert.scroll ? t.alert.t : -1, color: t.alert.color };

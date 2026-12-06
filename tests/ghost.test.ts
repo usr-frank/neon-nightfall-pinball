@@ -1,7 +1,7 @@
 /** Saved replays: seed + input log reproduce a game exactly. Run with `npm test`. */
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Table } from '../src/table';
-import { GhostPlayer, GhostRecorder, demoGhost, parseGhost, quantDt, seeded } from '../src/ghost';
+import { GhostPlayer, GhostRecorder, demoGhost, parseGhost, quantDt, quantPull, seeded } from '../src/ghost';
 
 await RAPIER.init();
 let fails = 0;
@@ -22,7 +22,7 @@ for (let i = 0; i < 5400; i++) {
   if (i === 30) { rec.event(4); live.cycleSpring(); }
   if (i % 700 === 350) { const d = Math.floor(bot() * 3) - 1; rec.event(d + 2); live.nudge(d); }
   const b = live.balls[0];
-  const inp = { left: !!b && b.y > 132 && b.x < 40, right: !!b && b.y > 132 && b.x >= 40, plunger: false, pull: live.phase === 'serve' ? Math.min(1, (i % 90) / 60) : -1 };
+  const inp = { left: !!b && b.y > 132 && b.x < 40, right: !!b && b.y > 132 && b.x >= 40, plunger: false, pull: live.phase === 'serve' ? quantPull(Math.min(1, (i % 90) / 60)) : -1 }; // (Input quantises the pull)
   if (live.phase === 'serve' && i % 90 === 89) inp.pull = -1;
   const dt = quantDt(1 / 60 + (i % 5) * 0.0011);
   live.update(dt, inp);

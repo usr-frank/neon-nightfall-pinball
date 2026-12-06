@@ -5,9 +5,10 @@
  * which it drains into the snapshot so that every event reaches the renderer exactly once (the Canvas renderer
  * used to drain it itself). No physics body, collider or rule state is read through Rapier or written.
  */
+import { smoothPath } from '../wirePath';
 import {
   BUMPER, CORE, DOOR, doorWalls, FLIPPER, GAME, GATE, H, HAZARD, HEADER, JACKPOT, LOCK, MIRROR_X, NUDGE, PAUSE_BTN, PHYS, PLUNGER, ROOT, SKILL,
-  W, WALLS, WARP, ZONES, type Palette, type ShotId,
+  W, WALLS, WARP, ZONES, type Palette, type ShotId, RAMP, POSTS, DROPS, KICKBACK, SPINNER, SHOT_COMBO,
 } from '../constants';
 import type { FxEvent, ShotState, Table, TableInput } from '../table';
 import { visualConfig } from './visualConfig';
@@ -33,7 +34,9 @@ export function buildStaticLayout(table: Table): TableStaticLayout {
     id, pivot: v(id === 'left' ? FLIPPER.leftPivot : FLIPPER.rightPivot),
     length: FLIPPER.length, radius: FLIPPER.radius, restAngle: FLIPPER.restAngle, upAngle: FLIPPER.upAngle,
   });
-  const wf = visualConfig.wireform;
+  const wire = (id: 'ramp' | 'scoop' | 'merge', ctrl: [number, number, number][]) => ({
+    id, points: smoothPath(ctrl).map(([x, y, z]) => ({ x, y, z })),
+  });
   return freeze({
     width: W,
     height: H,
@@ -41,7 +44,12 @@ export function buildStaticLayout(table: Table): TableStaticLayout {
     playRight: MIRROR_X,
     ballRadius: PHYS.ballRadius,
     walls: WALLS.map((line) => line.map(([x, y]) => ({ x, y }))),
-    wireform: { p0: v(wf.p0), c: v(wf.c), p1: v(wf.p1) },
+    wires: [wire('ramp', RAMP.lead), wire('scoop', RAMP.scoopLead), wire('merge', RAMP.merge)],
+    rampMouth: { x: (RAMP.mouth.x0 + RAMP.mouth.x1) / 2, y: RAMP.mouth.enterY },
+    posts: POSTS.map((p) => ({ ...p })),
+    drops: DROPS.targets.map((d) => ({ x: d.x, y: d.y, angle: d.angle, halfLen: DROPS.halfLen, halfThick: DROPS.halfThick })),
+    kickback: { x: KICKBACK.x, y: KICKBACK.sensorY },
+    spinner: { x: SPINNER.x, y: SPINNER.y, halfW: SPINNER.halfW },
     flippers: [fl('left'), fl('right')],
     slings: table.slings.map((s, i) => ({
       id: i === 0 ? 'sling-left' as const : 'sling-right' as const,
@@ -49,7 +57,7 @@ export function buildStaticLayout(table: Table): TableStaticLayout {
       face: [v(s.a), v(s.b)] as const,
       normal: { x: s.nx, y: s.ny },
     })),
-    core: { x: CORE.x, y: CORE.y, hull: CORE.hull.map((p) => ({ x: CORE.x + p.x, y: CORE.y + p.y })) },
+    core: { x: CORE.x, y: CORE.y, hull: CORE.hull.map((p) => ({ x: CORE.x + p.x, y: CORE.y + p.y })), angle: (CORE.angle * Math.PI) / 180 },
     lock: { x: LOCK.x, y: LOCK.y, r: LOCK.r, feed: v(LOCK.feed), banks: LOCK.banks },
     portal: { x: WARP.hole.x, y: WARP.hole.y, r: WARP.hole.r },
     jackpot: { x: JACKPOT.x, y: JACKPOT.y, r: JACKPOT.r },
@@ -82,7 +90,7 @@ export function buildStaticLayout(table: Table): TableStaticLayout {
 /** How big each kind of moment is (0..1), for bloom / shake / particle budgets in the renderer. */
 const INTENSITY: Record<HitKind, number> = {
   sling: 0.3, orbit: 0.35, bumper: 0.5, core: 0.6, release: 0.5, lock: 0.75, skill: 0.85, warp: 0.9,
-  breach: 0.9, tilt: 0.8, jackpot: 1, knock: 1,
+  breach: 0.9, tilt: 0.8, jackpot: 1, knock: 1, drop: 0.45, kickback: 0.8, ramp: 0.6,
 };
 
 function shotColor(st: ShotState, pal: Palette): string {
@@ -97,7 +105,27 @@ function shotColor(st: ShotState, pal: Palette): string {
   }
 }
 
-const SHOT_NAME: Record<ShotId, string> = { LO: 'LEFT ORBIT', RO: 'RIGHT ORBIT', CORE: 'THE CORE' };
+const SHOT_NAME: Record<ShotId, string> = { LO: 'LEFT ORBIT', RAMP: 'THE RAMP', RO: 'RIGHT ORBIT', SCOOP: 'THE SCOOP', CORE: 'THE CORE' };
+
+/**
+ * Centre inserts below the core, shared by both renderers: the multiplier / combo ring, its MULT decal, the ROOT KEYS
+ * row (label under the keys) and the 1-2-3 / D-A-T badge row. The upper arch is taken by the bumpers and the habitrail.
+ */
+export const INSERTS = {
+  ring: { x: 40, y: 89, r: 6.4 },
+  mult: { x: 40, y: 99.4 },
+  keys: { x: [34.5, 40, 45.5], y: 104.2, labelY: 108.2 },
+  badges: { x: [31, 40, 49], y: 114 },
+} as const;
+
+/** Shot arrow strips: anchor (the arrow nearest the shot), arrow count, direction the arrows point. */
+export const SHOT_LAMPS: Record<ShotId, { x: number; y: number; n: number; dx: number; dy: number }> = {
+  LO: { x: 15.5, y: 88, n: 3, dx: -0.45, dy: -0.89 },
+  RAMP: { x: 25.4, y: 79, n: 3, dx: -0.1, dy: -1 },
+  CORE: { x: 40, y: 77.5, n: 1, dx: 0, dy: -1 },
+  SCOOP: { x: 59, y: 66, n: 2, dx: 0.45, dy: -0.89 },
+  RO: { x: 64.5, y: 88, n: 3, dx: 0.45, dy: -0.89 },
+};
 
 /** The DMD status line (same rules as the Canvas renderer's dmdText; idle lines cycle on the game clock). */
 function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
@@ -121,11 +149,11 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   if (t.multi === 'root') return o(`ROOT ACCESS ${t.rootT.toFixed(1)}S`, 'jackpot', t.rootT < 8);
   if (t.multi === 'mb') {
     return t.mbSuper
-      ? o('SUPER JACKPOT: SHOOT THE CORE', 'jackpot', true)
+      ? o('SUPER JACKPOT: SHOOT THE SCOOP', 'jackpot', true)
       : o(`JACKPOT ${t.jackpotValue * t.totalMult}  SHOOT LIT ARROWS`, 'jackpot');
   }
   if (t.multi === 'dual') return o('DUAL LINK X2  TWO BALLS', 'jackpot');
-  if (t.zone === 0 && t.lockLit) return o('>> RIGHT ORBIT: LOCK LIT', 'warp');
+  if (t.lockReady) return o('>> SCOOP: LOCK IS LIT', 'warp');
   if (t.zone === 0 && t.warpLit) return o('<< SHOOT LEFT ORBIT', 'warp');
   if (t.zone === 0 && t.doorLit && t.multi === 'none') return o('DOOR OPEN: ROLL THE MIDDLE W', 'warp');
   if (t.overclock) return o('OVERCLOCK X2', 'good');
@@ -135,6 +163,7 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   const items = [
     t.chain > 0 ? `CHAIN X${t.chain} NEXT ${SHOT_NAME[t.litShot]}` : `SHOOT ${SHOT_NAME[t.litShot]}`,
     `LINK ${t.warpCharge}/${t.warpNeed}  CORE ${t.coreProgress}/3  MEM ${t.locks}/3`,
+    t.kickbackLit ? 'KICKBACK ARMED' : `DROPS ${t.drops.filter(Boolean).length}/3: LIGHT LOCK`,
     nKeys ? `ROOT KEYS ${nKeys}/3` : 'NET-LINK 56K',
     `DUAL LINK IN ${Math.ceil(Math.max(0, t.dualNeed - t.dualT))}S`,
   ];
@@ -273,6 +302,8 @@ export class SnapshotBuilder {
       radius: PHYS.ballRadius,
       speed: Math.hypot(b.vx, b.vy),
       held: b.held > 0 ? 1 - b.held / b.heldDur : 0,
+      z: b.rz,
+      riding: b.ride !== null,
       trail: b.trail.slice(-trailLen).map((p) => ({ x: p.x, y: p.y, speed: p.speed })),
     }));
 
@@ -296,7 +327,9 @@ export class SnapshotBuilder {
       ...s, color: pal.secondary, flash: t.slings[i]?.flash ?? 0, lastHitMs: this.slingHit[i],
     }));
 
-    const shots = { LO: t.shotState('LO'), RO: t.shotState('RO'), CORE: t.shotState('CORE') } as const;
+    const shots = {
+      LO: t.shotState('LO'), RAMP: t.shotState('RAMP'), RO: t.shotState('RO'), SCOOP: t.shotState('SCOOP'), CORE: t.shotState('CORE'),
+    } as const;
     const saveLeft = Math.max(0, t.ballSaveUntil - t.clock);
 
     const snap: RenderSnapshot = {
@@ -316,13 +349,16 @@ export class SnapshotBuilder {
           id: 'core', x: CORE.x, y: CORE.y, hull: this.layout.core.hull,
           progress: t.coreProgress, hitsPerLock: CORE.hitsPerLock, flash: t.coreFlash, lastHitMs: this.coreHit,
         },
-        lock: { id: 'lock', lit: t.zone === 0 && t.lockLit && t.multi === 'none', locks: t.locks, holding: t.holding, holdProgress: t.holdProgress },
+        lock: { id: 'lock', lit: t.lockReady, locks: t.locks, holding: t.holding, holdProgress: t.holdProgress },
         portal: { id: 'portal', active: t.zone === 0, lit: t.warpLit, charge: t.warpCharge, need: t.warpNeed },
         jackpot: { id: 'jackpot', active: t.zone === 1, lit: t.jackpotLit, hits: t.jackpotHits, hitsToLight: JACKPOT.hitsToLight },
         hazard: { id: 'firewall', active: t.zone === 1, x: t.hazardX },
         gate: { id: 'gate', closed: t.gateClosed },
         plunger: { id: 'plunger', pull: t.plungerPull, charge: t.charge, skillBand: { lo: t.skillBand.lo, hi: t.skillBand.hi }, spring: t.spring, springName: t.springName },
         lanes: SKILL.laneX.map((_, i) => ({ id: `lane-${i}`, lit: t.lanes[i], flash: t.laneFlash[i] })),
+        drops: { down: [...t.drops], flash: [...t.dropFlash] },
+        kickback: { lit: t.kickbackLit, flash: t.kickbackFlash },
+        spinner: { angle: t.spinnerAngle, speed: t.spinnerOmega },
       },
       lamps: this.gateLamps(this.lamps(t, pal, shots, saveLeft), t.phase),
       feedback: {
@@ -335,6 +371,7 @@ export class SnapshotBuilder {
         ballsLeft: t.ballsLeft,
         tiltLevel: t.tilt,
         tiltWarning: !t.tilted && t.tilt >= NUDGE.warnAt,
+        tiltWarnings: t.tiltWarnings,
         tilted: t.tilted,
         busted: t.busted,
         cameraShake: { dx: t.shakeDx, dy: t.shakeDy, amp: t.shakeAmp },
@@ -344,6 +381,7 @@ export class SnapshotBuilder {
         recentHitEvents: fx,
         chain: { count: t.chain, timeLeft: t.chainT, litShot: t.litShot },
         shots,
+        shotCombo: { count: t.shotCombo, mult: t.comboMult, timeLeft: Math.max(0, SHOT_COMBO.window - (t.clock - (t as unknown as { shotComboAt: number }).shotComboAt)) },
         ballSave: { active: saveLeft > 0, timeLeft: saveLeft },
         skill: { armed: t.skillArmed, flash: t.skillFlash },
         mode: t.multi,
@@ -425,14 +463,18 @@ export class SnapshotBuilder {
     };
     const gold = visualConfig.palette.gold;
 
-    // shot arrows (anchor = the arrow nearest the shot); the left orbit also chases for a lit portal / cache
+    // shot arrows (anchor = the arrow nearest the shot, see SHOT_LAMPS); the left orbit also chases for a lit portal / cache
     const leftLit = t.zone === 0 ? t.warpLit : t.jackpotLit;
-    lamp('shot-LO', 'shot', 4.2, 66, shots.LO !== 'none' ? shotColor(shots.LO, pal) : pal.secondary,
-      shots.LO !== 'none' || leftLit ? 'blink' : 'off', 3.2 / 6);
-    lamp('shot-RO', 'shot', 75.8, 74, shots.RO !== 'none' ? shotColor(shots.RO, pal) : pal.primary,
-      shots.RO !== 'none' || t.overclock ? 'blink' : 'off', shots.RO !== 'none' ? 3.2 / 5 : 1);
-    lamp('shot-CORE', 'shot', CORE.x, CORE.y - 7, shots.CORE !== 'none' ? shotColor(shots.CORE, pal) : pal.primary,
-      shots.CORE !== 'none' ? 'blink' : 'off', 2);
+    const shotLamp = (id: ShotId, extra: boolean, rate: number): void => {
+      const a = SHOT_LAMPS[id];
+      lamp(`shot-${id}`, 'shot', a.x, a.y, shots[id] !== 'none' ? shotColor(shots[id], pal) : id === 'LO' ? pal.secondary : pal.primary,
+        shots[id] !== 'none' || extra ? 'blink' : 'off', shots[id] !== 'none' ? 3.2 / a.n : rate);
+    };
+    shotLamp('LO', leftLit, 3.2 / 3);
+    shotLamp('RAMP', false, 1);
+    shotLamp('RO', t.overclock, 1);
+    shotLamp('SCOOP', false, 1);
+    shotLamp('CORE', false, 2);
 
     // WWW rollover lanes: lit when rolled, all blinking while the skill shot is armed
     SKILL.laneX.forEach((x, i) => {
@@ -447,25 +489,29 @@ export class SnapshotBuilder {
     const filled = t.zone === 0
       ? (t.warpLit ? 3 : Math.floor((t.warpCharge / t.warpNeed) * 3))
       : (t.jackpotLit ? 3 : Math.floor((t.jackpotHits / JACKPOT.hitsToLight) * 3));
-    [31, 40, 49].forEach((x, i) => lamp(`target-${i}`, 'target', x, 110, i < filled ? pal.accent : pal.violet, i < filled ? 'on' : 'off'));
+    INSERTS.badges.x.forEach((x, i) => lamp(`target-${i}`, 'target', x, INSERTS.badges.y, i < filled ? pal.accent : pal.violet, i < filled ? 'on' : 'off'));
 
     // ROOT keys (L / C / M), or the ROOT ACCESS timer lamp while the mode runs
     const k = t.rootKeys;
-    [k.lock, k.core, k.mainframe].forEach((on, i) => lamp(`rootkey-${'LCM'[i]}`, 'rootkey', 34.5 + i * 5.5, 21, gold, on ? 'on' : 'off'));
+    [k.lock, k.core, k.mainframe].forEach((on, i) => lamp(`rootkey-${'LCM'[i]}`, 'rootkey', INSERTS.keys.x[i], INSERTS.keys.y, gold, on ? 'on' : 'off'));
 
     // memory banks: filled ones on, the next one blinks while the lock is open
-    const lockOpen = t.zone === 0 && t.lockLit && t.multi === 'none';
+    const lockOpen = t.lockReady;
     for (let i = 0; i < LOCK.banks; i++) {
       const st: LampState = i < t.locks ? 'on' : lockOpen && i === t.locks ? 'blink' : 'off';
-      lamp(`lock-${i}`, 'lock', LOCK.x - 3 + i * 3, LOCK.y + 7, pal.accent, st, 7 / (Math.PI * 2));
+      lamp(`lock-${i}`, 'lock', LOCK.x + 5.5, LOCK.y - 3 + i * 3, pal.accent, st, 7 / (Math.PI * 2));
     }
 
     // mode callouts
-    if (t.zone === 0) lamp('mode-warp', 'mode', 10, 62, pal.accent, t.warpLit ? 'blink' : 'off', 5 / (Math.PI * 2));
+    if (t.zone === 0) lamp('mode-warp', 'mode', 14, 40, pal.accent, t.warpLit ? 'blink' : 'off', 5 / (Math.PI * 2));
     else lamp('mode-jackpot', 'mode', JACKPOT.x, JACKPOT.y, visualConfig.palette.shot.jackpot, t.jackpotLit ? 'blink' : 'off', 1);
-    lamp('mode-mult', 'mode', 40, 105.5, pal.primary, t.overclock ? 'blink' : t.totalMult > 1 ? 'on' : 'off', 9 / (Math.PI * 2));
-    lamp('mode-root', 'mode', 40, 19, visualConfig.palette.shot.root, t.multi === 'root' ? (t.rootT / ROOT.duration < 0.25 ? 'blink' : 'on') : 'off', 9 / (Math.PI * 2));
+    lamp('mode-mult', 'mode', INSERTS.mult.x, INSERTS.mult.y, pal.primary, t.overclock ? 'blink' : t.totalMult > 1 ? 'on' : 'off', 9 / (Math.PI * 2));
+    lamp('mode-root', 'mode', 40, INSERTS.keys.y, visualConfig.palette.shot.root, t.multi === 'root' ? (t.rootT / ROOT.duration < 0.25 ? 'blink' : 'on') : 'off', 9 / (Math.PI * 2));
 
+    // the kickback's lamp in the left outlane (blinks once armed), the drop bank's three lamps in front of the targets
+    lamp('kickback', 'kickback', KICKBACK.x + 0.2, 136, pal.accent, t.kickbackLit ? 'blink' : t.kickbackFlash > 0 ? 'on' : 'off', 2.5,
+      t.kickbackLit ? undefined : t.kickbackFlash);
+    DROPS.targets.forEach((d, i) => lamp(`drop-${i}`, 'drop', d.x + 4.2, d.y + 2.1, gold, t.drops[i] ? 'on' : 'off'));
     // ball save (zone 0): blinks, faster in its last 2 s
     if (t.zone === 0) lamp('save', 'save', 40, 146.5, gold, saveLeft > 0 ? 'blink' : 'off', saveLeft < 2 ? 5 : 2);
     return out;

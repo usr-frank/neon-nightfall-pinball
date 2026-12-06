@@ -38,6 +38,8 @@ import { sizeDomOverlays, stageScale } from './stage';
 import type { HitEvent, LampSnapshot, PinballRenderer, RenderSnapshot, TableStaticLayout } from './types';
 import { FACE_H, FACE_W, faceKey, paintFace } from '../faceArt';
 import { dualColor, perimeter } from './dualMeter';
+import { INSERTS, SHOT_LAMPS } from './snapshot';
+import { wireNormals, type WireN } from './wires';
 
 const SHADOW = { x: 0.55, y: 0.95 }; // the one light rig shared with the Canvas renderer
 const TEXT_SS = 6; // Text is rasterised at TEXT_SS px per world unit (x renderer resolution), then scaled down
@@ -202,6 +204,10 @@ export class PixiPinballRenderer implements PinballRenderer {
   /** The wireform's flat shadow and body (hidden once the 3D renderer draws and shadows the real one). */
   private rampShadow: Graphics | null = null;
   private ramp: Graphics | null = null;
+  /** Drop targets, spinner, kickback plate, outlane posts (flat; hidden once the 3D hardware draws them). */
+  private shotParts: {
+    drops: { face: Container; glow: Sprite }[]; spinner: Graphics; spinGlow: Sprite; kick: Graphics; kickGlow: Sprite; posts: Graphics;
+  } | null = null;
   private tableAo = false;
   private snapLayout: TableStaticLayout | null = null;
   /** Animated Blender backglass behind the header (backglass.ts); the flat panel until `backglass*` decode. */
@@ -384,6 +390,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateApron(s, pal);
     this.updateDoor(s);
     this.updateStructure(s, pal);
+    this.updateShotParts(s, pal);
     this.updateEmissive(s, pal);
     this.updateHero(s, pal);
     this.updateBalls(s);
@@ -454,6 +461,11 @@ export class PixiPinballRenderer implements PinballRenderer {
     if (hp) hp.core.mesh.visible = hp.scoop.mesh.visible = hp.turbine.mesh.visible = hp.plunger.mesh.visible = false;
     if (hg) hg.core.visible = hg.plunger.visible = false;
     if (this.ramp) this.ramp.visible = false;
+    const sp = this.shotParts;
+    if (sp) {
+      sp.spinner.visible = sp.kick.visible = sp.posts.visible = false;
+      for (const d of sp.drops) d.face.visible = false;
+    }
     for (const fl of this.flashers) fl.dome.visible = fl.lit.visible = false; // the glow and the playfield wash stay
   }
 
@@ -665,7 +677,8 @@ export class PixiPinballRenderer implements PinballRenderer {
     ao.rect(L.playRight, 52, L.width - L.playRight, L.drainY - 52).fill({ color: 0x000000, alpha: 0.35 });
     bg.addChild(ao);
     // the ramp's shadow falls further away (it is higher); its own Graphics so the 3D pass can replace it
-    this.rampShadow = this.rampPath(L, new Graphics(), 2.6, 3.2).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
+    this.rampShadow = new Graphics();
+    for (const w of wireNormals(L)) this.rampPath(this.rampShadow, w, 0, 0.5).stroke({ width: 3.6, color: 0x000000, alpha: 0.22 });
     bg.addChild(this.rampShadow);
     bg.addChild(this.poolLayer); // light pools sit on the lacquer, under the bumper shadows and the GI dip
     for (let i = 0; i < 4; i++) {
@@ -680,21 +693,22 @@ export class PixiPinballRenderer implements PinballRenderer {
 
     // ---------- insertLayer: static print + multiplier pads (lamps are added as they appear)
     const keysLabel = text('ROOT KEYS', 1.5, '#ffe95c');
-    keysLabel.position.set(40, 16.4);
+    keysLabel.position.set(40, INSERTS.keys.labelY);
     insert.addChild(keysLabel);
     // ROOT ACCESS countdown (replaces the keys while the wizard mode runs)
     const rRoot = new Container();
-    const rLabel = text('ROOT ACCESS', 2.5, '#ffffff'); rLabel.position.set(40, 15.6);
-    const rBack = new Graphics().rect(24, 19, 32, 1.8).fill({ color: 0x05070f, alpha: 0.85 });
-    const rBar = new Graphics().rect(0, 0, 1, 1.4).fill({ color: 0xffffff }); rBar.position.set(24.2, 19.2);
-    const rTime = text('', 2.4, '#ffffff'); rTime.position.set(40, 23.4);
+    const ky = INSERTS.keys.y;
+    const rLabel = text('ROOT ACCESS', 2.5, '#ffffff'); rLabel.position.set(40, ky - 3.4);
+    const rBack = new Graphics().rect(24, ky, 32, 1.8).fill({ color: 0x05070f, alpha: 0.85 });
+    const rBar = new Graphics().rect(0, 0, 1, 1.4).fill({ color: 0xffffff }); rBar.position.set(24.2, ky + 0.2);
+    const rTime = text('', 2.4, '#ffffff'); rTime.position.set(40, ky + 4.4);
     rRoot.addChild(rLabel, rBack, rBar, rTime);
     rRoot.visible = false;
     insert.addChild(rRoot);
     const rGlow = sprite(this.tex.glowSprite, emissive, { add: true, visible: false });
-    rGlow.position.set(40, 19); rGlow.setSize(48, 30);
+    rGlow.position.set(40, ky); rGlow.setSize(48, 30);
     this.root = { keysLabel, root: rRoot, label: rLabel, bar: rBar, time: rTime, timeVal: '', glow: rGlow };
-    const mx = 40, my = 96, R = 6.4, N = 20;
+    const mx = INSERTS.ring.x, my = INSERTS.ring.y, R = INSERTS.ring.r, N = 20;
     const ringBack = new Graphics().circle(mx, my, R + 1.1).fill({ color: 0x05070f, alpha: 0.7 });
     insert.addChild(ringBack);
     for (let i = 0; i < N; i++) {
@@ -779,28 +793,34 @@ export class PixiPinballRenderer implements PinballRenderer {
     // core tower: gunmetal hull, crack stages, LED column
     const hull = L.core.hull.flatMap((p) => [p.x, p.y]);
     const coreBody = new Graphics().poly(hull).fill({ color: 0x141a2b }).stroke({ width: 0.35, color: 0x8d9ab8 });
-    const cx = L.core.x, cy = L.core.y;
-    coreBody.rect(cx - 3, cy - 0.5, 6, 4.6).fill({ color: 0x0a0d18 }).stroke({ width: 0.15, color: 0x3c4766 }); // server bay
-    for (let i = 0; i < 4; i++) coreBody.rect(cx - 2.6, cy + 0.1 + i * 1.1, 5.2, 0.6).fill({ color: 0x232b44 });
-    coreBody.moveTo(cx, cy - 5).lineTo(cx + 4.6, cy - 1.4).stroke({ width: 0.25, color: 0xe6eeff, alpha: 0.8 }); // lit rim
+    const cx = L.core.x, cy = L.core.y, ca = L.core.angle;
+    // details in the tower's own frame (it stands rotated by `ca`)
+    const det = new Graphics();
+    det.rect(-2.8, -1.2, 5.6, 3.6).fill({ color: 0x0a0d18 }).stroke({ width: 0.15, color: 0x3c4766 }); // server bay
+    for (let i = 0; i < 4; i++) det.rect(-2.4, -1 + i * 0.85, 4.8, 0.5).fill({ color: 0x232b44 });
+    det.moveTo(0, -6.2).lineTo(4.5, -1.7).stroke({ width: 0.25, color: 0xe6eeff, alpha: 0.8 }); // lit rim
+    det.position.set(cx, cy); det.rotation = ca;
+    coreBody.addChild(det);
     structure.addChild(coreBody);
     const cracks: Graphics[] = [];
     const crackLines = [
-      [[cx - 1, cy - 3.4], [cx - 0.2, cy - 2.2], [cx - 1.4, cy - 1], [cx - 0.6, cy + 0.2]],
-      [[cx + 1.6, cy - 2.6], [cx + 0.8, cy - 1.4], [cx + 2.2, cy - 0.2], [cx + 1.4, cy + 1.4]],
-      [[cx - 3.6, cy - 0.8], [cx - 2.4, cy - 0.2], [cx - 3, cy + 1.2], [cx + 3.4, cy - 0.6]],
+      [[-1, -3.4], [-0.2, -2.2], [-1.4, -1], [-0.6, 0.2]],
+      [[1.6, -2.6], [0.8, -1.4], [2.2, -0.2], [1.4, 1.4]],
+      [[-3.6, -0.8], [-2.4, -0.2], [-3, 1.2], [3.4, -0.6]],
     ];
     for (const pts of crackLines) {
       const g = new Graphics().moveTo(pts[0][0], pts[0][1]);
       for (const [x, y] of pts.slice(1)) g.lineTo(x, y);
       g.stroke({ width: 0.22, color: 0xff3b5c, join: 'miter' });
+      g.position.set(cx, cy); g.rotation = ca;
       g.visible = false;
       emissive.addChild(g);
       cracks.push(g);
     }
     const leds: Graphics[] = [];
     for (let i = 0; i < 3; i++) {
-      const g = new Graphics().circle(cx - 3.9 + i * 0, cy + 0.6 + i * 1.3, 0.38).fill({ color: 0xffffff });
+      const g = new Graphics().circle(-3.9, -1.2 + i * 1.1, 0.38).fill({ color: 0xffffff });
+      g.position.set(cx, cy); g.rotation = ca;
       emissive.addChild(g);
       leds.push(g);
     }
@@ -921,17 +941,20 @@ export class PixiPinballRenderer implements PinballRenderer {
 
     // translucent upper ramp (the wireform bridge) with crisp rim highlights
     const ramp = new Graphics();
-    this.rampBand(L, ramp, 1.9).fill({ color: 0x9fc4ff, alpha: 0.09 });
-    this.rampPath(L, ramp, 0, 0, -1.9).stroke({ width: 0.22, color: 0xffffff, alpha: 0.75 });
-    this.rampPath(L, ramp, 0, 0, 1.9).stroke({ width: 0.22, color: 0xb9c8ea, alpha: 0.55 });
-    this.rampPath(L, ramp, 0, 0, 0).stroke({ width: 0.12, color: 0xffffff, alpha: 0.35 });
-    // ties
-    const wf = L.wireform;
-    for (let t = 0.06; t < 0.97; t += 0.075) {
-      const p = qAt(wf, t);
-      ramp.moveTo(p.x + p.nx * 2.1, p.y + p.ny * 2.1).lineTo(p.x - p.nx * 2.1, p.y - p.ny * 2.1);
+    for (const w of wireNormals(L)) {
+      this.rampBand(ramp, w, 1.9).fill({ color: 0x9fc4ff, alpha: 0.09 });
+      this.rampPath(ramp, w, -1.9).stroke({ width: 0.22, color: 0xffffff, alpha: 0.75 });
+      this.rampPath(ramp, w, 1.9).stroke({ width: 0.22, color: 0xb9c8ea, alpha: 0.55 });
+      this.rampPath(ramp, w, 0).stroke({ width: 0.12, color: 0xffffff, alpha: 0.35 });
+      // ties every 3.4 u
+      for (let next = 1.7, i = 0; i < w.length; i++) {
+        const p = w[i];
+        if (p.s < next || p.s > w[w.length - 1].s - 1) continue;
+        next = p.s + 3.4;
+        ramp.moveTo(p.x + p.nx * 2.1, p.y + p.ny * 2.1).lineTo(p.x - p.nx * 2.1, p.y - p.ny * 2.1);
+      }
+      ramp.stroke({ width: 0.2, color: 0xc9d4ee, alpha: 0.5 });
     }
-    ramp.stroke({ width: 0.2, color: 0xc9d4ee, alpha: 0.5 });
 
     // flippers: shadow (bg), pearl bat + rubber ring (structure), held glow (emissive)
     for (const f of L.flippers) {
@@ -955,6 +978,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     }
     structure.addChild(ramp); // above the flippers / bumpers: it is an overhead part
     this.ramp = ramp;
+    this.buildShotParts(L);
 
     // flasher domes
     for (const fl of FLASHERS) {
@@ -1161,7 +1185,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       };
       const coreFrames = A.core.map((f, i) => atlasFrame(glow, f, `nnp.hero.coreGlow${i}`));
       this.heroGlow = {
-        core: gs(coreFrames[0], 12, 12),
+        core: gs(coreFrames[0], 14, 14),
         coreFrames,
         plunger: gs(atlasFrame(glow, A.plunger, 'nnp.hero.plungerGlow'), 10, 6),
       };
@@ -1264,15 +1288,16 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.heroStage = stage;
       hp.core.frame(HERO_ATLAS.core[stage]);
       hg.core.texture = hg.coreFrames[stage];
-      hg.core.setSize(12, 12);
+      hg.core.setSize(14, 14);
     }
-    hp.core.set(L.core.x, L.core.y, 0);
+    hp.core.set(L.core.x, L.core.y, L.core.angle);
     hp.scoop.set(L.lock.x, L.lock.y, 0);
     hp.turbine.set(L.lock.x, L.lock.y, this.lock.turbine.rotation);
     const top = pl.restTop + pg.pull;
     hp.plunger.set(pl.x, top + pl.halfH, 0);
     const flicker = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
     hg.core.position.set(L.core.x, L.core.y);
+    hg.core.rotation = L.core.angle;
     hg.core.visible = stage > 0;
     hg.core.tint = stage >= 3 ? mix(0xff3b1f, 0xffd07a, 0.35 + 0.35 * Math.sin(this.time * 6)) : 0xff3b5c;
     hg.core.alpha = Math.min(1, (stage >= 3 ? 0.9 : 0.45 + 0.15 * stage) * flicker + 0.6 * c.flash);
@@ -1673,6 +1698,74 @@ export class PixiPinballRenderer implements PinballRenderer {
     a.dual.alpha = dc.alpha;
   }
 
+  /** The ramp mouth's recess (bg), drop targets, spinner, kickback plate and outlane posts. */
+  private buildShotParts(L: TableStaticLayout): void {
+    const { bg, structure, emissive } = this.layers;
+    const T = this.tex;
+    // the ramp's mouth: a dark recess between its guide walls (the walls themselves are rails)
+    const m = L.walls.find((w) => w.length === 4 && Math.abs(w[0].x - L.rampMouth.x) < 6 && w[0].y > 70);
+    if (m) bg.addChild(new Graphics().poly(m.flatMap((p) => [p.x, p.y])).fill({ color: 0x000000, alpha: 0.55 }));
+    const drops = L.drops.map((d) => {
+      const slot = new Graphics().rect(-d.halfLen, -0.3, d.halfLen * 2, 0.6).fill({ color: 0x05060c });
+      slot.position.set(d.x, d.y); slot.rotation = d.angle;
+      bg.addChild(slot);
+      const face = new Container();
+      face.addChild(new Graphics().rect(-d.halfLen + 0.3, -d.halfThick + 0.5, d.halfLen * 2, d.halfThick * 2).fill({ color: 0x000000, alpha: 0.45 }),
+        new Graphics().rect(-d.halfLen, -d.halfThick, d.halfLen * 2, d.halfThick * 2).fill({ color: 0xffe95c })
+          .rect(-d.halfLen, -d.halfThick, d.halfLen * 2, 0.25).fill({ color: 0xffffff, alpha: 0.6 }));
+      face.position.set(d.x, d.y); face.rotation = d.angle;
+      structure.addChild(face);
+      const glow = sprite(T.glowSprite, emissive, { add: true, visible: false });
+      glow.position.set(d.x, d.y); glow.setSize(12, 12); glow.tint = 0xffe95c;
+      return { face, glow };
+    });
+    const sp = L.spinner;
+    structure.addChild(new Graphics().moveTo(sp.x - sp.halfW - 0.4, sp.y).lineTo(sp.x + sp.halfW + 0.4, sp.y).stroke({ width: 0.25, color: 0x9aa6c8 }));
+    const spinner = new Graphics().rect(-sp.halfW, -0.9, sp.halfW * 2, 1.8).fill({ color: 0xffffff }).stroke({ width: 0.15, color: 0x04050b });
+    spinner.position.set(sp.x, sp.y);
+    structure.addChild(spinner);
+    const spinGlow = sprite(T.glowSprite, emissive, { add: true, visible: false });
+    spinGlow.position.set(sp.x, sp.y); spinGlow.setSize(12, 12);
+    const k = L.kickback;
+    const kick = new Graphics().rect(-1.6, 0, 3.2, 1.2).fill({ color: 0x2a3050 }).rect(-1.4, -0.6, 2.8, 0.6).fill({ color: 0xc9d2ee });
+    kick.position.set(k.x, k.y + 6);
+    structure.addChild(kick);
+    const kickGlow = sprite(T.glowSprite, emissive, { add: true, visible: false });
+    kickGlow.position.set(k.x, k.y + 4); kickGlow.setSize(10, 14);
+    const posts = new Graphics();
+    for (const p of L.posts) {
+      posts.circle(p.x + 0.3, p.y + 0.5, p.r + 0.3).fill({ color: 0x05060c, alpha: 0.8 })
+        .circle(p.x, p.y, p.r).fill({ color: 0xc9d2ee }).circle(p.x - 0.3, p.y - 0.3, p.r * 0.35).fill({ color: 0xffffff });
+    }
+    structure.addChild(posts);
+    this.shotParts = { drops, spinner, spinGlow, kick, kickGlow, posts };
+  }
+
+  private updateShotParts(s: RenderSnapshot, pal: Palette): void {
+    const sp = this.shotParts;
+    if (!sp) return;
+    const t = s.targets, main = !s.door?.active;
+    sp.drops.forEach((d, i) => {
+      d.face.visible = main && !t.drops.down[i];
+      const f = t.drops.flash[i] ?? 0;
+      d.glow.visible = main && f > 0.01;
+      d.glow.alpha = 0.7 * f;
+    });
+    const w = Math.abs(Math.cos(t.spinner.angle));
+    sp.spinner.visible = sp.posts.visible = main;
+    sp.spinner.scale.y = Math.max(0.08, w);
+    sp.spinner.tint = w > 0.5 ? 0xc9d2ee : 0x5a6488;
+    const spin = Math.min(1, Math.abs(t.spinner.speed) / 120);
+    sp.spinGlow.visible = main && spin > 0.03;
+    sp.spinGlow.tint = hex(pal.secondary);
+    sp.spinGlow.alpha = 0.5 * spin;
+    sp.kick.visible = main;
+    sp.kick.position.y = s.layout.kickback.y + 6 - 2 * t.kickback.flash;
+    sp.kickGlow.visible = main && t.kickback.flash > 0.01;
+    sp.kickGlow.tint = hex(pal.accent);
+    sp.kickGlow.alpha = t.kickback.flash;
+  }
+
   /** Flipper bat in local space (pivot at the origin, pointing +x), tapering to 0.6 r at the tip like the collider. */
   private bat(g: Graphics, len: number, r: number, grow: number): Graphics {
     const tipR = r * 0.6, tip = len - tipR;
@@ -1680,20 +1773,19 @@ export class PixiPinballRenderer implements PinballRenderer {
       .lineTo(0, r + grow).arc(0, 0, r + grow, Math.PI / 2, -Math.PI / 2).closePath();
   }
 
-  private rampPath(L: TableStaticLayout, g: Graphics, dx: number, dy: number, off = 0): Graphics {
-    const wf = L.wireform;
-    for (let i = 0; i <= 40; i++) {
-      const p = qAt(wf, i / 40);
-      const x = p.x + p.nx * off + dx, y = p.y + p.ny * off + dy;
+  /** A wireform rail at offset `off` from its centre line; `shadowK` > 0 drops it as the shadow (offset SHADOW x z x k). */
+  private rampPath(g: Graphics, w: readonly WireN[], off: number, shadowK = 0): Graphics {
+    w.forEach((p, i) => {
+      const x = p.x + p.nx * off + SHADOW.x * p.z * shadowK, y = p.y + p.ny * off + SHADOW.y * p.z * shadowK;
       if (i) g.lineTo(x, y); else g.moveTo(x, y);
-    }
+    });
     return g;
   }
 
-  private rampBand(L: TableStaticLayout, g: Graphics, half: number): Graphics {
-    const wf = L.wireform, pts: number[] = [];
-    for (let i = 0; i <= 40; i++) { const p = qAt(wf, i / 40); pts.push(p.x + p.nx * half, p.y + p.ny * half); }
-    for (let i = 40; i >= 0; i--) { const p = qAt(wf, i / 40); pts.push(p.x - p.nx * half, p.y - p.ny * half); }
+  private rampBand(g: Graphics, w: readonly WireN[], half: number): Graphics {
+    const pts: number[] = [];
+    for (const p of w) pts.push(p.x + p.nx * half, p.y + p.ny * half);
+    for (let i = w.length - 1; i >= 0; i--) pts.push(w[i].x - w[i].nx * half, w[i].y - w[i].ny * half);
     return g.poly(pts);
   }
 
@@ -2097,7 +2189,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     const L = visualConfig.pixi.lightShow, f = s.feedback;
     for (const w of this.waves) if (w.on && (w.t += this.dt) >= L.life) w.on = false;
     const live = s.phase === 'play' || s.phase === 'serve';
-    if (this.lastMult >= 0 && live && f.multiplier > this.lastMult) this.wave(40, 96, hex(pal.primary), 0.55);
+    if (this.lastMult >= 0 && live && f.multiplier > this.lastMult) this.wave(INSERTS.ring.x, INSERTS.ring.y, hex(pal.primary), 0.55);
     this.lastMult = f.multiplier;
     if (this.lastMode && f.mode !== this.lastMode) {
       const P = visualConfig.pixi.hitGrade.peaks;
@@ -2272,7 +2364,7 @@ export class PixiPinballRenderer implements PinballRenderer {
         if (v.group === 'shot' && N > 1) { // chase toward the shot (i = 0 is the arrow nearest the flippers)
           const M = N + 1;
           target = l.state === 'off' ? 0 : l.state === 'on' ? 1 : Math.max(0, 1 - Math.abs(i - l.phase * M) * 0.55);
-          if (l.id === 'shot-RO' && l.state === 'off') target = i < Math.min(4, Math.floor(s.feedback.combo / 2)) ? 0.9 : 0;
+          if (l.id === 'shot-RO' && l.state === 'off') target = i < Math.min(N, Math.floor(s.feedback.combo / 2)) ? 0.9 : 0;
         }
         p.lv = lampEase(p.lv, target, dt);
         const w = this.waveAt(p.x, p.y);
@@ -2367,10 +2459,13 @@ export class PixiPinballRenderer implements PinballRenderer {
     };
     switch (l.group) {
       case 'shot': {
-        const n = l.id === 'shot-LO' ? 5 : l.id === 'shot-RO' ? 4 : 1;
-        for (let i = 0; i < n; i++) { // i = 0 nearest the flippers; the anchor is the arrow nearest the shot
-          const y = l.y + (n - 1 - i) * 6;
-          part(arrow(l.x, y, n > 1 ? 3 : 2.4), l.x, y, 2.2);
+        const a = SHOT_LAMPS[l.id.slice(5) as keyof typeof SHOT_LAMPS];
+        const n = a?.n ?? 1, dx = a?.dx ?? 0, dy = a?.dy ?? -1, rot = Math.atan2(dx, -dy);
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        for (let i = 0; i < n; i++) { // i = 0 furthest from the shot; the anchor is the arrow nearest the shot
+          const k = n - 1 - i, x = l.x - dx * 5.5 * k, y = l.y - dy * 5.5 * k, sz = n > 1 ? 3 : 2.4;
+          const q = (px: number, py: number): [number, number] => [x + px * cs - py * sn, y + px * sn + py * cs];
+          part((g) => g.poly([...q(0, -sz * 0.62), ...q(-sz * 0.58, sz * 0.5), ...q(sz * 0.58, sz * 0.5)]), x, y, 2.2);
         }
         break;
       }
@@ -2384,6 +2479,8 @@ export class PixiPinballRenderer implements PinballRenderer {
       case 'rootkey': part((g) => g.circle(l.x, l.y, 2), l.x, l.y, 2); label(l.id.slice(-1), l.x, l.y, 1.9); break;
       case 'lock': part((g) => g.rect(l.x - 1.1, l.y - 0.95, 2.2, 1.9), l.x, l.y, 1.4); break;
       case 'save': decal('SAVE'); break;
+      case 'kickback': part(arrow(l.x, l.y, 2.6), l.x, l.y, 1.8); break;
+      case 'drop': part((g) => g.circle(l.x, l.y, 1.1), l.x, l.y, 1.2); break;
       case 'mode': {
         const name: Record<string, string> = { 'mode-warp': 'WARP', 'mode-jackpot': 'JACKPOT', 'mode-mult': 'MULT', 'mode-root': 'ROOT' };
         if (l.id === 'mode-root') break; // drawn by the ROOT ACCESS countdown (this.root)
@@ -2551,7 +2648,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.core.glow.alpha = 0.12 + 0.6 * c.flash;
     // scoop
     const lk = s.targets.lock;
-    const lockCol = hex(lk.lit ? pal.accent : f.shots.RO !== 'none' ? (s.lamps.find((l) => l.id === 'shot-RO')?.color ?? pal.primary) : pal.primary);
+    const lockCol = hex(lk.lit ? pal.accent : f.shots.SCOOP !== 'none' ? (s.lamps.find((l) => l.id === 'shot-SCOOP')?.color ?? pal.primary) : pal.primary);
     const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
     this.lock.ring.tint = this.lock.glow.tint = lockCol;
     this.lock.ring.alpha = lk.lit || f.shots.RO !== 'none' ? 0.55 + 0.45 * pulse : 0.25;
@@ -2607,14 +2704,15 @@ export class PixiPinballRenderer implements PinballRenderer {
         h.n = 0; h.id = -1;
         return;
       }
-      let scale = 1;
+      let scale = 1 + b.z * 0.025; // up on a wireform the ball sits closer to the glass
       if (warping) scale = Math.max(0, 1 - s.warp.progress * 2.2);
       const d = T.meta.ballSpan * scale;
+      const lift = 0.8 + b.z * 0.5;
       v.ball.visible = scale > 0.02;
       v.ball.position.set(b.x, b.y);
       v.ball.setSize(d, d);
       v.shadow.visible = v.ball.visible && !warping;
-      v.shadow.position.set(b.x + SHADOW.x * 0.8, b.y + SHADOW.y * 0.8);
+      v.shadow.position.set(b.x + SHADOW.x * lift, b.y + SHADOW.y * lift);
       v.shadow.setSize(b.radius * 3.2, b.radius * 3.2);
       v.shadow.alpha = 0.55;
       // tight dark rim: whatever blooms behind it, the ball's silhouette stays crisp
@@ -2638,7 +2736,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.glow.tint = 0xbfe6ff;
       v.glow.alpha = 0.14;
       // the chrome throws light on the dark metal it rolls over
-      v.pool.visible = v.ball.visible && !warping;
+      v.pool.visible = v.ball.visible && !warping && !b.riding;
       v.pool.position.set(b.x, b.y + 0.6);
       v.pool.setSize(b.radius * 7.5, b.radius * 7.5);
       v.pool.tint = 0xcfeaff;
@@ -2878,10 +2976,3 @@ export class PixiPinballRenderer implements PinballRenderer {
   }
 }
 
-/** Point + unit normal on the wireform's quadratic curve. */
-function qAt(wf: TableStaticLayout['wireform'], t: number): { x: number; y: number; nx: number; ny: number } {
-  const { p0, c, p1 } = wf, u = 1 - t;
-  const dx = 2 * u * (c.x - p0.x) + 2 * t * (p1.x - c.x), dy = 2 * u * (c.y - p0.y) + 2 * t * (p1.y - c.y);
-  const l = Math.hypot(dx, dy) || 1;
-  return { x: u * u * p0.x + 2 * u * t * c.x + t * t * p1.x, y: u * u * p0.y + 2 * u * t * c.y + t * t * p1.y, nx: -dy / l, ny: dx / l };
-}

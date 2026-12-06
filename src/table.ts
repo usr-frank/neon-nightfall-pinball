@@ -1,7 +1,9 @@
+import { makeTrack, trackAt, type WireTrack } from './wirePath';
 import type RAPIERType from '@dimforge/rapier2d-compat';
 import {
   BUMPER, CHAIN, COMBO, CORE, FEEL, FLIPPER, GAME, GATE, HAZARD, JACKPOT, LOCK, MIRROR_X, MULTI, NUDGE, PHYS, PLUNGER, REPLAY, ROOT,
-  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId, DOOR, doorWalls, DUAL,
+  SHOT_ORDER, SKILL, SLING, WALLS, WARP, ZONES, type ShotId, DOOR, doorWalls, DUAL, POSTS, DROPS, KICKBACK, SPINNER, RIGHT_ORBIT, ORBIT_GATE,
+  RAMP, SHOT_COMBO, MB_SHOTS,
 } from './constants';
 import type { Sfx } from './audio';
 import type { PlayerProfile } from './characters';
@@ -28,7 +30,8 @@ export interface TrailPoint { x: number; y: number; speed: number }
 export interface Alert { text: string; kind: AlertKind; t: number; dur: number; prio: number; scroll: boolean; color?: string }
 /** Visual-only event feed (sparks, ripples). Never read by game logic. */
 export interface FxEvent {
-  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt';
+  kind: 'bumper' | 'sling' | 'warp' | 'jackpot' | 'orbit' | 'core' | 'breach' | 'lock' | 'release' | 'skill' | 'knock' | 'tilt'
+    | 'drop' | 'kickback' | 'ramp';
   x: number; y: number; // impact point
   nx: number; ny: number; // outward direction
   color: string;
@@ -45,9 +48,27 @@ export interface Ball {
   rx: number; ry: number; // where to DRAW the ball this frame: lerp(o, x, Table.alpha)
   still: number;
   cradling: boolean;
-  held: number; // > 0: held in the lock scoop (suspense), seconds left
+  held: number; // > 0: held in the scoop (suspense / award), seconds left
   heldDur: number;
+  /** The scoop hold locks this ball (true) or kicks it back out onto the habitrail (false). */
+  holdLock: boolean;
+  /** On a wireform (ramp / scoop habitrail): off the physics, moved along the path. Null on the playfield. */
+  ride: Ride | null;
+  /** Height of the ball centre above its resting height (0 on the playfield), now / before the step / drawn. */
+  z: number; oz: number; rz: number;
+  py: number; // previous y (shot lines)
 }
+/** A ball riding a wireform: `track` 0 = ramp lead-in, 1 = scoop lead-in, 2 = the shared run to the left inlane. */
+export interface Ride { track: 0 | 1 | 2; s: number; v: number; dx: number; dy: number; blend: number }
+
+const TRACKS: WireTrack[] = [makeTrack(RAMP.lead), makeTrack(RAMP.scoopLead), makeTrack(RAMP.merge)];
+/**
+ * Rule deadlines are `clock + duration + HALF_STEP`: the game clock is a running float sum, so a deadline that is an
+ * exact multiple of the step would fire one step earlier or later depending on how long the Table has run (a saved
+ * replay plays back on a fresh Table). Half a step keeps every comparison far from that rounding edge.
+ */
+const HALF_STEP = PHYS.dt / 2;
+const RIDE_P = { x: 0, y: 0, z: 0, dx: 0, dy: 0 };
 /**
  * `plunger` = hold-to-charge (keyboard, old touch). `pull` (0..1, touch / mouse drag in the lane) sets the plunger's pull
  * directly while it is >= 0; leave it out (or < 0) when nobody is dragging.
@@ -62,10 +83,13 @@ export interface GameStats {
   doors: number; miniJackpots: number;
   /** DUAL LINK two-ball rounds started. */
   duals: number;
+  /** Drop banks cleared, kickback saves, ramps made, best shot combo. */
+  dropBanks: number; kickbacks: number; ramps: number; maxCombo: number;
 }
 export const emptyStats = (): GameStats => ({
   warps: 0, skills: 0, locks: 0, multiballs: 0, mbJackpots: 0, supers: 0, cacheJackpots: 0, breaches: 0, roots: 0,
   replays: 0, overclocks: 0, wwwSets: 0, maxChain: 0, maxStreak: 1, bumpers: 0, tilts: 0, doors: 0, miniJackpots: 0, duals: 0,
+  dropBanks: 0, kickbacks: 0, ramps: 0, maxCombo: 0,
 });
 
 /** Max distance a ball can cover in one 120 Hz step at the speed cap is ~1.9u: anything further is a teleport. */
@@ -163,6 +187,25 @@ export class Table {
   zoneJackpots = 0; // key 3 of 3
   rootT = 0; // s left of ROOT ACCESS
   rootRuns = 0;
+  /** Drop targets (down = true), their hit flash, when the cleared bank pops back up (0 = not pending). */
+  drops: boolean[] = [false, false, false];
+  dropFlash: number[] = [0, 0, 0];
+  private dropResetAt = 0;
+  /** Firewall kickback in the left outlane: lit (fires once), flash after a save. */
+  kickbackLit = false;
+  kickbackFlash = 0;
+  /** Spinner on the left orbit: angle (rad) and speed (rad/s), visual + scoring. */
+  spinnerAngle = 0;
+  spinnerOmega = 0;
+  /** Shot combo: major shots in a row (each within SHOT_COMBO.window s of the last). */
+  shotCombo = 0;
+  private shotComboAt = -99;
+  /** Plumb-bob warnings on this ball (the NUDGE.warnings-th tilts). */
+  tiltWarnings = 0;
+  /** When the next ball may drop off the wireform into the left inlane. */
+  private dropReadyAt = 0;
+  private loCd = 0;
+  private coreResetAt = 0;
   lanes: boolean[] = [false, false, false]; // WWW rollovers
   laneFlash: number[] = [0, 0, 0];
   skillBand = { lo: 0.5, hi: 0.65 };
@@ -204,17 +247,21 @@ export class Table {
   ballSaveUntil = 0;
   saveUsed = false;
 
-  private world: RAPIERType.World;
-  private events: RAPIERType.EventQueue;
-  private leftBody: RAPIERType.RigidBody;
-  private rightBody: RAPIERType.RigidBody;
-  private plungerBody: RAPIERType.RigidBody;
-  private hazardBody: RAPIERType.RigidBody;
-  private hazardCollider: RAPIERType.Collider;
-  private fixed: RAPIERType.RigidBody;
+  private world!: RAPIERType.World;
+  private events!: RAPIERType.EventQueue;
+  private leftBody!: RAPIERType.RigidBody;
+  private rightBody!: RAPIERType.RigidBody;
+  private plungerBody!: RAPIERType.RigidBody;
+  private hazardBody!: RAPIERType.RigidBody;
+  private hazardCollider!: RAPIERType.Collider;
+  private fixed!: RAPIERType.RigidBody;
   private bumperColliders: RAPIERType.Collider[] = [];
-  private kickers = new Map<number, { kind: 'bumper' | 'sling' | 'core' | 'door'; i: number }>();
+  private dropColliders: RAPIERType.Collider[] = [];
+  private flipColliders: RAPIERType.Collider[] = [];
+  private flipSoft = [false, false];
+  private kickers = new Map<number, { kind: 'bumper' | 'sling' | 'core' | 'door' | 'drop'; i: number }>();
   private byHandle = new Map<number, Ball>();
+  private hooks!: RAPIERType.PhysicsHooks;
   private nextId = 1;
   private acc = 0;
   private timer = 0;
@@ -227,7 +274,6 @@ export class Table {
   private nudgeCd = 0;
   private warned = false;
   private gateCollider!: RAPIERType.Collider;
-  private orbitCd = 0;
   private roCd = 0;
   private coreCd = 0;
   private warpLitAt = 0;
@@ -242,6 +288,28 @@ export class Table {
   private pendingSay: { key: SysopKey; t: number; prio: number } | null = null;
 
   constructor(private R: Rapier, private sfx: (s: Sfx, n?: number) => void) {
+    this.buildWorld();
+  }
+
+  /**
+   * A brand-new physics world with every collider. Called by the constructor and by every start(): Rapier resolves
+   * simultaneous contacts in an order that depends on the world's history (bodies added / removed before), so a game
+   * is only bit-for-bit repeatable (saved replays, attract mode) when it starts from a fresh world.
+   */
+  private buildWorld(): void {
+    const R = this.R;
+    if (this.world) { this.world.free(); this.events.free(); }
+    this.kickers.clear();
+    this.byHandle.clear();
+    this.balls = [];
+    this.bumperColliders = [];
+    this.dropColliders = [];
+    this.flipSoft = [false, false];
+    this.leftAngle = FLIPPER.restAngle;
+    this.rightAngle = Math.PI - FLIPPER.restAngle;
+    this.flipOmega = [0, 0];
+    this.flipDip = [0, 0];
+    this.hazardX = 40;
     this.world = new R.World({ x: 0, y: PHYS.gravity });
     this.world.timestep = PHYS.dt;
     this.events = new R.EventQueue(true);
@@ -250,6 +318,7 @@ export class Table {
     this.buildBumpers(0);
     this.leftBody = this.makeFlipper(FLIPPER.leftPivot, this.leftAngle);
     this.rightBody = this.makeFlipper(FLIPPER.rightPivot, this.rightAngle);
+    this.flipColliders = [this.leftBody.collider(0), this.rightBody.collider(0)];
     this.plungerBody = this.world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased().setTranslation(PLUNGER.x, PLUNGER.restTop + PLUNGER.halfH),
     );
@@ -270,6 +339,23 @@ export class Table {
       R.ColliderDesc.segment(GATE.a, GATE.b).setRestitution(0.25).setFriction(0.05),
       this.fixed,
     );
+    // the left orbit's one-way gate: contacts are filtered per ball by `hooks` (see ORBIT_GATE)
+    const og = this.world.createCollider(
+      R.ColliderDesc.segment(ORBIT_GATE.a, ORBIT_GATE.b).setRestitution(0.3).setFriction(0.05)
+        .setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS),
+      this.fixed,
+    );
+    const ga = ORBIT_GATE.a, gdx = ORBIT_GATE.b.x - ga.x, gdy = ORBIT_GATE.b.y - ga.y, gl = Math.hypot(gdx, gdy);
+    const gnx = gdy / gl, gny = -gdx / gl; // normal toward the playfield above the flap
+    this.hooks = {
+      filterContactPair: (c1, c2) => {
+        const b = this.byHandle.get(c1 === og.handle ? c2 : c1);
+        if (!b) return R.SolverFlags.COMPUTE_IMPULSE;
+        // the ball's position from the last step (a body can't be read while the world steps)
+        return (b.x - ga.x) * gnx + (b.y - ga.y) * gny > 0 ? R.SolverFlags.COMPUTE_IMPULSE : null;
+      },
+      filterIntersectionPair: () => true,
+    };
     this.buildDoor();
     this.spawnBall();
   }
@@ -328,6 +414,20 @@ export class Table {
       );
       this.kickers.set(c.handle, { kind: 'sling', i });
       this.slings.push({ pts, a, b, nx, ny, flash: 0, cd: 0 });
+    });
+    // Rubber posts on the outlane dividers
+    for (const p of POSTS) {
+      this.world.createCollider(R.ColliderDesc.ball(p.r).setTranslation(p.x, p.y).setRestitution(0.55).setFriction(0.1), this.fixed);
+    }
+    // Drop targets: thin blocks in front of the left funnel bump; a hit drops one (its collider is switched off)
+    DROPS.targets.forEach((d, i) => {
+      const c = this.world.createCollider(
+        R.ColliderDesc.cuboid(DROPS.halfLen, DROPS.halfThick).setTranslation(d.x, d.y).setRotation(d.angle)
+          .setRestitution(0.3).setFriction(0.1).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),
+        this.fixed,
+      );
+      this.kickers.set(c.handle, { kind: 'drop', i });
+      this.dropColliders.push(c);
     });
     // Centre "server tower": pointed hull so nothing can rest on top of it
     const hv = new Float32Array(CORE.hull.flatMap((p) => [CORE.x + p.x, CORE.y + p.y]));
@@ -401,8 +501,9 @@ export class Table {
       body,
     );
     const b: Ball = {
-      id: this.nextId++, body, collider, trail: [], x: p.x, y: p.y, vx: 0, vy: 0, px: p.x,
-      ox: p.x, oy: p.y, rx: p.x, ry: p.y, still: 0, cradling: false, held: 0, heldDur: 0,
+      id: this.nextId++, body, collider, trail: [], x: p.x, y: p.y, vx: 0, vy: 0, px: p.x, py: p.y,
+      ox: p.x, oy: p.y, rx: p.x, ry: p.y, still: 0, cradling: false, held: 0, heldDur: 0, holdLock: false,
+      ride: null, z: 0, oz: 0, rz: 0,
     };
     this.byHandle.set(collider.handle, b);
     this.balls.push(b);
@@ -428,15 +529,109 @@ export class Table {
     if (!at) this.newSkillBand();
   }
 
-  /** Add a ball to a running game from the scoop feed (multiball release, saves, root re-fires). */
+  /**
+   * Add a ball to a running game (multiball release, saves, root re-fires, DUAL LINK): it is kicked up out of the scoop
+   * onto the habitrail and rides it down to the left inlane (the merge queue spaces it from any other ball).
+   */
   private addFeedBall(): void {
     const b = this.createBall({ x: LOCK.feed.x, y: LOCK.feed.y });
-    b.body.setLinvel({ x: -(34 + this.rng() * 26), y: 6 + this.rng() * 10 }, true);
+    this.startRide(b, 1, RAMP.speed.scoop);
     this.setGate(true);
-    this.pushFx({ kind: 'release', x: LOCK.feed.x, y: LOCK.feed.y, nx: -1, ny: 0, color: '#ffffff' });
+    this.pushFx({ kind: 'release', x: LOCK.feed.x, y: LOCK.feed.y, nx: 0, ny: -1, color: '#ffffff' });
     this.sfx('release');
     this.giDip = Math.max(this.giDip, 0.5);
     this.shake(-1, 0, 1);
+  }
+
+  // ---------- wireforms ----------
+  /** Lift a ball off the playfield onto a track (its body is switched off; stepRide moves it). */
+  private startRide(b: Ball, track: 0 | 1, v: number): void {
+    const t = TRACKS[track], p0 = [t.x[0], t.y[0], t.z[0]];
+    b.held = 0;
+    b.holdLock = false;
+    b.cradling = false;
+    b.body.setLinvel({ x: 0, y: 0 }, true);
+    b.body.setEnabled(false);
+    b.body.setLinearDamping(PHYS.ballLinearDamping);
+    // start from where the ball really is and blend onto the path over the first few units (no visible jump)
+    b.ride = { track, s: 0, v, dx: b.x - p0[0], dy: b.y - p0[1], blend: Math.min(8, t.len) };
+    b.z = Math.max(0, p0[2] - PHYS.ballRadius);
+  }
+
+  /** The point a ball sits at when it drops off the shared run into the left inlane. */
+  private get dropPoint(): [number, number, number] {
+    return RAMP.merge[RAMP.merge.length - 1];
+  }
+
+  /** The inlane under the drop is clear and the last drop was long enough ago. */
+  private dropClear(): boolean {
+    if (this.clock < this.dropReadyAt) return false;
+    const [x, y] = this.dropPoint;
+    for (const o of this.balls) {
+      if (o.ride || o.held > 0) continue;
+      if (Math.hypot(o.x - x, o.y - y) < RAMP.dropClear) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Move a riding ball along its track. Lead-ins join the shared run only when its first `spacing` units are free;
+   * on the shared run a ball never closes to within `spacing` of the one ahead; the last one waits at the end until
+   * `dropClear()`. So two balls can never touch on the wires or land on each other in the inlane.
+   */
+  private stepRide(b: Ball, dt: number): void {
+    const r = b.ride as Ride;
+    let t = TRACKS[r.track];
+    if (r.track === 2) r.v = Math.max(r.v, RAMP.speed.merge);
+    let next = r.s + r.v * dt;
+    // never close to within `spacing` of a ball ahead on the same track (two feeds at once: the later one waits)
+    const bi = this.balls.indexOf(b);
+    this.balls.forEach((o, oi) => {
+      const or = o.ride;
+      if (o !== b && or && or.track === r.track && (or.s > r.s || (or.s === r.s && oi < bi))) next = Math.min(next, or.s - RAMP.spacing);
+    });
+    next = Math.max(r.s, next);
+    if (r.track !== 2 && next >= t.len) {
+      const blocked = this.balls.some((o) => o !== b && o.ride?.track === 2 && o.ride.s < RAMP.spacing);
+      if (blocked) next = t.len;
+      else {
+        r.track = 2;
+        next -= t.len;
+        r.dx = 0; r.dy = 0;
+        t = TRACKS[2];
+      }
+    }
+    if (r.track === 2) {
+      for (const o of this.balls) {
+        if (o !== b && o.ride?.track === 2 && o.ride.s > r.s) next = Math.min(next, o.ride.s - RAMP.spacing);
+      }
+      if (next >= t.len) {
+        next = t.len;
+        if (this.dropClear()) { this.endRide(b); return; }
+      }
+    }
+    r.s = Math.max(r.s, next);
+    trackAt(t, r.s, RIDE_P);
+    const k = r.blend > 0 ? Math.max(0, 1 - r.s / r.blend) : 0;
+    const x = RIDE_P.x + r.dx * k, y = RIDE_P.y + r.dy * k;
+    b.body.setTranslation({ x, y }, false);
+    b.x = x; b.y = y; b.px = x; b.py = y; b.vx = 0; b.vy = 0;
+    b.z = Math.max(0, RIDE_P.z - PHYS.ballRadius);
+  }
+
+  /** Off the end of the shared run: back on the playfield, rolling down the left inlane. */
+  private endRide(b: Ball): void {
+    const [x, y] = this.dropPoint;
+    trackAt(TRACKS[2], TRACKS[2].len, RIDE_P);
+    const dx = RIDE_P.dx, dy = RIDE_P.dy, d = 1;
+    b.ride = null;
+    b.z = 0;
+    b.body.setTranslation({ x, y }, true);
+    b.body.setEnabled(true);
+    b.body.setLinvel({ x: (dx / d) * 45, y: (dy / d) * 45 }, true);
+    b.x = x; b.y = y; b.px = x; b.py = y; b.still = 0;
+    this.dropReadyAt = this.clock + RAMP.dropGap + HALF_STEP;
+    this.sfx('lane', 0);
   }
 
   private setGate(closed: boolean): void {
@@ -498,15 +693,33 @@ export class Table {
   /** How a shot should be lit right now. */
   shotState(id: ShotId): ShotState {
     if (this.multi === 'mb') {
-      if (this.mbSuper) return id === 'CORE' ? 'super' : 'none';
-      return this.mbDone[SHOT_ORDER.indexOf(id)] ? 'none' : 'jackpot';
+      if (this.mbSuper) return id === 'SCOOP' ? 'super' : 'none';
+      const i = MB_SHOTS.indexOf(id);
+      return i >= 0 && !this.mbDone[i] ? 'jackpot' : 'none';
     }
-    if (this.multi === 'root') return 'root';
-    if (id === 'RO' && this.lockLit) return 'lock';
+    if (this.multi === 'root') return id === 'CORE' ? 'none' : 'root';
+    if (id === 'SCOOP' && this.lockReady) return 'lock';
     return this.litShot === id ? 'chain' : 'none';
   }
 
+  /** The scoop will lock the next ball (lit by the drop bank, single-ball zone-0 play, banks left). */
+  get lockReady(): boolean {
+    return this.zone === 0 && this.lockLit && this.multi === 'none' && this.locks < LOCK.banks;
+  }
+
+  /** The combo multiplier the next major shot in the window would get (1 = none running). */
+  get comboMult(): number {
+    return this.clock - this.shotComboAt < SHOT_COMBO.window + HALF_STEP ? Math.min(SHOT_COMBO.max, this.shotCombo) : 1;
+  }
+
   start(): void {
+    // every game starts from the same physics state and time 0 (see buildWorld)
+    this.buildWorld();
+    this.clock = 0;
+    this.ballSaveUntil = 0; this.coreResetAt = 0; this.doorLitAt = 0; this.dropReadyAt = 0; this.dropResetAt = 0;
+    this.dualSaveUntil = 0; this.lPress = -9; this.rPress = -9; this.laneResetAt = 0; this.lastHit = -9; this.launchedAt = 0;
+    this.loCd = 0; this.roCd = 0; this.mbSaveUntil = 0; this.overclockUntil = 0; this.shotComboAt = -99; this.skillUntil = 0;
+    this.warpLitAt = 0; this.pendingSay = null;
     this.score = 0;
     this.stats = emptyStats();
     this.ballsLeft = GAME.balls;
@@ -533,6 +746,10 @@ export class Table {
     this.doorLit = false;
     this.dualNeed = DUAL.first;
     this.dualRuns = 0;
+    this.kickbackLit = false;
+    this.raiseDrops();
+    this.coreResetAt = 0;
+    this.dropReadyAt = 0;
     this.resetBallState();
     this.setPhase('serve');
     this.spawnBall();
@@ -578,6 +795,16 @@ export class Table {
     this.zoom = 0;
     this.dualT = 0;
     this.dualSaveUntil = 0;
+    this.tiltWarnings = 0;
+    this.shotCombo = 0;
+    this.shotComboAt = -99;
+  }
+
+  /** Pop the drop targets back up. */
+  private raiseDrops(): void {
+    this.drops = [false, false, false];
+    this.dropResetAt = 0;
+    for (const c of this.dropColliders) c.setEnabled(true);
   }
 
   private setZone(z: number): void {
@@ -657,26 +884,29 @@ export class Table {
 
   /** Nudge the table. dir: +1 from left (ball goes right), -1 from right, 0 straight up. */
   nudge(dir: number): void {
-    if (this.phase !== 'play' || this.nudgeCd > 0 || this.tilted || this.balls.every((b) => this.inLane(b) || b.held > 0)) return;
+    if (this.phase !== 'play' || this.nudgeCd > 0 || this.tilted || this.balls.every((b) => this.inLane(b) || b.held > 0 || b.ride)) return;
     this.nudgeCd = NUDGE.cooldown;
     for (const b of this.balls) {
-      if (b.held > 0 || this.inLane(b)) continue;
+      if (b.held > 0 || b.ride || this.inLane(b)) continue;
       const v = b.body.linvel();
       b.body.setLinvel({ x: v.x + dir * NUDGE.vx + (this.rng() - 0.5) * 4, y: v.y - NUDGE.vy }, true);
     }
     this.shake(dir, -1, 1.1);
     this.sfx('nudge');
+    // the plumb bob: a nudge while it still swings from the last one touches the ring (a warning); the 3rd tilts
     this.tilt += NUDGE.tiltPer;
-    if (this.tilt >= NUDGE.tiltAt) {
+    if (this.tilt >= NUDGE.warnAt) this.tiltWarnings++;
+    if (this.tiltWarnings >= NUDGE.warnings) {
       this.tilted = true;
       this.stats.tilts++;
       this.showAlert('SYSTEM TILT', 'warn', 3, 4);
       this.say('tilt', 4, true);
       this.sfx('tilt');
       this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 1, ny: 0, color: '#ff2a2a' });
-    } else if (this.tilt >= NUDGE.warnAt && !this.warned) {
+    } else if (this.tilt >= NUDGE.warnAt) {
+      const first = !this.warned;
       this.warned = true;
-      if (!this.callout('tilt', 'warn', 3, 1.6)) this.showAlert('TILT WARNING', 'warn', 1.6, 3);
+      if (!(first && this.callout('tilt', 'warn', 3, 1.6))) this.showAlert(this.tiltWarnings >= 2 ? 'DANGER  DANGER' : 'DANGER', 'warn', 1.6, 3);
       this.sfx('warn');
       this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 0, ny: 0, color: '#ff2a2a' });
     } else if (this.rng() < 0.35) this.say('nudge', 1);
@@ -764,7 +994,7 @@ export class Table {
   private snapshot(): void {
     for (const b of this.balls) {
       const p = b.body.translation();
-      b.ox = p.x; b.oy = p.y;
+      b.ox = p.x; b.oy = p.y; b.oz = b.z;
     }
     this.prevLeft = this.leftAngle;
     this.prevRight = this.rightAngle;
@@ -776,9 +1006,10 @@ export class Table {
     this.alpha = a;
     for (const b of this.balls) {
       // a ball that jumped (spawn, warp, lock feed) is drawn where it is, never smeared across the table
-      if (snap || Math.abs(b.x - b.ox) + Math.abs(b.y - b.oy) > TELEPORT) { b.ox = b.x; b.oy = b.y; }
+      if (snap || Math.abs(b.x - b.ox) + Math.abs(b.y - b.oy) > TELEPORT) { b.ox = b.x; b.oy = b.y; b.oz = b.z; }
       b.rx = b.ox + (b.x - b.ox) * a;
       b.ry = b.oy + (b.y - b.oy) * a;
+      b.rz = b.oz + (b.z - b.oz) * a;
     }
     this.leftDraw = this.prevLeft + (this.leftAngle - this.prevLeft) * a;
     this.rightDraw = this.prevRight + (this.rightAngle - this.prevRight) * a;
@@ -803,6 +1034,11 @@ export class Table {
     for (let i = 0; i < 3; i++) this.doorCoil[i] = Math.max(0, this.doorCoil[i] - dt / BUMPER.coilPulse);
     this.doorHoleFlash = Math.max(0, this.doorHoleFlash - dt * 1.5);
     for (const s of this.slings) s.flash = Math.max(0, s.flash - dt * 5);
+    for (let i = 0; i < 3; i++) this.dropFlash[i] = Math.max(0, this.dropFlash[i] - dt * 3);
+    this.kickbackFlash = Math.max(0, this.kickbackFlash - dt * 1.5);
+    this.spinnerOmega *= Math.exp(-dt * 1.4);
+    if (Math.abs(this.spinnerOmega) < 0.3) this.spinnerOmega = 0;
+    this.spinnerAngle = (this.spinnerAngle + this.spinnerOmega * dt) % (Math.PI * 2);
     for (const p of this.popups) p.t += dt;
     this.popups = this.popups.filter((p) => p.t < 1.2);
     this.shakeAmp *= Math.exp(-dt * FEEL.shakeDecay);
@@ -819,17 +1055,13 @@ export class Table {
       this.anim.t += dt;
       if (this.anim.t > this.anim.dur) this.anim = null;
     }
-    // camera push: tension builds while a ball is held in the scoop, then relaxes with a pulse
-    const held = this.holding;
-    const target = held ? 0.35 + 0.65 * this.holdProgress : 0;
-    this.zoom += (target - this.zoom) * (1 - Math.exp(-dt * (held ? 9 : 5)));
-    if (held) {
-      const hb = this.balls.find((b) => b.held > 0);
-      if (hb) { this.zoomX = hb.x; this.zoomY = hb.y; }
-    }
+    // camera push: tension builds while a ball is being locked in the scoop, then relaxes with a pulse
+    const hb = this.balls.find((b) => b.held > 0 && b.holdLock);
+    const target = hb ? 0.35 + 0.65 * (1 - hb.held / hb.heldDur) : 0;
+    this.zoom += (target - this.zoom) * (1 - Math.exp(-dt * (hb ? 9 : 5)));
+    if (hb) { this.zoomX = hb.x; this.zoomY = hb.y; }
     this.nudgeCd = Math.max(0, this.nudgeCd - dt);
     this.tilt = Math.max(0, this.tilt - NUDGE.tiltDecay * dt);
-    if (this.tilt < NUDGE.warnAt * 0.5) this.warned = false;
   }
 
   // ---------- warp transitions ----------
@@ -897,6 +1129,14 @@ export class Table {
     this.rightAngle = this.moveFlipper(1, this.rightAngle, Rt, dt);
     this.leftBody.setNextKinematicRotation(this.leftAngle);
     this.rightBody.setNextKinematicRotation(this.rightAngle);
+    // a bat held up (not rising) has its rubber pressed flat: a ball landing on it dies there (live catch)
+    for (let i = 0; i < 2; i++) {
+      const soft = (i === 0 ? L : Rt) && this.flipOmega[i] <= 0.5;
+      if (soft !== this.flipSoft[i]) {
+        this.flipSoft[i] = soft;
+        this.flipColliders[i].setRestitution(soft ? FLIPPER.heldRestitution : FLIPPER.restitution);
+      }
+    }
     this.doorLeft.setNextKinematicRotation(this.leftAngle); // the mini flippers share the buttons and the angles
     this.doorRight.setNextKinematicRotation(this.rightAngle);
 
@@ -933,7 +1173,7 @@ export class Table {
     const rp = this.inDoor ? { x: DOOR.x0 + F.right.x, y: DOOR.y0 + F.right.y } : FLIPPER.rightPivot;
     const fl = this.inDoor ? F.length : FLIPPER.length, fr = this.inDoor ? F.radius : FLIPPER.radius;
     for (const b of this.balls) {
-      if (b.held > 0) continue;
+      if (b.held > 0 || b.ride) continue;
       const c1 = this.assist(b, 0, lp, this.leftAngle, L && this.flipOmega[0] > 0.5, this.clock - this.lPress, L, fl, fr);
       const c2 = this.assist(b, 1, rp, this.rightAngle, Rt && this.flipOmega[1] > 0.5, this.clock - this.rPress, Rt, fl, fr);
       const cradle = c1 || c2;
@@ -943,7 +1183,7 @@ export class Table {
       }
     }
 
-    this.world.step(this.events);
+    this.world.step(this.events, this.hooks);
     this.events.drainCollisionEvents((h1, h2, started) => {
       if (!started) return;
       const b1 = this.byHandle.get(h1), b2 = this.byHandle.get(h2);
@@ -961,6 +1201,12 @@ export class Table {
       if (this.doorT <= 0) { this.leaveDoor(false); return; }
     }
     this.coreCd = Math.max(0, this.coreCd - dt);
+    if (this.coreResetAt > 0 && this.clock > this.coreResetAt) { this.coreResetAt = 0; this.coreProgress = 0; }
+    if (this.dropResetAt > 0 && this.clock > this.dropResetAt) {
+      // pop the bank back up only when no ball sits where a target rises
+      const blocked = this.balls.some((b) => !b.ride && DROPS.targets.some((d) => Math.hypot(b.x - d.x, b.y - d.y) < DROPS.halfLen + PHYS.ballRadius + 0.6));
+      if (!blocked) { this.raiseDrops(); this.sfx('relay'); }
+    }
 
     // chain clock + root access clock
     if (this.chainT > 0) {
@@ -981,7 +1227,8 @@ export class Table {
       if (this.ballStep(b, dt)) return; // a warp started
     }
     // ROOT ACCESS: all three keys turned, one ball in normal zone-0 play
-    if (this.phase === 'play' && this.multi === 'none' && this.zone === 0 && this.rootReady && this.balls.length === 1 && !this.holding && !this.balls[0].cradling) {
+    if (this.phase === 'play' && this.multi === 'none' && this.zone === 0 && this.rootReady && this.balls.length === 1 && !this.holding &&
+      !this.balls[0].cradling && !this.balls[0].ride) {
       this.startRoot();
     }
     this.stepDual(dt);
@@ -1024,6 +1271,10 @@ export class Table {
   /** Per-ball rules. Returns true when a warp has started (stop simulating this frame). */
   private ballStep(b: Ball, dt: number): boolean {
     if (!this.byHandle.has(b.collider.handle)) return false; // removed earlier this tick (e.g. root access ended)
+    if (b.ride) {
+      if (this.phase === 'play') this.stepRide(b, dt);
+      return false;
+    }
     if (b.held > 0) {
       b.held -= dt;
       if (b.held <= 0) this.finishHold(b);
@@ -1034,8 +1285,9 @@ export class Table {
     if (sp > PHYS.maxSpeed) b.body.setLinvel({ x: (v.x / sp) * PHYS.maxSpeed, y: (v.y / sp) * PHYS.maxSpeed }, true);
     const p = b.body.translation();
     b.x = p.x; b.y = p.y; b.vx = v.x; b.vy = v.y;
-    const prevX = b.px;
+    const prevX = b.px, prevY = b.py;
     b.px = p.x;
+    b.py = p.y;
 
     // Close the one-way gate once the ball is clear of the lane
     if (!this.gateClosed && this.phase === 'play' && p.y < GATE.closeAboveY) this.setGate(true);
@@ -1054,24 +1306,13 @@ export class Table {
     if (this.inDoor) return this.doorStep(p);
 
     const single = this.balls.length === 1 && this.multi === 'none' && this.queue === 0;
-    // Lit portal: vortex pull, then capture (single-ball zone 0 only)
+    // Lit portal at the top of the left orbit: vortex pull, then capture (single-ball zone 0 only)
     const hd = Math.hypot(p.x - WARP.hole.x, p.y - WARP.hole.y);
     const armed = this.zone === 0 && single && this.warpLit && this.clock - this.warpLitAt > WARP.litGrace;
     if (armed && hd < WARP.vortexR && hd > 0.01) {
       const k = WARP.vortexAccel * (1 - hd / WARP.vortexR) * dt;
       const vv = b.body.linvel();
       b.body.setLinvel({ x: vv.x + ((WARP.hole.x - p.x) / hd) * k, y: vv.y + ((WARP.hole.y - p.y) / hd) * k }, true);
-    }
-    // Left orbit pass (ball travelling down the left lane): charges the link, counts as the LO shot
-    if (hd < WARP.vortexR * 0.7 && this.clock > this.orbitCd && v.y > 40) {
-      this.orbitCd = this.clock + 1;
-      if (this.zone === 0 && !this.warpLit) {
-        this.addScore(WARP.orbitScore, WARP.hole.x + 6, WARP.hole.y - 5, '#5b8cff');
-        this.showAlert('LINK +1', 'info', 0.9, 1);
-        this.chargeLink();
-      }
-      this.pushFx({ kind: 'orbit', x: WARP.hole.x, y: WARP.hole.y, nx: 1, ny: 0, color: '#5b8cff' });
-      this.shot('LO', WARP.hole.x + 6, WARP.hole.y - 7);
     }
     if (armed && hd < WARP.hole.r) {
       this.warpLit = false;
@@ -1087,22 +1328,56 @@ export class Table {
       return true;
     }
 
-    // Right orbit / memory-bank scoop
+    // Left orbit spinner: every pass spins it; a pass going UP is the left orbit shot (and charges the link)
+    if (p.x < SPINNER.laneMaxX && (prevY - SPINNER.y) * (p.y - SPINNER.y) < 0) {
+      const spin = Math.abs(v.y) / 2.4;
+      this.spinnerOmega = (v.y < 0 ? -1 : 1) * Math.max(Math.abs(this.spinnerOmega), spin);
+      const turns = Math.max(1, Math.round(Math.abs(v.y) / 40));
+      this.addScore(SPINNER.score * turns, SPINNER.x + 6, SPINNER.y, '#9fb4ff');
+      this.sfx('spinner', turns);
+      if (v.y < -30 && this.clock > this.loCd) {
+        this.loCd = this.clock + 0.6 + HALF_STEP;
+        if (this.zone === 0 && !this.warpLit) {
+          this.addScore(WARP.orbitScore, SPINNER.x + 6, SPINNER.y - 5, '#5b8cff');
+          this.chargeLink();
+        }
+        this.pushFx({ kind: 'orbit', x: SPINNER.x, y: SPINNER.y, nx: 0, ny: -1, color: '#5b8cff' });
+        this.shot('LO', SPINNER.x + 8, SPINNER.y + 4);
+      }
+    }
+    // Right orbit: a pass going up its lane
+    if (p.x > RIGHT_ORBIT.minX && p.x < PLUNGER.laneLeft && v.y < -30 && prevY >= RIGHT_ORBIT.y && p.y < RIGHT_ORBIT.y && this.clock > this.roCd) {
+      this.roCd = this.clock + 0.6 + HALF_STEP;
+      this.pushFx({ kind: 'orbit', x: 76.8, y: RIGHT_ORBIT.y, nx: 0, ny: -1, color: ZONES[this.zone].palette.primary });
+      this.shot('RO', 70, RIGHT_ORBIT.y + 4);
+    }
+    // Ramp: a ball going up the mouth fast enough is lifted onto the wireform
+    const M = RAMP.mouth;
+    if (p.x > M.x0 && p.x < M.x1 && prevY >= M.enterY && p.y < M.enterY && v.y < -RAMP.minUp && sp >= RAMP.minSpeed) {
+      this.startRide(b, 0, Math.min(RAMP.speed.max, Math.max(RAMP.speed.min, sp * 0.75)));
+      this.stats.ramps++;
+      this.addScore(RAMP.score, 25, 70, '#ffe95c');
+      this.pushFx({ kind: 'ramp', x: p.x, y: p.y, nx: 0, ny: -1, color: ZONES[this.zone].palette.primary });
+      this.sfx('ramp');
+      this.shot('RAMP', 25, 74);
+      return false;
+    }
+    // Firewall kickback: a ball falling past the left outlane sensor is fired straight back up
+    if (this.kickbackLit && p.x < KICKBACK.maxX && p.y >= KICKBACK.sensorY && p.y <= GAME.drainY && v.y > 0) {
+      this.fireKickback(b, p.y);
+      return false;
+    }
+
+    // Scoop: the dish draws a passing ball in; inside the capture radius it drops in and is held
     const ld = Math.hypot(p.x - LOCK.x, p.y - LOCK.y);
-    const lockOpen = this.zone === 0 && this.lockLit && this.multi === 'none' && this.locks < LOCK.banks && this.balls.length === 1;
-    if (lockOpen && ld < LOCK.pullR && ld > 0.01) {
+    if (ld < LOCK.pullR && ld > 0.01) {
       const k = LOCK.pullAccel * (1 - ld / LOCK.pullR) * dt;
       const vv = b.body.linvel();
       b.body.setLinvel({ x: vv.x + ((LOCK.x - p.x) / ld) * k, y: vv.y + ((LOCK.y - p.y) / ld) * k }, true);
     }
-    if (lockOpen && ld < LOCK.r) {
-      this.holdBall(b);
+    if (ld < LOCK.r) {
+      this.captureScoop(b);
       return false;
-    }
-    if (ld < LOCK.shotR && this.clock > this.roCd && sp > 40) {
-      this.roCd = this.clock + 1;
-      this.pushFx({ kind: 'orbit', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[this.zone].palette.primary });
-      this.shot('RO', LOCK.x - 6, LOCK.y - 7);
     }
 
     // WWW rollover lanes across the top of the arch; a lit DOOR takes the ball through the middle W
@@ -1142,6 +1417,21 @@ export class Table {
       this.setPhase('serve');
     }
     return false;
+  }
+
+  /** The kickback fires: the ball is centred on the kicker (clear of the outlane post) and shot straight up. */
+  private fireKickback(b: Ball, y: number): void {
+    this.kickbackLit = false;
+    this.kickbackFlash = 1;
+    this.stats.kickbacks++;
+    b.body.setTranslation({ x: KICKBACK.x, y }, true);
+    b.body.setLinvel({ x: 0, y: -KICKBACK.speed }, true);
+    b.x = KICKBACK.x; b.px = KICKBACK.x;
+    this.showAlert('FIREWALL KICKBACK', 'good', 1.6, 4);
+    this.pushFx({ kind: 'kickback', x: KICKBACK.x, y, nx: 0, ny: -1, color: ZONES[this.zone].palette.accent });
+    this.sfx('kickback');
+    this.shake(0, -1, 1.8);
+    this.giDip = Math.max(this.giDip, 0.5);
   }
 
   /**
@@ -1225,11 +1515,12 @@ export class Table {
     return this.combo;
   }
 
-  private kick(kind: 'bumper' | 'sling' | 'core' | 'door', i: number, b: Ball): void {
+  private kick(kind: 'bumper' | 'sling' | 'core' | 'door' | 'drop', i: number, b: Ball): void {
     const p = b.body.translation();
     const v = b.body.linvel();
     const boost = this.overclock ? COMBO.overclockKick : 1;
     if (kind === 'door') { this.doorKick(i, b, p, v, boost); return; }
+    if (kind === 'drop') { this.hitDrop(i); return; }
     if (kind === 'core') {
       if (this.coreCd > 0) return;
       this.coreCd = CORE.cooldown;
@@ -1306,6 +1597,35 @@ export class Table {
     }
   }
 
+  // ---------- drop targets ----------
+  /** A drop target goes down; the whole bank lights the lock + kickback and steps the multiplier up. */
+  private hitDrop(i: number): void {
+    if (this.drops[i]) return;
+    this.drops[i] = true;
+    this.dropFlash[i] = 1;
+    this.dropColliders[i].setEnabled(false);
+    const d = DROPS.targets[i];
+    const combo = this.registerHit();
+    this.addScore(DROPS.score, d.x + 5, d.y - 2, '#ffe95c');
+    this.pushFx({ kind: 'drop', x: d.x, y: d.y, nx: 0.894, ny: 0.447, color: ZONES[this.zone].palette.accent });
+    this.sfx('drop', combo);
+    this.shake(0.9, 0.45, 0.7);
+    if (!this.drops.every(Boolean)) return;
+    // bank cleared
+    this.stats.dropBanks++;
+    this.dropResetAt = this.clock + DROPS.resetDelay + HALF_STEP;
+    if (this.multiplier < BUMPER.maxMultiplier) this.multiplier++;
+    this.stats.maxStreak = Math.max(this.stats.maxStreak, this.multiplier);
+    this.addScore(DROPS.bankScore, 14, 92, '#ffe95c');
+    this.kickbackLit = true;
+    const lock = this.zone === 0 && this.multi === 'none' && this.locks < LOCK.banks && !this.lockLit;
+    if (lock) this.lockLit = true;
+    this.showAlert(lock ? 'FIREWALL DOWN  LOCK IS LIT' : 'FIREWALL DOWN  KICKBACK LIT', 'jackpot', 2.4, 3, true);
+    this.sfx('dropbank');
+    this.giDip = Math.max(this.giDip, 0.4);
+    this.pushFx({ kind: 'breach', x: d.x, y: d.y, nx: 0.894, ny: 0.447, color: ZONES[this.zone].palette.accent });
+  }
+
   // ---------- core tower ----------
   private hitCore(b: Ball, p: { x: number; y: number }, v: { x: number; y: number }, boost: number): void {
     let dx = p.x - CORE.x, dy = p.y - CORE.y;
@@ -1326,15 +1646,17 @@ export class Table {
     this.shot('CORE', CORE.x, CORE.y - 10);
   }
 
-  /** One more hit toward breaching the core (lights the lock scoop). */
+  /** One more hit toward breaching the core (ROOT key C, lights the kickback). */
   private advanceCore(): void {
-    if (this.lockLit || this.multi === 'mb' || this.multi === 'root' || this.locks >= LOCK.banks) return;
+    if (this.multi === 'mb' || this.multi === 'root' || this.coreProgress >= CORE.hitsPerLock) return;
     this.coreProgress++;
     if (this.coreProgress >= CORE.hitsPerLock) {
-      this.lockLit = true;
+      this.coreResetAt = this.clock + 4 + HALF_STEP; // stays blown open for a moment, then the cracks start over
       this.breaches++;
       this.stats.breaches++;
-      this.showAlert('CORE BREACHED! LOCK IS LIT', 'jackpot', 2.4, 3, true);
+      this.kickbackLit = true;
+      this.addScore(CORE.breachScore, CORE.x, CORE.y - 10, '#ffe95c');
+      this.showAlert('CORE BREACHED  KICKBACK LIT', 'jackpot', 2.4, 3, true);
       this.playAnim('breach', 1.6);
       this.sfx('breach');
       this.giDip = Math.max(this.giDip, 0.6);
@@ -1350,12 +1672,12 @@ export class Table {
 
   // ---------- shots + combo chain ----------
   private shot(id: ShotId, x: number, y: number): void {
-    const idx = SHOT_ORDER.indexOf(id);
     if (this.multi === 'mb') {
+      const mi = MB_SHOTS.indexOf(id);
       if (this.mbSuper) {
-        if (id === 'CORE') this.superJackpot(x, y);
-      } else if (!this.mbDone[idx]) {
-        this.mbDone[idx] = true;
+        if (id === 'SCOOP') this.superJackpot(x, y);
+      } else if (mi >= 0 && !this.mbDone[mi]) {
+        this.mbDone[mi] = true;
         this.stats.mbJackpots++;
         const val = this.jackpotValue;
         this.addScore(val, x, y, '#ffe95c');
@@ -1369,28 +1691,44 @@ export class Table {
         this.say('jackpot', 4, true);
         if (this.mbDone.every(Boolean)) {
           this.mbSuper = true;
-          this.sayAfter('superJp', 1.7, 4);
+          this.showAlert('SUPER JACKPOT: SHOOT THE SCOOP', 'jackpot', 2.4, 4, true);
+          this.sayAfter('superJp', 2.5, 4);
         }
       }
     } else if (this.multi === 'root') {
       this.addScore(ROOT.shot, x, y, '#ff2bd6');
       this.sfx('chain', 6);
     }
+    if (id !== 'CORE') this.comboShot(x, y);
     // the chain: shoot the flashing light, then the next one, before the clock runs out
     if (this.chainT <= 0) this.chain = 0;
     if (id === this.litShot) {
+      const idx = SHOT_ORDER.indexOf(id);
       this.chain++;
       this.stats.maxChain = Math.max(this.stats.maxChain, this.chain);
       this.litShot = SHOT_ORDER[(idx + 1) % SHOT_ORDER.length];
       this.chainT = CHAIN.window;
       const step = Math.min(this.chain, CHAIN.maxStep);
       this.addScore(CHAIN.base * step, x, y - 3.5, '#ffe95c');
-      if (this.multi === 'none' || this.multi === 'dual') this.showAlert(`CHAIN X${this.chain}`, 'good', 1.3, 2);
+      if ((this.multi === 'none' || this.multi === 'dual') && this.shotCombo < 2) this.showAlert(`CHAIN X${this.chain}`, 'good', 1.3, 2);
       this.sfx('chain', this.chain);
       if (this.chain >= 3 && this.chain % 3 === 0) this.say('chain', 1);
     } else {
       this.addScore(100, x, y - 3.5, '#9fb4ff');
     }
+  }
+
+  /** Major shots back to back (each within SHOT_COMBO.window s) build a combo: x2 .. x5 of the combo award. */
+  private comboShot(x: number, y: number): void {
+    this.shotCombo = this.clock - this.shotComboAt < SHOT_COMBO.window + HALF_STEP ? this.shotCombo + 1 : 1;
+    this.shotComboAt = this.clock;
+    if (this.shotCombo < 2) return;
+    const n = Math.min(SHOT_COMBO.max, this.shotCombo);
+    this.stats.maxCombo = Math.max(this.stats.maxCombo, this.shotCombo);
+    this.addScore(SHOT_COMBO.base * n, x, y - 7, '#ff2bd6');
+    this.showAlert(this.shotCombo >= SHOT_COMBO.max ? `MEGA COMBO X${n}` : `COMBO X${n}`, 'jackpot', 1.5, 3);
+    this.sfx('combo', this.shotCombo);
+    this.shake(0, -1, 0.6 + 0.2 * n);
   }
 
   private superJackpot(x: number, y: number): void {
@@ -1444,27 +1782,65 @@ export class Table {
     this.sayAfter('skill', 1.9, 3);
   }
 
-  // ---------- lock scoop -> multiball ----------
-  private holdBall(b: Ball): void {
+  // ---------- scoop: lock -> SYSTEM BREACH multiball, awards ----------
+  /** A ball drops into the scoop: held for the lock suspense (lit) or a short award, then kicked out onto the habitrail. */
+  private captureScoop(b: Ball): void {
     b.body.setTranslation({ x: LOCK.x, y: LOCK.y }, true);
     b.body.setLinvel({ x: 0, y: 0 }, true);
     b.body.setEnabled(false);
     b.x = LOCK.x; b.y = LOCK.y; b.vx = 0; b.vy = 0;
-    const third = this.locks + 1 >= LOCK.banks;
-    b.held = b.heldDur = third ? LOCK.hold + 0.2 : LOCK.hold;
-    this.sfx('lockhold', this.locks + 1);
-    this.playAnim('lock', b.heldDur + 0.9, this.locks + 1);
-    this.pushFx({ kind: 'lock', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[0].palette.accent });
-    this.shake(-1, 0, 1.4);
-    this.zoomX = LOCK.x; this.zoomY = LOCK.y;
-    this.alert = null;
+    b.cradling = false;
+    const lock = this.lockReady && this.balls.length === 1 && this.queue === 0;
+    b.holdLock = lock;
+    if (lock) {
+      const third = this.locks + 1 >= LOCK.banks;
+      b.held = b.heldDur = third ? LOCK.hold + 0.2 : LOCK.hold;
+      this.sfx('lockhold', this.locks + 1);
+      this.playAnim('lock', b.heldDur + 0.9, this.locks + 1);
+      this.pushFx({ kind: 'lock', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[0].palette.accent });
+      this.shake(-1, 0, 1.4);
+      this.zoomX = LOCK.x; this.zoomY = LOCK.y;
+      this.alert = null;
+      this.shot('SCOOP', LOCK.x - 6, LOCK.y - 4);
+      return;
+    }
+    const quick = this.multi !== 'none' || this.zone !== 0;
+    b.held = b.heldDur = quick ? LOCK.quickHold : LOCK.awardHold;
+    this.sfx('scoop');
+    this.pushFx({ kind: 'lock', x: LOCK.x, y: LOCK.y, nx: -1, ny: 0, color: ZONES[this.zone].palette.primary });
+    this.shake(-1, 0, 0.9);
+    this.shot('SCOOP', LOCK.x - 6, LOCK.y - 4);
+    if (!quick) this.scoopAward();
+  }
+
+  /** The mystery award for an unlit scoop (single ball, zone 0). Seeded, like every rule. */
+  private scoopAward(): void {
+    const options: (() => string | null)[] = [
+      () => { this.addScore(5000, LOCK.x - 6, LOCK.y - 9, '#ffe95c'); return 'DATA PACKET 5000'; },
+      () => (this.kickbackLit ? null : ((this.kickbackLit = true), 'KICKBACK LIT')),
+      () => (this.multiplier >= BUMPER.maxMultiplier ? null : (this.multiplier++, `MULTIPLIER X${this.multiplier}`)),
+      () => (this.zone !== 0 || this.warpLit ? null : (this.chargeLink(), this.warpLit ? null : (this.chargeLink(), 'LINK +2'))),
+      () => { this.ballSaveUntil = Math.max(this.ballSaveUntil, this.clock + 8 + HALF_STEP); return 'BALL SAVE 8S'; },
+    ];
+    const start = Math.floor(this.rng() * options.length);
+    for (let k = 0; k < options.length; k++) {
+      const text = options[(start + k) % options.length]();
+      if (text) { this.showAlert(`SCOOP: ${text}`, 'good', 1.8, 3); return; }
+    }
   }
 
   private finishHold(b: Ball): void {
+    if (!b.holdLock) { // award / multiball scoop: out onto the habitrail
+      this.startRide(b, 1, RAMP.speed.scoop);
+      this.pushFx({ kind: 'release', x: LOCK.x, y: LOCK.y, nx: 0, ny: -1, color: '#ffffff' });
+      this.sfx('release');
+      this.shake(0, -1, 0.8);
+      return;
+    }
+    b.holdLock = false;
     this.locks++;
     this.stats.locks++;
     this.lockLit = false;
-    this.coreProgress = 0;
     this.addScore(LOCK.score, LOCK.x - 6, LOCK.y - 4, ZONES[0].palette.accent);
     this.sfx('lock');
     this.giDip = Math.max(this.giDip, 0.7);
@@ -1479,22 +1855,26 @@ export class Table {
       this.tilt = 0; // a fresh ball is never born tilted
       this.tilted = false;
       this.warned = false;
+      this.tiltWarnings = 0;
       this.setPhase('serve');
     }
   }
 
+  /** SYSTEM BREACH MULTIBALL: the locked ball and two more come out of the scoop, one after another, down the habitrail. */
   private startMultiball(held: Ball): void {
-    this.removeBall(held);
     this.multi = 'mb';
     this.mbDone = [false, false, false];
     this.mbSuper = false;
     this.mbPlayed++;
     this.stats.multiballs++;
     this.mbSaveUntil = this.clock + MULTI.saveTime;
-    this.addFeedBall();
+    this.startRide(held, 1, RAMP.speed.scoop);
+    this.pushFx({ kind: 'release', x: LOCK.x, y: LOCK.y, nx: 0, ny: -1, color: '#ffffff' });
+    this.sfx('release');
+    this.setGate(true);
     this.queue = LOCK.banks - 1;
     this.queueT = MULTI.releaseGap;
-    this.showAlert('OVERCLOCK MULTIBALL', 'jackpot', 2.8, 5);
+    this.showAlert('SYSTEM BREACH MULTIBALL', 'jackpot', 2.8, 5, true);
     this.playAnim('mb', 2.8);
     this.sfx('mbstart');
     this.zoom = 1;

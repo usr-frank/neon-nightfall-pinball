@@ -16,11 +16,11 @@ export const MAX_PART_LIGHTS = 12;
 
 /** Atlas layout (must match build_hero.py): px rectangles, 24 px per world unit. */
 export const HERO_ATLAS = {
-  w: 960, h: 640, pxPerUnit: 24,
-  core: [[0, 0], [288, 0], [0, 288], [288, 288]].map(([x, y]) => ({ x, y, w: 288, h: 288 })),
-  scoop: { x: 576, y: 0, w: 288, h: 288 },
-  turbine: { x: 576, y: 288, w: 192, h: 192 },
-  plunger: { x: 576, y: 480, w: 240, h: 144 },
+  w: 960, h: 672, pxPerUnit: 24,
+  core: [[0, 0], [336, 0], [0, 336], [336, 336]].map(([x, y]) => ({ x, y, w: 336, h: 336 })),
+  scoop: { x: 672, y: 0, w: 288, h: 288 },
+  turbine: { x: 672, y: 288, w: 192, h: 192 },
+  plunger: { x: 672, y: 480, w: 240, h: 144 },
 } as const;
 
 export interface AtlasFrame { readonly x: number; readonly y: number; readonly w: number; readonly h: number }

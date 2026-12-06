@@ -11,10 +11,11 @@ Writes three atlases with the same layout (960 x 640, 24 px per world unit) into
     hero-glow.webp   white + alpha: emissive masks (core cracks / breach glow, plunger slot) tinted at runtime.
 
 Cells (px; world span = px / 24), must match HERO_ATLAS in src/render/litParts.ts:
-    core damage stages 0..3   288 x 288 at (0, 0), (288, 0), (0, 288), (288, 288)   centred on CORE (40, 77)
-    scoop (lip + bore)        288 x 288 at (576, 0)                                  centred on LOCK (72, 54)
-    turbine                   192 x 192 at (576, 288)                                spins inside the bore
-    plunger tip               240 x 144 at (576, 480)                                centred on the tip block
+    core damage stages 0..3   336 x 336 at (0, 0), (336, 0), (0, 336), (336, 336)   centred on CORE, unrotated
+                                                                                      (the renderers turn it by CORE.angle)
+    scoop (lip + bore)        288 x 288 at (672, 0)                                  centred on LOCK
+    turbine                   192 x 192 at (672, 288)                                spins inside the bore
+    plunger tip               240 x 144 at (672, 480)                                centred on the tip block
 
 Each cell is rendered three times with every material switched by its MODE nodes: beauty, normal, data (gloss, glow).
 Units: 1 Blender unit = 1 world unit. Blender +Y = screen up (the game's +y is down). Key light = the game's SHADOW rig.
@@ -31,11 +32,12 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 OUT = os.path.join(REPO, 'public', 'art')
 TMP = os.path.join(REPO, 'assets', 'blender', '_hero_tmp')
 PPU = 24
-ATLAS = (640, 960)  # rows, cols
+ATLAS = (672, 960)  # rows, cols
 KEY = (-0.5, 0.86)  # light from the screen's top left (Blender XY)
 
-# CORE.hull relative to its centre, screen coordinates (src/constants.ts)
-HULL = [(0, -5), (4.6, -1.4), (4.6, 5), (-4.6, 5), (-4.6, -1.4)]
+# CORE.hull relative to its centre before its rotation, screen coordinates (src/constants.ts): an elongated hexagon,
+# pointed at both ends (nothing rests on top; balls glance off the lower V toward the flippers' inlanes)
+HULL = [(0, -6.6), (4.8, -1.8), (4.8, 1), (0, 7), (-4.8, 1), (-4.8, -1.8)]
 # crack polylines (screen, relative), same as the drawn ones in PixiPinballRenderer.build
 CRACKS = [
     [(-1, -3.4), (-0.2, -2.2), (-1.4, -1), (-0.6, 0.2)],
@@ -357,44 +359,42 @@ def build_core(stage):
     rng = random.Random(7 + stage)
     hull = [B(p) for p in HULL]
     poly_curve('tower', inset(hull, 0.3), extrude=1.4, bevel=0.3, bevel_res=5, mat=MAT['gun'])
-    # roof: hazard-printed plate with rivets; bent up after the second hit
-    plate = poly_curve('roof', inset([(0, 4.75), (4.25, 1.4), (-4.25, 1.4)], 0.55), extrude=0.06, bevel=0.1, bevel_res=3,
+    # roof: hazard-printed plate over the pointed top, with rivets; bent up after the second hit
+    plate = poly_curve('roof', inset([(0, 6.15), (4.35, 1.85), (-4.35, 1.85)], 0.55), extrude=0.06, bevel=0.1, bevel_res=3,
                        z=TOP + 0.12, mat=MAT['hazard'])
-    rivets = [(0, 3.75), (2.55, 1.75), (-2.55, 1.75)]
+    rivets = [(0, 4.9), (2.6, 2.3), (-2.6, 2.3)]
     if stage >= 2:
         plate.rotation_euler = (math.radians(-7), math.radians(5), math.radians(3))
         plate.location = (0.15, -0.1, TOP + 0.3)
         rivets = rivets[1:]
     for x, y in rivets:
         sphere(x, y, TOP + 0.3 + (0.15 if stage >= 2 else 0), 0.2, MAT['chrome'], 0.6)
-    # roof flank vents
-    for sx in (-1, 1):
-        for k in range(3):
-            box('vent', sx * (3.2 - k * 0.55), 0.95 - k * 0.42 + 0.3, 0.9, 0.14, 0.12, TOP + 0.04, MAT['bay'], bevel=0.04,
-                rot=(0, 0, sx * math.radians(-38)))
+    # lower point: three cooling vents
+    for k in range(3):
+        box('vent', 0, -3.35 - k * 0.55, 3.0 - k * 0.8, 0.16, 0.12, TOP + 0.04, MAT['bay'], bevel=0.04)
     # server bay: recessed dark well, steel frame, four slats
-    box('bay', 0, -1.8, 6.0, 4.6, 0.2, TOP, MAT['bay'], bevel=0.05)
-    poly_curve('bayframe', [(-3.05, 0.55), (3.05, 0.55), (3.05, -4.15), (-3.05, -4.15)], closed=True, bevel=0.13, fill=False,
+    box('bay', 0, -0.6, 5.6, 3.6, 0.2, TOP, MAT['bay'], bevel=0.05)
+    poly_curve('bayframe', [(-2.85, 1.25), (2.85, 1.25), (2.85, -2.45), (-2.85, -2.45)], closed=True, bevel=0.13, fill=False,
                z=TOP + 0.12, mat=MAT['steel'])
     for i in range(4):
-        y = -(0.4 + 1.1 * i)
+        y = 0.75 - 0.85 * i
         blown = stage >= 3 and i in (1, 2)
         if not blown:
-            box(f'slat{i}', 0, y, 5.2, 0.6, 0.18, TOP + 0.16, MAT['steel'], bevel=0.06)
+            box(f'slat{i}', 0, y, 4.8, 0.5, 0.18, TOP + 0.16, MAT['steel'], bevel=0.06)
         else:  # blown out: twisted stubs at the frame edges
             for sx in (-1, 1):
-                box(f'shard{i}{sx}', sx * 2.15, y + rng.uniform(-0.15, 0.15), 1.0 + rng.random() * 0.4, 0.55, 0.14, TOP + 0.4,
+                box(f'shard{i}{sx}', sx * 2.0, y + rng.uniform(-0.15, 0.15), 0.9 + rng.random() * 0.4, 0.5, 0.14, TOP + 0.4,
                     MAT['steel'], bevel=0.04, rot=(rng.uniform(-0.5, 0.5), sx * rng.uniform(0.3, 0.6), rng.uniform(-0.4, 0.4)))
     if stage >= 3:  # the exposed core glowing through the hole
-        box('coreglow', 0, -1.95, 3.6, 1.9, 0.1, TOP + 0.14, MAT['core'], bevel=0.3)
-        tube('coregrid', [(-1.6, -1.95), (1.6, -1.95)], 0.08, TOP + 0.22, MAT['bay'])
-    # LED sockets (the renderer draws the lit LEDs into them)
+        box('coreglow', 0, -0.5, 3.4, 1.6, 0.1, TOP + 0.14, MAT['core'], bevel=0.3)
+        tube('coregrid', [(-1.5, -0.5), (1.5, -0.5)], 0.08, TOP + 0.22, MAT['bay'])
+    # LED sockets left of the bay (the renderers draw the lit LEDs into them)
     for i in range(3):
-        x, y = -3.9, -(0.6 + 1.3 * i)
+        x, y = -3.9, 1.2 - 1.1 * i
         torus(x, y, TOP + 0.02, 0.48, 0.12, MAT['chrome'], 0.6)
         cylinder(x, y, TOP - 0.02, 0.4, 0.1, MAT['lens'], 24)
-    # corner bolts
-    for x, y in ((-3.95, -4.35), (3.95, -4.35), (3.95, 0.7)):
+    # bolts
+    for x, y in ((3.9, 1.0), (3.9, -1.0), (-1.4, -2.95), (1.4, -2.95)):
         sphere(x, y, TOP + 0.05, 0.24, MAT['chrome'], 0.55)
         tube('slot', [(x - 0.14, y), (x + 0.14, y)], 0.035, TOP + 0.2, MAT['bay'])
     # damage
@@ -403,7 +403,7 @@ def build_core(stage):
         tube(f'groove{k}', pts, 0.15, TOP + 0.03 + (0.12 if k == 2 else 0), MAT['crack'])
         tube(f'ember{k}', pts, 0.055, TOP + 0.1 + (0.12 if k == 2 else 0), MAT['ember'])
     if stage >= 2:
-        for x, y, r in ((1.6, -1.2, 1.7), (-1.1, 0.4, 1.3)) if stage == 2 else ((1.6, -0.2, 2.2), (-1.4, 0.9, 2.0), (2.9, -3.6, 1.8)):
+        for x, y, r in ((1.6, -1.2, 1.7), (-1.1, 0.4, 1.3)) if stage == 2 else ((1.6, -0.2, 2.2), (-1.4, 0.9, 2.0), (1.0, -3.2, 1.5)):
             bpy.ops.mesh.primitive_circle_add(vertices=48, radius=r, fill_type='NGON', location=(x, y, TOP + 0.5))
             d = bpy.context.active_object
             d.data.materials.append(MAT['scorch'])
@@ -557,19 +557,19 @@ def main():
     atlases[1][..., 0:2] = 0.5
     atlases[1][..., 3] = 1.0
     atlases[2][..., 0:3] = 1.0
-    for stage, (x, y) in enumerate(((0, 0), (288, 0), (0, 288), (288, 288))):
+    for stage, (x, y) in enumerate(((0, 0), (336, 0), (0, 336), (336, 336))):
         clear_objects()
         build_core(stage)
-        pack(render_cell(f'core{stage}', 12, 288, 288), atlases, x, y)
+        pack(render_cell(f'core{stage}', 14, 336, 336), atlases, x, y)
     clear_objects()
     build_scoop()
-    pack(render_cell('scoop', 12, 288, 288), atlases, 576, 0)
+    pack(render_cell('scoop', 12, 288, 288), atlases, 672, 0)
     clear_objects()
     build_turbine()
-    pack(render_cell('turbine', 8, 192, 192), atlases, 576, 288)
+    pack(render_cell('turbine', 8, 192, 192), atlases, 672, 288)
     clear_objects()
     build_plunger()
-    pack(render_cell('plunger', 10, 240, 144), atlases, 576, 480)
+    pack(render_cell('plunger', 10, 240, 144), atlases, 672, 480)
     save_webp(atlases[0], os.path.join(OUT, 'hero-color.webp'), quality=92)
     save_webp(atlases[1], os.path.join(OUT, 'hero-maps.webp'), alpha=False, quality=95)
     save_webp(atlases[2], os.path.join(OUT, 'hero-glow.webp'), quality=88)

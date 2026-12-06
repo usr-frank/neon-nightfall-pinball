@@ -54,6 +54,8 @@ export const FLIPPER = {
   upSpeed: 24, // rad/s, crisp upward swing (the 54 deg stroke takes ~40 ms, like a real full-power kick pulse)
   downSpeed: 14, // rad/s
   restitution: 0.275,
+  /** While held up (not rising) the rubber is pressed against the bat: a ball landing on it dies (live catch). */
+  heldRestitution: 0.12,
   // Solenoid pull rises as the plunger seats in the coil, so the flipper accelerates through its stroke:
   // angular speed goes from kickStart to kickEnd x upSpeed (average ~ upSpeed).
   kickStart: 0.7,
@@ -109,11 +111,12 @@ export const SLING = {
   kick: 70,
   cooldown: 0.08, // s between kicks of the same sling
   faceMin: 1.3, // ball centre must be this far in front of the rubber face to fire
-  // triangle vertices for the LEFT sling; the right one is mirrored about x=40
+  // triangle vertices for the LEFT sling; the right one is mirrored about x=40. Short and steep: the face kicks the
+  // ball across toward the far outlane instead of up the middle.
   left: [
-    { x: 8, y: 98 },
-    { x: 8, y: 122 },
-    { x: 22, y: 124 },
+    { x: 13, y: 103 },
+    { x: 13, y: 121 },
+    { x: 22.5, y: 127 },
   ],
 };
 export const MIRROR_X = 80; // x' = 80 - x for right-hand mirrored parts
@@ -162,19 +165,19 @@ const P1: Palette = {
 export const ZONES: ZoneConfig[] = [
   {
     id: 0, name: 'NEON STREET GRID', tag: 'ZONE 1', baseMult: 1, palette: P0,
-    bumpers: [
-      { x: 27, y: 40, color: P0.secondary },
-      { x: 53, y: 40, color: P0.primary },
-      { x: 40, y: 60, color: P0.violet },
+    bumpers: [ // pop bumpers under the WWW lanes (gaps 5.0 / 5.1: wider than the ball)
+      { x: 32, y: 26, color: P0.secondary },
+      { x: 48, y: 26, color: P0.primary },
+      { x: 40, y: 40, color: P0.violet },
     ],
   },
   {
     id: 1, name: 'MAINFRAME CORE', tag: 'ZONE 2', baseMult: 2, palette: P1,
-    bumpers: [
-      { x: 20, y: 40, color: P1.secondary },
-      { x: 60, y: 40, color: P1.accent },
-      { x: 28, y: 64, color: P1.violet },
-      { x: 52, y: 64, color: P1.primary },
+    bumpers: [ // clear of the ramp mouth, the core and the scoop
+      { x: 22, y: 34, color: P1.secondary },
+      { x: 58, y: 34, color: P1.accent },
+      { x: 31, y: 48, color: P1.violet },
+      { x: 49, y: 48, color: P1.primary },
     ],
   },
 ];
@@ -185,7 +188,7 @@ export const WARP = {
   orbitScore: 50, // an orbit pass by the unlit portal also charges the link (+1) and scores this
   chargeHits: 3, // bumper hits / orbit passes to light the portal for the first warp of a ball...
   chargeStep: 3, // ...plus this many more for every further warp on the same ball (3, 6, 9...)
-  hole: { x: 8, y: 52, r: 4.2 }, // left orbit exit: an orbit shot (around the arch) drops in
+  hole: { x: 5, y: 30, r: 4.2 }, // top of the left orbit: a left orbit shot (or a ball round the arch) drops in
   litGrace: 1.2, // s after lighting before the portal can capture (lets the WARP READY telegraph land)
   vortexR: 11, // lit portal pulls the ball in within this radius...
   vortexAccel: 420, // ...with up to this acceleration (u/s^2) near the centre
@@ -241,11 +244,17 @@ export function doorWalls(): [number, number][] {
   return pts;
 }
 
-export const HAZARD = { restitution: 0.6, y: 84, halfW: 7, halfH: 1.2, amp: 26, speed: 1.3 }; // zone 2 "firewall"
+// zone 2 "firewall": the sweep stays >= 5 u clear of the funnel bumps at its ends
+export const HAZARD = { restitution: 0.6, y: 84, halfW: 7, halfH: 1.2, amp: 19, speed: 1.3 };
 export const JACKPOT = { x: 40, y: 52, r: 4.8, hitsToLight: 4, value: 2500, zoneMultAfter: 3, hitStop: 0.02 };
 
 export const COMBO = { window: 1.6, overclockAt: 8, overclockTime: 8, overclockMult: 2, overclockKick: 1.25 };
 
+/**
+ * Nudging swings the plumb bob (`tilt`, + tiltPer per nudge, decaying). A nudge while the bob is still swinging from the
+ * last one (meter >= warnAt) touches the ring: a warning. DANGER, DANGER DANGER, and the `warnings`-th is TILT. Warnings
+ * last for the ball.
+ */
 export const NUDGE = {
   cooldown: 0.25,
   vx: 12,
@@ -253,6 +262,7 @@ export const NUDGE = {
   tiltPer: 0.4,
   tiltDecay: 0.15, // per second
   warnAt: 0.7,
+  warnings: 3, // the third warning tilts
   tiltAt: 1.0,
   swipeMinPx: 60,
   swipeMaxMs: 350,
@@ -277,46 +287,142 @@ for (let i = 0; i <= 36; i++) {
   arc.push([45 + 45 * Math.cos(a), 45 + 45 * Math.sin(a)]);
 }
 
-// Static wall polylines (shared between physics and rendering)
+/**
+ * Static wall polylines (shared between physics and rendering). Every gap the ball must pass is > 4.4 u (its
+ * diameter) with margin; the dead-spot sweep in tests/table.test.ts checks the whole table.
+ */
 export const WALLS: [number, number][][] = [
-  // left wall -> upper arch -> right outer wall -> lane floor -> lane divider
-  // inlane guides end just above the flipper pivot: the flipper's rounded base is centred on the pivot,
-  // so the hand-off is seamless and there's no pocket for a ball to rest in. The guides start at y=122 so the
-  // outlane gap between a guide and the sling's bottom corner (~5.4u) stays wider than the ball (4.4u).
-  [[19.4, 140], [0, 122], [0, 45], ...arc, [90, 45], [90, 158], [80, 158], [80, 62]],
-  // right inlane guide
-  [[60.6, 140], [80, 122]],
+  // left outlane wall -> the left funnel bump (it carries the drop targets) -> left orbit's outer wall -> arch ->
+  // plunger lane outer wall -> lane floor -> lane divider
+  [[0, 158], [0, 100], [9, 82], [0, 62], [0, 45], ...arc, [90, 45], [90, 158], [80, 158], [80, 62]],
+  // right funnel bump on the lane divider (mirror of the left one)
+  [[80, 100], [71, 82], [80, 62]],
+  // left orbit inner wall: a 7 u channel parallel to the bump, then a 6.4 u lane up the side (spinner at y 55)
+  [[15.4, 79.1], [6.4, 59.1], [6.4, 48]],
+  [[64.6, 79.1], [73.6, 59.1], [73.6, 48]],
+  // inlane guide + outlane divider (its top post at y 108). The guides end just above the flipper pivot (the bat's
+  // rounded base is centred on it), so there is no pocket to rest in. Outlane 5.6 u, inlane 5.4 u wide.
+  [[19.4, 140], [6.6, 122], [6.6, 108]],
+  [[6.6, 122], [6.6, 158]],
+  [[60.6, 140], [73.4, 122], [73.4, 108]],
+  [[73.4, 122], [73.4, 158]],
+  // ramp mouth: a pocket closed at the top. A fast ball is lifted onto the wireform (RAMP); a slow one rolls back out.
+  [[22, 74], [20.5, 60], [27.5, 58], [29, 72]],
+  // WWW lane guides under the arch (lanes centred on SKILL.laneX)
+  [[28, 9.5], [28, 15]],
+  [[36, 9.5], [36, 15]],
+  [[44, 9.5], [44, 15]],
+  [[52, 9.5], [52, 15]],
 ];
 
-// ---------- Barroom ruleset (core tower, lock -> multiball, root access, skill shot, replay) ----------
-export type ShotId = 'LO' | 'RO' | 'CORE';
-export const SHOT_ORDER: ShotId[] = ['LO', 'RO', 'CORE'];
+/** Rubber posts (round colliders) on the outlane dividers' tops. */
+export const POSTS = [{ x: 6.6, y: 108, r: 1 }, { x: 73.4, y: 108, r: 1 }];
 
-/** The centre "Server Tower" bash toy. Static convex hull with a pointed top (so a ball can never rest on it). */
+// ---------- Ruleset (shots, core, drops, scoop lock -> SYSTEM BREACH multiball, root access, skill shot, replay) ----------
+/** Major shots: left orbit, ramp, right orbit, the scoop; the core is a bash toy that also counts as a shot. */
+export type ShotId = 'LO' | 'RAMP' | 'RO' | 'SCOOP' | 'CORE';
+/** The chain's order (ORBIT, RAMP, ORBIT, SCOOP). */
+export const SHOT_ORDER: ShotId[] = ['LO', 'RAMP', 'RO', 'SCOOP'];
+/** Multiball jackpot shots (index = mbDone); all three light the super jackpot at the scoop. */
+export const MB_SHOTS: ShotId[] = ['LO', 'RAMP', 'RO'];
+
+const rot = (p: { x: number; y: number }, deg: number) => {
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return { x: p.x * c - p.y * s, y: p.x * s + p.y * c };
+};
+
+/**
+ * The centre "Server Tower" bash toy. A tall hexagonal crystal turned 12 deg: pointed top (nothing rests on it) and a
+ * V bottom whose faces sit ~39 and ~64 deg off horizontal, so a bricked shot from either flipper leaves sideways
+ * toward a sling or the other flipper instead of straight down the middle (no SDTM).
+ */
 export const CORE = {
-  x: 40, y: 77,
+  x: 40, y: 66,
+  angle: 12, // deg, clockwise on screen
   hull: [ // relative to (x, y)
-    { x: 0, y: -5 }, { x: 4.6, y: -1.4 }, { x: 4.6, y: 5 }, { x: -4.6, y: 5 }, { x: -4.6, y: -1.4 },
-  ],
-  hitsPerLock: 3, // direct hits that breach the core and light the lock
+    { x: 0, y: -6.6 }, { x: 4.8, y: -1.8 }, { x: 4.8, y: 1 }, { x: 0, y: 7 }, { x: -4.8, y: 1 }, { x: -4.8, y: -1.8 },
+  ].map((p) => rot(p, 12)),
+  hitsPerLock: 3, // direct hits that breach the core (ROOT key C, lights the kickback)
   score: 250,
+  breachScore: 5000,
   minKick: 70,
   cooldown: 0.1,
 };
 
-/** Memory-bank scoop on the right orbit (mirror of the warp portal). */
+/** Memory-bank scoop (a saucer right of the core, a left-flipper shot). Every ball that drops in is held and kicked out. */
 export const LOCK = {
-  x: 72, y: 54, r: 3.8, // capture radius (lit lock only)
-  pullR: 9, pullAccel: 240,
-  shotR: 6.5, // ball passing within this counts as a right-orbit shot
-  hold: 1.0, // s of "stop-and-go" suspense with the ball held in the scoop
+  x: 63, y: 58, r: 3.2, // capture radius
+  pullR: 6, pullAccel: 160, // the dish draws a passing ball in a little
+  hold: 1.0, // s of "stop-and-go" suspense with a ball being locked
+  awardHold: 0.85, // s for a mystery award
+  quickHold: 0.45, // s during multiball / ROOT / DUAL
   banks: 3,
   score: 1000,
-  feed: { x: 70.5, y: 58 }, // where freed / saved balls re-enter play
+  feed: { x: 63, y: 58 }, // where fed balls start their ride (they come out of the scoop onto the wireform)
 };
 
+/** Drop target bank on the left funnel bump's lower face, facing the right flipper. Wall (9, 82) -> (0, 100). */
+const DROP_WALL = { a: { x: 9, y: 82 }, b: { x: 0, y: 100 } };
+const dropAt = (s: number) => {
+  const dx = DROP_WALL.b.x - DROP_WALL.a.x, dy = DROP_WALL.b.y - DROP_WALL.a.y, L = Math.hypot(dx, dy);
+  const ux = dx / L, uy = dy / L, nx = -uy, ny = ux; // normal (0.894, 0.447): out into the playfield
+  return { x: DROP_WALL.a.x + ux * s + nx * 0.8, y: DROP_WALL.a.y + uy * s + ny * 0.8, angle: Math.atan2(uy, ux) };
+};
+export const DROPS = {
+  targets: [dropAt(5.5), dropAt(10.5), dropAt(15.5)],
+  halfLen: 2, halfThick: 0.5,
+  score: 250,
+  bankScore: 2500,
+  resetDelay: 1.1, // s after the bank is cleared before the targets pop back up (waits for a clear spot)
+};
+
+/**
+ * Firewall kickback in the left outlane. Lit by clearing the drops (or breaching the core), it fires once: a ball
+ * falling past the sensor is centred on the kicker (x 3.0) and fired straight up the outlane. At x 3.0 the ball
+ * (r 2.2) clears the outlane post (x 6.6, r 1) by 0.4 u and the outer wall by 0.8 u; the sensor band (y 146..156)
+ * ends 2 u above the drain line, so even a ball at the speed cap (1.9 u per step) is caught before it drains.
+ */
+export const KICKBACK = { x: 3.0, sensorY: 146, maxX: 6.2, speed: 215 };
+
+/** Spinner across the left orbit lane: spins on every pass; a pass going UP is the left orbit shot. */
+export const SPINNER = { x: 3.2, y: 55, halfW: 3, score: 25, laneMaxX: 6.4 };
+/**
+ * One-way gate at the top of the left orbit (a sloped flap from the arch wall to the top of the orbit's inner wall).
+ * A ball going UP the orbit passes (contacts are ignored while its centre is below the flap); a ball coming DOWN off
+ * the arch (every plunge, a right-orbit shot) is turned into the upper playfield instead of running down the orbit at
+ * the flippers, right under the pop bumpers. The 24 deg slope rolls it off to the right, so nothing rests on it.
+ */
+export const ORBIT_GATE = { a: { x: 0, y: 38 }, b: { x: 6.6, y: 41 } };
+/** The right orbit's shot line (a pass going up its lane). */
+export const RIGHT_ORBIT = { y: 60, minX: 73.6 };
+
+type P3 = [number, number, number];
+/**
+ * The ramp and the scoop's habitrail: elevated wireforms (Rapier is 2D, so a ball on a wire leaves the physics and
+ * rides the path; points are the ball's centre, z = height). Both lead-ins join at (4.6, 47) and share the last run
+ * down to the left inlane, so they never cross. The merge keeps balls `spacing` apart and the drop at the end waits
+ * until the inlane under it is clear and `dropGap` has passed since the last ball, so no two balls collide or jam.
+ */
+export const RAMP = {
+  mouth: { x0: 20.8, x1: 28.6, enterY: 67 }, // a ball crossing enterY upward between x0..x1 ...
+  minSpeed: 75, // ... at least this fast is lifted onto the ramp; slower ones roll back out of the pocket
+  minUp: 50,
+  lead: [[25.2, 67, 2.2], [23.4, 57, 3.8], [19, 49.5, 5.6], [12.5, 45.6, 7], [7, 45.2, 7.4], [4.6, 47, 7.5]] as P3[],
+  scoopLead: [[63, 58, 1.2], [65, 50, 4.2], [66, 40, 6.6], [64, 28, 7.6], [57, 19.5, 7.8], [46, 16.5, 7.8], [34, 16.5, 7.8],
+    [22, 19, 7.8], [13, 24, 7.8], [7, 31, 7.6], [4.6, 40, 7.5], [4.6, 47, 7.5]] as P3[],
+  merge: [[4.6, 47, 7.5], [4.3, 58, 7.3], [4.3, 72, 6.8], [4.6, 86, 6], [6.6, 97, 4.8], [9.8, 105, 3.4], [9.8, 110, 2.2]] as P3[],
+  speed: { min: 70, max: 135, scoop: 75, merge: 85 },
+  spacing: 7.5, // u between balls on the shared run
+  dropGap: 0.5, // s between drops into the inlane
+  dropClear: 6, // no free ball this close to the drop point
+  score: 1000,
+};
+
+/** Shot combo: major shots (orbits, ramp, scoop) made within `window` s of each other raise the combo (x2 .. x5). */
+export const SHOT_COMBO = { window: 4, max: 5, base: 1000 };
+
 export const MULTI = {
-  releaseGap: 0.45, // s between balls released from the scoop
+  releaseGap: 0.8, // s between balls kicked out of the scoop at the start of multiball
   saveTime: 12, // s of ball save at the start of multiball
   jackpot: 5000, // base jackpot (x totalMult)
   jackpotStep: 2500, // added per completed round

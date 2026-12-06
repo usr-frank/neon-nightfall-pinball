@@ -11,7 +11,7 @@
  */
 import type { Table, TableInput } from './table';
 
-export const GHOST_VERSION = 1;
+export const GHOST_VERSION = 2;
 const CHECK_EVERY = 300;
 /** ~15 minutes at 60 Hz: anything longer is not kept (localStorage budget ~300 KB). */
 export const GHOST_MAX_FRAMES = 60 * 60 * 15;

@@ -130,14 +130,15 @@ def T(x, y):
 DECIMATE = {'core': 0.4, 'scoop': 0.55, 'bumper': 0.6}
 
 def post(x, y, r=1.5, h=table.RAIL_H + 0.2):
-    """Chrome post (lighter than the baked one: it is drawn every frame)."""
-    hero.cylinder(x, y, h / 2, r, h, hero.MAT['steel'], 24)
-    bpy.ops.mesh.primitive_torus_add(major_radius=r * 0.75, minor_radius=0.3, location=(x, y, h), major_segments=32, minor_segments=8)
+    """Chrome post (lighter than the baked one: it is drawn every frame, and the overhaul layout has ~40 of them,
+    so ~500 triangles each; a few px wide on a phone)."""
+    hero.cylinder(x, y, h / 2, r, h, hero.MAT['steel'], 16)
+    bpy.ops.mesh.primitive_torus_add(major_radius=r * 0.75, minor_radius=0.3, location=(x, y, h), major_segments=20, minor_segments=6)
     t = bpy.context.active_object
     t.scale.z = 0.7
     bpy.ops.object.shade_smooth()
     t.data.materials.append(hero.MAT['chrome'])
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=r * 0.63, location=(x, y, h), segments=20, ring_count=10)
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=r * 0.63, location=(x, y, h), segments=14, ring_count=7)
     d = bpy.context.active_object
     d.scale.z = 0.6
     bpy.ops.object.shade_smooth()

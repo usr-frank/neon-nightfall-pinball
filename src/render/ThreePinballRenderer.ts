@@ -655,7 +655,7 @@ export class ThreePinballRenderer implements PinballRenderer {
       m.scale.setScalar(b.radius * k);
       // a held ball sinks into the scoop's bore (the depth-only playfield has a hole there)
       const sink = b.held > 0 ? visualConfig.three.scoopSink * b.radius * Math.min(1, b.held / 0.3) ** 2 * (3 - 2 * Math.min(1, b.held / 0.3)) : 0;
-      m.position.set(b.x, -b.y, b.radius * k - sink);
+      m.position.set(b.x, -b.y, b.radius * k - sink + b.z);
     }
     r.resetState();
     if (low !== this.lowApplied) this.applyLow(r, low); // after resetState: it frees the old shadow map's GL objects

@@ -11,7 +11,7 @@
  * `update()` (materials are cloned per instance once; colours are set in place).
  */
 import {
-  Box3, BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, ExtrudeGeometry, OneFactor, SrcAlphaFactor, ZeroFactor,
+  Box3, BoxGeometry, BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, ExtrudeGeometry, OneFactor, SrcAlphaFactor, ZeroFactor,
   Float32BufferAttribute, Sprite, SpriteMaterial, Group, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry,
   SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material,
 } from 'three';
@@ -21,13 +21,14 @@ import type { Palette } from '../constants';
 import { rayTexture, slingPrint } from './print3d';
 import { visualConfig } from './visualConfig';
 import type { RenderSnapshot, TableStaticLayout } from './types';
+import { wireNormals, type WireN } from './wires';
 
 export const TABLE_MODEL_URL = './models/table.glb';
 /** Meshes that glow (neon, lit domes, LEDs, emissive inserts) are also on this layer: the bloom pass renders only it. */
 export const BLOOM_LAYER = 1;
 const GLOWING = ['BumperDome', 'BumperLed', 'SlingCap', 'SlingPlastic', 'SlingEdge', 'Slot', 'CrackEmber', 'CoreInside', 'FlipperRubber'];
 const BUMPER_R = 5.5;
-const PACKETS = 4;
+const PACKETS = 6;
 const MAX_BUMPERS = 4;
 const TOP = 1.7; // the tower's top face (build_hero.py)
 
@@ -63,9 +64,14 @@ export class TableParts3d {
   private flippers: { root: Object3D; rubber: MeshStandardMaterial }[] = [];
   private domes: { root: Object3D; glass: MeshStandardMaterial; core: MeshBasicMaterial; shaft: Sprite }[] = [];
   private packets: Mesh[] = [];
+  private drops: { mesh: Mesh; mat: MeshStandardMaterial; z: number }[] = [];
+  private spinner: Object3D | null = null;
+  private spinMat: MeshStandardMaterial | null = null;
+  private kick: Mesh | null = null;
+  private kickY = 0;
   private packetMat: MeshBasicMaterial | null = null;
   private packetT = 0;
-  private wf: TableStaticLayout['wireform'] | null = null;
+  private wf: WireN[][] | null = null;
   private spin = 0;
   /** Wear amount (uniform shared by every patched material; visualConfig.three.wear.amount, live). */
   private wearK = { value: 1 };
@@ -155,6 +161,7 @@ export class TableParts3d {
     for (let k = 0; k < 4; k++) {
       const o = node(`core${k}`).clone(true);
       o.position.set(L.core.x, -L.core.y, 0);
+      o.rotation.z = -L.core.angle; // clockwise on screen = negative about +z with y up
       o.visible = false;
       o.traverse((m) => {
         if (!(m instanceof Mesh)) return;
@@ -169,7 +176,9 @@ export class TableParts3d {
       const mat = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
       const m = new Mesh(ledGeo, mat);
       m.scale.z = 0.5;
-      m.position.set(L.core.x - 3.9, -(L.core.y + 0.6 + 1.3 * i), TOP + 0.05);
+      // the tower's LED sockets (build_hero.py), in its rotated frame
+      const lx = -3.9, ly = -1.2 + 1.1 * i, ca = Math.cos(L.core.angle), sa = Math.sin(L.core.angle);
+      m.position.set(L.core.x + lx * ca - ly * sa, -(L.core.y + lx * sa + ly * ca), TOP + 0.05);
       R.add(m);
       this.leds.push(mat);
     }
@@ -198,6 +207,7 @@ export class TableParts3d {
       this.flippers.push({ root: o, rubber: mats.get('FlipperRubber')! });
     }
     this.buildWireform(L);
+    this.buildShotParts(L);
     this.buildDomes();
     this.buildRubbers(L);
     if (visualConfig.three.wear.enabled) this.applyWear();
@@ -211,38 +221,100 @@ export class TableParts3d {
     });
   }
 
-  /** The overhead "backbone" bridge (visual only, no collider): three chrome wires along the layout's quadratic curve,
-   *  rising from the rail mounts to mid-span, ties every `wireform.tie` units, a post at each end. One merged mesh. */
+  /** Drop targets (yellow plastic blades that sink into the playfield), the left-orbit spinner, the kickback plunger. */
+  private buildShotParts(L: TableStaticLayout): void {
+    const R = this.root;
+    for (const d of L.drops) {
+      const mat = new MeshStandardMaterial({ color: 0xffd23a, roughness: 0.35, metalness: 0, emissive: 0xffc21a, emissiveIntensity: 0.15 });
+      const m = new Mesh(new BoxGeometry(d.halfLen * 2, d.halfThick * 2, 2.6), mat);
+      m.position.set(d.x, -d.y, 1.3);
+      m.rotation.z = -d.angle;
+      m.castShadow = m.receiveShadow = true;
+      R.add(m);
+      this.drops.push({ mesh: m, mat, z: 1.3 });
+    }
+    const sp = L.spinner;
+    const steel = new MeshStandardMaterial({ color: 0xc9d2ee, metalness: 1, roughness: 0.25 });
+    const brackets = new Group();
+    for (const sx of [-1, 1]) {
+      const b = new Mesh(new BoxGeometry(0.4, 0.5, 4.2), steel);
+      b.position.set(sp.x + sx * (sp.halfW + 0.45), -sp.y, 2.1);
+      brackets.add(b);
+    }
+    const spinner = new Group();
+    spinner.position.set(sp.x, -sp.y, 3.6);
+    // printed face (a real spinner carries a decal): magenta print that glows with the spin, so it reads under the wires
+    this.spinMat = new MeshStandardMaterial({ color: 0x3a1030, metalness: 0.3, roughness: 0.3, emissive: 0xff2fd0, emissiveIntensity: 0.4 });
+    const plate = new Mesh(new BoxGeometry(sp.halfW * 2, 0.16, 2.6), [steel, steel, this.spinMat, this.spinMat, steel, steel]);
+    plate.position.z = -1.1;
+    plate.layers.enable(BLOOM_LAYER);
+    const axle = new Mesh(new CylinderGeometry(0.14, 0.14, sp.halfW * 2 + 0.9, 8), steel);
+    axle.rotation.z = Math.PI / 2;
+    spinner.add(plate, axle);
+    R.add(brackets, spinner);
+    this.spinner = spinner;
+    const k = L.kickback;
+    this.kickY = k.y + 6;
+    this.kick = new Mesh(new BoxGeometry(3, 1.2, 1.4), steel);
+    this.kick.position.set(k.x, -this.kickY, 0.7);
+    R.add(this.kick);
+    for (const o of [plate, axle, this.kick, ...brackets.children]) o.castShadow = o.receiveShadow = true;
+  }
+
+  private updateShotParts(s: RenderSnapshot, dt: number): void {
+    const t = s.targets;
+    const k = 1 - Math.exp(-dt * 30);
+    this.drops.forEach((d, i) => {
+      const target = t.drops.down[i] ? -1.5 : 1.3;
+      d.z += (target - d.z) * k;
+      d.mesh.position.z = d.z;
+      d.mat.emissiveIntensity = 0.15 + 2.5 * (t.drops.flash[i] ?? 0);
+    });
+    if (this.spinner) this.spinner.rotation.x = t.spinner.angle;
+    if (this.spinMat) this.spinMat.emissiveIntensity = 0.4 + Math.min(2.2, Math.abs(t.spinner.speed) * 0.05);
+    if (this.kick) this.kick.position.y = -(this.kickY - 2 * t.kickback.flash);
+  }
+
+  /**
+   * The wireform ramps (visual only, the Table moves riding balls along the same paths): a four-wire habitrail round
+   * the ball's centre line (two floor wires it rolls on, two side guards), U hoops every `wireform.tie` units and posts
+   * down to the playfield under the high runs. One merged chrome mesh.
+   */
   private buildWireform(L: TableStaticLayout): void {
-    const W = visualConfig.wireform, T = visualConfig.three.wireform;
-    this.wf = L.wireform;
+    const W = visualConfig.wireform, T = visualConfig.three.wireform, r = T.wire;
+    const wires = wireNormals(L);
+    this.wf = wires;
     const geos: BufferGeometry[] = [];
-    const N = 48;
-    for (const off of W.rails) {
-      const pts: Vector3[] = [];
-      for (let i = 0; i <= N; i++) { const q = wireAt(L.wireform, i / N); pts.push(new Vector3(q.x + q.nx * off, -(q.y + q.ny * off), q.z)); }
-      geos.push(new TubeGeometry(new CatmullRomCurve3(pts), N * 2, T.wire, 8, false));
-    }
-    const half = Math.max(...W.rails.map(Math.abs)) + T.wire;
-    const bar = (a: Vector3, b: Vector3, r: number): void => { geos.push(new TubeGeometry(new LineCurve3(a, b), 1, r, 6, false)); };
-    // ties: a flat bar under the wires at equal arc length
-    let prev = wireAt(L.wireform, 0), acc = W.tie * 0.5;
-    for (let i = 1; i <= 400; i++) {
-      const q = wireAt(L.wireform, i / 400);
-      acc += Math.hypot(q.x - prev.x, q.y - prev.y);
-      prev = q;
-      if (acc < W.tie) continue;
-      acc -= W.tie;
-      const z = q.z - T.wire * 1.4;
-      bar(new Vector3(q.x - q.nx * half, -(q.y - q.ny * half), z), new Vector3(q.x + q.nx * half, -(q.y + q.ny * half), z), T.wire * 0.7);
-    }
-    // mount posts down to the rail crown at both ends
-    for (const t of [0, 1]) {
-      const q = wireAt(L.wireform, t);
-      const post = new CylinderGeometry(T.wire * 2.2, T.wire * 2.6, q.z, 10);
-      post.rotateX(Math.PI / 2);
-      post.translate(q.x, -q.y, q.z / 2);
-      geos.push(post);
+    // (side offset, height below the ball centre): floor wires touch a 2.2 ball, guards sit just above its equator
+    const RAILS: [number, number][] = [[-1.1, 1.9], [1.1, 1.9], [-2.45, 0.3], [2.45, 0.3]];
+    const bar = (a: Vector3, b: Vector3, rr: number): void => { geos.push(new TubeGeometry(new LineCurve3(a, b), 1, rr, 6, false)); };
+    const P = (q: WireN, off: number, dz: number): Vector3 => new Vector3(q.x + q.nx * off, -(q.y + q.ny * off), q.z - dz);
+    for (const w of wires) {
+      const step = Math.max(1, Math.floor(w.length / 90));
+      const sub = w.filter((_, i) => i % step === 0 || i === w.length - 1);
+      for (const [off, dz] of RAILS) geos.push(new TubeGeometry(new CatmullRomCurve3(sub.map((q) => P(q, off, dz))), sub.length * 2, r, 6, false));
+      const end = w[w.length - 1].s;
+      for (let next = W.tie * 0.5, i = 0; i < w.length; i++) {
+        const q = w[i];
+        if (q.s < next || q.s > end - 0.5) continue;
+        next = q.s + W.tie;
+        // U hoop: across under the floor wires, up both sides to the guards
+        bar(P(q, -2.45, 2.1), P(q, 2.45, 2.1), r * 0.7);
+        bar(P(q, -2.45, 2.1), P(q, -2.45, 0.3), r * 0.7);
+        bar(P(q, 2.45, 2.1), P(q, 2.45, 0.3), r * 0.7);
+      }
+      // posts under the high runs, on the side away from the table centre
+      for (let next = 6, i = 0; i < w.length; i++) {
+        const q = w[i];
+        if (q.s < next || q.z < 4.5) continue;
+        next = q.s + 22;
+        const side = (q.x + q.nx - 40) ** 2 + (q.y + q.ny - 80) ** 2 > (q.x - q.nx - 40) ** 2 + (q.y - q.ny - 80) ** 2 ? 1 : -1;
+        const h = q.z - 2.1;
+        const post = new CylinderGeometry(r * 2, r * 2.6, h, 10);
+        post.rotateX(Math.PI / 2);
+        post.translate(q.x + q.nx * 2.45 * side, -(q.y + q.ny * 2.45 * side), h / 2);
+        geos.push(post);
+      }
     }
     const chrome = new MeshStandardMaterial({ color: 0xe4ebf6, metalness: 1, roughness: 0.16 });
     this.root.add(new Mesh(mergeGeometries(geos), chrome));
@@ -364,6 +436,7 @@ export class TableParts3d {
   update(s: RenderSnapshot, pal: Palette, dt: number, fl?: Float64Array): void {
     if (!this.ready) return;
     this.t += dt;
+    this.updateShotParts(s, dt);
     this.wearK.value = visualConfig.three.wear.amount;
     const t = this.t, c = this.c, f = s.feedback;
     const pulse = 0.5 + 0.5 * Math.sin(t * 7);
@@ -471,12 +544,11 @@ export class TableParts3d {
       this.packetT += dt * (0.16 + 0.03 * Math.min(8, f.combo)) * (f.overclock ? 1.8 : 1);
       this.packetMat.color.setHex(hexOf(pal.primary)).multiplyScalar(2.2);
       this.packetMat.opacity = 0.85 * (1 - 0.5 * f.giDip);
-      const q = WIRE_OUT;
       for (let i = 0; i < PACKETS; i++) {
-        const u = (this.packetT + i / PACKETS) % 1;
-        wireAt(wf, u, q);
+        const w = wf[i % wf.length], u = (this.packetT + Math.floor(i / wf.length) / 2 + i * 0.17) % 1;
+        const q = w[Math.min(w.length - 1, Math.floor(u * w.length))];
         const m = this.packets[i];
-        m.position.set(q.x, -q.y, q.z);
+        m.position.set(q.x, -q.y, q.z - 1.9);
         m.rotation.z = Math.atan2(q.nx, q.ny); // along the tangent: game (ny, -nx) -> plane (ny, nx)
         m.visible = !s.door.active;
       }
@@ -534,21 +606,6 @@ function slingPlastic(sl: TableStaticLayout['slings'][number], z: number): { mes
     g.add(m);
   }
   return { mesh: g, top, edge };
-}
-
-const WIRE_OUT = { x: 0, y: 0, nx: 0, ny: 0, z: 0 };
-/** Point, unit normal (game frame, +y down) and height on the wireform's quadratic curve (visualConfig.wireform h0 -> h1
- *  in SHADOW multiples, scaled to world units by three.wireform.heightK). */
-function wireAt(wf: TableStaticLayout['wireform'], t: number, out = { x: 0, y: 0, nx: 0, ny: 0, z: 0 }): typeof WIRE_OUT {
-  const W = visualConfig.wireform, u = 1 - t;
-  out.x = u * u * wf.p0.x + 2 * u * t * wf.c.x + t * t * wf.p1.x;
-  out.y = u * u * wf.p0.y + 2 * u * t * wf.c.y + t * t * wf.p1.y;
-  const dx = 2 * u * (wf.c.x - wf.p0.x) + 2 * t * (wf.p1.x - wf.c.x);
-  const dy = 2 * u * (wf.c.y - wf.p0.y) + 2 * t * (wf.p1.y - wf.c.y);
-  const l = Math.hypot(dx, dy) || 1;
-  out.nx = -dy / l; out.ny = dx / l;
-  out.z = (W.h0 + (W.h1 - W.h0) * Math.sin(Math.PI * t)) * visualConfig.three.wireform.heightK;
-  return out;
 }
 
 /** Additive glow that leaves alpha alone: in the bloom target alpha is the parts' coverage (the composite over the
