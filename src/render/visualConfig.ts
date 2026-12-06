@@ -69,7 +69,12 @@ export const visualConfig = {
    * ACES tone mapping `exposure`, environment-map strength `env`, key `key` + `ambient` light, chrome `ballRoughness`.
    */
   three: {
-    fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 2.4, ambient: 0.4, ballRoughness: 0.08, parts: true,
+    fov: 32, tiltDeg: 22, farGap: 2, exposure: 0.85, env: 1.0, key: 2.4, ambient: 0.4, ballRoughness: 0.08, parts: true,
+    /** Tone curve for the 3D pass: 'neutral' (Khronos PBR Neutral: keeps neon hue and saturation, only compresses
+     *  highlights), 'agx' or 'aces' (the old one: shifts saturated blue toward purple and washes neon out). */
+    toneMap: 'neutral' as 'neutral' | 'agx' | 'aces',
+    /** Cabinet: printed art blades inside the side walls, a lacquered back panel (env reflection gain). */
+    cabinet: { art: true, envGain: 0.3 },
     /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
     shadows: true, shadowMap: 2048, shadowOpacity: 0.6,
     /** Point-light intensities (candela-like, decay 2; distances in table units). */
@@ -77,7 +82,10 @@ export const visualConfig = {
     /** The morning sun on the 3D parts (x daylight sunI). */
     sun: 1.4,
     /** HDR bloom of the 3D pass (neon, lit domes, LEDs, chrome glints). */
-    bloom: { enabled: true, strength: 0.2, radius: 0, threshold: 0.1, clamp: 4 },
+    bloom: { enabled: true, strength: 0.2, radius: 0, threshold: 0.1, clamp: 4,
+      /** Weight per blur level, fine -> wide. The stock [1, .8, .6, .4, .2] spread the rail neon into a teal fog over the
+       *  whole table; a tight core with a faint wide tail keeps the glow on the lights. */
+      mips: [1, 0.7, 0.3, 0.1, 0.03] },
     /** Rail-crown neon brightness (HDR: above 1 it reads as light). */
     neon: 1.6,
     /** Overhead wireform in 3D: height = visualConfig.wireform h (SHADOW multiples) x heightK, wire radius. */

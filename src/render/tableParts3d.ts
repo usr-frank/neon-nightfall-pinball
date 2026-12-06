@@ -11,20 +11,21 @@
  * `update()` (materials are cloned per instance once; colours are set in place).
  */
 import {
-  BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, OneFactor, SrcAlphaFactor, ZeroFactor,
+  Box3, BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, ExtrudeGeometry, OneFactor, SrcAlphaFactor, ZeroFactor,
   Float32BufferAttribute, Group, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry,
   SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Palette } from '../constants';
+import { slingPrint } from './print3d';
 import { visualConfig } from './visualConfig';
 import type { RenderSnapshot, TableStaticLayout } from './types';
 
 export const TABLE_MODEL_URL = './models/table.glb';
 /** Meshes that glow (neon, lit domes, LEDs, emissive inserts) are also on this layer: the bloom pass renders only it. */
 export const BLOOM_LAYER = 1;
-const GLOWING = ['BumperDome', 'BumperLed', 'SlingCap', 'Slot', 'CrackEmber', 'CoreInside', 'FlipperRubber'];
+const GLOWING = ['BumperDome', 'BumperLed', 'SlingCap', 'SlingPlastic', 'SlingEdge', 'Slot', 'CrackEmber', 'CoreInside', 'FlipperRubber'];
 const BUMPER_R = 5.5;
 const PACKETS = 4;
 const MAX_BUMPERS = 4;
@@ -44,7 +45,7 @@ export class TableParts3d {
   private rails: Object3D | null = null;
   private neon: Mesh | null = null;
   private neonMat = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false, side: DoubleSide });
-  private slings: { body: Object3D; band: Object3D; cap: MeshStandardMaterial }[] = [];
+  private slings: { body: Object3D; band: Object3D; cap: MeshStandardMaterial; edge: MeshStandardMaterial }[] = [];
   private bumpers: Bumper3d[] = [];
   private cores: Object3D[] = [];
   private coreStage = -1;
@@ -121,11 +122,22 @@ export class TableParts3d {
     this.neon = new Mesh(neonStrip(L, 0.42, 1.42), this.neonMat);
     R.add(this.neon);
 
-    L.slings.forEach((_, i) => {
-      const { o, mats } = instance(`sling${i}`, ['SlingCap']);
+    // slings: the Blender body, posts and rubber band, with a printed acrylic plastic over the top in place of the
+    // moulded cap (its print glows in the sling colour, its edges carry the light like real acrylic)
+    const box = new Box3();
+    L.slings.forEach((sl, i) => {
+      const o = node(`sling${i}`).clone(true);
       const band = node(`slingband${i}`).clone(true);
-      R.add(o, band);
-      this.slings.push({ body: o, band, cap: mats.get('SlingCap')! });
+      let top = 1.2;
+      o.updateMatrixWorld(true);
+      o.traverse((m) => {
+        if (!(m instanceof Mesh) || !named(m.material, 'SlingCap')) return;
+        top = Math.max(top, box.setFromObject(m).max.z);
+        m.visible = false;
+      });
+      const p = slingPlastic(sl, top + 0.05);
+      R.add(o, band, p.mesh);
+      this.slings.push({ body: o, band, cap: p.top, edge: p.edge });
     });
 
     for (let i = 0; i < MAX_BUMPERS; i++) {
@@ -186,7 +198,7 @@ export class TableParts3d {
     // lit (PBR) parts cast and take the key light's shadows; the code-built glows and LEDs don't
     R.traverse((m) => {
       if (!(m instanceof Mesh)) return;
-      if (m.material instanceof MeshStandardMaterial) m.castShadow = m.receiveShadow = true;
+      if (m.material instanceof MeshStandardMaterial || Array.isArray(m.material)) m.castShadow = m.receiveShadow = true;
       // glows + the depth-only playfield (it still hides what lies under z = 0 in the bloom pass)
       if (!(m.material instanceof MeshStandardMaterial) || GLOWING.includes(m.material.name)) m.layers.enable(BLOOM_LAYER);
     });
@@ -280,7 +292,9 @@ export class TableParts3d {
       if (!v) return;
       v.band.position.set(-sl.normal.x * sl.flash * 0.7, sl.normal.y * sl.flash * 0.7, 0);
       v.cap.emissive.setHex(hexOf(sl.color)).lerp(c.setHex(0xffffff), sl.flash * 0.5);
-      v.cap.emissiveIntensity = 0.12 + 1.6 * sl.flash;
+      v.cap.emissiveIntensity = 0.45 + 2.2 * sl.flash;
+      v.edge.emissive.copy(v.cap.emissive);
+      v.edge.emissiveIntensity = 0.6 + 2.6 * sl.flash;
     });
 
     for (let i = 0; i < MAX_BUMPERS; i++) {
@@ -380,9 +394,52 @@ export class TableParts3d {
     this.root.traverse((o) => {
       if (!(o instanceof Mesh)) return;
       o.geometry.dispose();
-      (o.material as Material).dispose();
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        const sm = m as MeshStandardMaterial;
+        sm.map?.dispose();
+        sm.emissiveMap?.dispose();
+        m.dispose();
+      }
     });
   }
+}
+
+/** A printed acrylic sling plastic over the sling triangle (inset 6 %, rounded corners), with three chrome screws.
+ *  Plane frame (x, -y); `z` = its underside. Caps carry the print (ExtrudeGeometry gives them world-plane uvs). */
+function slingPlastic(sl: TableStaticLayout['slings'][number], z: number): { mesh: Group; top: MeshStandardMaterial; edge: MeshStandardMaterial } {
+  const P = sl.points.map((p) => ({ x: p.x, y: -p.y }));
+  const cx = (P[0].x + P[1].x + P[2].x) / 3, cy = (P[0].y + P[1].y + P[2].y) / 3;
+  const I = P.map((p) => ({ x: cx + (p.x - cx) * 0.94, y: cy + (p.y - cy) * 0.94 }));
+  const shape = new Shape();
+  const r = 0.9;
+  for (let i = 0; i < 3; i++) {
+    const p = I[i], a = I[(i + 2) % 3], b = I[(i + 1) % 3];
+    const la = Math.hypot(a.x - p.x, a.y - p.y), lb = Math.hypot(b.x - p.x, b.y - p.y);
+    const p0x = p.x + ((a.x - p.x) / la) * r, p0y = p.y + ((a.y - p.y) / la) * r;
+    const p1x = p.x + ((b.x - p.x) / lb) * r, p1y = p.y + ((b.y - p.y) / lb) * r;
+    if (i === 0) shape.moveTo(p0x, p0y); else shape.lineTo(p0x, p0y);
+    shape.quadraticCurveTo(p.x, p.y, p1x, p1y);
+  }
+  shape.closePath();
+  const geo = new ExtrudeGeometry(shape, { depth: 0.26, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.06, bevelSegments: 2, curveSegments: 6 });
+  geo.translate(0, 0, z);
+  const xs = I.map((p) => p.x), ys = I.map((p) => p.y);
+  const minX = Math.min(...xs), minY = Math.min(...ys);
+  const print = slingPrint([sl.face[0].x, -sl.face[0].y, sl.face[1].x, -sl.face[1].y], [minX - 0.2, minY - 0.2, Math.max(...xs) - minX + 0.4, Math.max(...ys) - minY + 0.4]);
+  const top = new MeshStandardMaterial({ name: 'SlingPlastic', map: print.map, emissiveMap: print.glow, emissive: 0xffffff, roughness: 0.16, metalness: 0 });
+  const edge = new MeshStandardMaterial({ name: 'SlingEdge', color: 0x0c0d12, emissive: 0xffffff, roughness: 0.2, metalness: 0 });
+  const g = new Group();
+  g.add(new Mesh(geo, [top, edge]));
+  const screw = new SphereGeometry(0.42, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  screw.rotateX(Math.PI / 2);
+  const steel = new MeshStandardMaterial({ color: 0xd6dce8, metalness: 1, roughness: 0.22 });
+  for (const p of I) {
+    const m = new Mesh(screw, steel);
+    m.position.set(cx + (p.x - cx) * 0.72, cy + (p.y - cy) * 0.72, z + 0.32);
+    m.scale.z = 0.55;
+    g.add(m);
+  }
+  return { mesh: g, top, edge };
 }
 
 const WIRE_OUT = { x: 0, y: 0, nx: 0, ny: 0, z: 0 };

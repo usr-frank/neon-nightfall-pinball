@@ -17,7 +17,7 @@
  * so Input's touch zones are unchanged.
  */
 import {
-  ACESFilmicToneMapping, AmbientLight, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
+  ACESFilmicToneMapping, AgXToneMapping, AmbientLight, NeutralToneMapping, type CanvasTexture, type ToneMapping, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
   EquirectangularReflectionMapping, Group, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   OneFactor, OneMinusSrcAlphaFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
   SRGBColorSpace, Scene, ShaderMaterial, ShadowMaterial, SphereGeometry, Texture, Vector2, Vector3, WebGLRenderTarget,
@@ -28,6 +28,7 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { art, onArtLoad } from '../assets';
 import { daylight, type Daylight } from './daylight';
 import { PixiPinballRenderer } from './PixiPinballRenderer';
+import { backPanelTexture, bladeTexture } from './print3d';
 import { BLOOM_LAYER, TableParts3d } from './tableParts3d';
 import { visualConfig } from './visualConfig';
 import type { PinballRenderer, RenderSnapshot } from './types';
@@ -38,6 +39,7 @@ const MAX_BALLS = 6;
 const L_BUMPER = 0, L_FLASH = 4, L_SLING = 6, L_CORE = 8, N_LIGHTS = 9;
 
 const hexOf = (c: string): number => parseInt(c.slice(1), 16);
+const TONE: Record<string, ToneMapping> = { neutral: NeutralToneMapping, agx: AgXToneMapping, aces: ACESFilmicToneMapping };
 
 export class ThreePinballRenderer implements PinballRenderer {
   private gl3: WebGLRenderer | null = null;
@@ -85,6 +87,10 @@ export class ThreePinballRenderer implements PinballRenderer {
   /** Governor `lite` (level >= 2) or lowPowerMode: no bloom, a 1024 shadow map with plain PCF. Applied on change. */
   private lite = false;
   private lowApplied = false;
+  /** Printed cabinet art per zone (palette colours), swapped on a zone change. */
+  private blades: CanvasTexture[] = [];
+  private bladeMats: MeshStandardMaterial[] = [];
+  private bladeZone = -1;
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -97,7 +103,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.gl3 = r;
     r.autoClear = false;
     r.outputColorSpace = SRGBColorSpace;
-    r.toneMapping = ACESFilmicToneMapping;
+    r.toneMapping = TONE[visualConfig.three.toneMap] ?? NeutralToneMapping;
     r.toneMappingExposure = visualConfig.three.exposure;
     r.shadowMap.enabled = visualConfig.three.shadows;
     r.shadowMap.type = PCFSoftShadowMap;
@@ -179,9 +185,12 @@ export class ThreePinballRenderer implements PinballRenderer {
       this.table.add(m);
     }
 
-    // the cabinet: side walls with a chrome lip and a neon strip, the back panel rising at the far end
-    const wallMat = new MeshStandardMaterial({ color: 0x14161f, metalness: 0.7, roughness: 0.45 });
-    const lipMat = new MeshStandardMaterial({ color: 0xdfe6f2, metalness: 1, roughness: 0.18 });
+    // the cabinet: lacquered side walls with printed art blades on their inner faces, a steel side rail on top, a neon
+    // strip, and the back panel under the backglass (dark lacquer, speaker grilles). Low env gain: the arcade's softbox
+    // turned the old metallic walls a flat grey; the table's own lights make these read.
+    const C = T.cabinet;
+    const wallMat = new MeshStandardMaterial({ color: 0x0b0c12, metalness: 0.1, roughness: 0.35, envMapIntensity: C.envGain });
+    const lipMat = new MeshStandardMaterial({ color: 0x8a92a0, metalness: 1, roughness: 0.36, envMapIntensity: 0.45 });
     const neon = new MeshBasicMaterial({ color: new Color(0.35, 1.6, 2.0), toneMapped: false });
     const box = (w: number, d: number, h: number, x: number, y: number, z: number, mat: MeshStandardMaterial | MeshBasicMaterial): Mesh => {
       const m = new Mesh(new BoxGeometry(w, d, h), mat);
@@ -190,13 +199,34 @@ export class ThreePinballRenderer implements PinballRenderer {
       return m;
     };
     const wallH = 9, wallT = 3;
+    const zones = visualConfig.palette.zones;
+    if (C.art) zones.forEach((z, i) => this.blades.push(bladeTexture(z.primary, z.secondary, 4211 + i * 97)));
     for (const side of [0, 1]) {
       const x = side ? W + wallT / 2 : -wallT / 2;
-      box(wallT, H + 4, wallH, x, -H / 2, wallH / 2, wallMat);                   // the wall
-      box(wallT + 0.5, H + 4, 0.7, x, -H / 2, wallH + 0.2, lipMat);               // chrome lip on top
+      box(wallT, H + 4, wallH, x, -H / 2, wallH / 2, wallMat).receiveShadow = true;  // the wall
+      box(wallT + 0.5, H + 4, 0.7, x, -H / 2, wallH + 0.2, lipMat);                  // steel side rail on top
       box(0.25, H, 0.35, side ? W + 0.15 : -0.15, -H / 2, wallH * 0.62, neon).layers.enable(BLOOM_LAYER); // neon strip on the inner face
+      if (C.art) {
+        // the art blade on the inner face: local x along the table, local y up the wall, facing the playfield
+        const g = new PlaneGeometry(H + 4, wallH - 0.4);
+        g.rotateX(Math.PI / 2);
+        g.rotateZ(side ? -Math.PI / 2 : Math.PI / 2);
+        const mat = new MeshStandardMaterial({ map: this.blades[0], roughness: 0.38, metalness: 0.05, envMapIntensity: C.envGain });
+        const m = new Mesh(g, mat);
+        m.position.set(side ? W - 0.03 : 0.03, -H / 2, (wallH - 0.4) / 2);
+        m.receiveShadow = true;
+        this.bladeMats.push(mat);
+        this.cabinet.add(m);
+      }
     }
     box(W + 2 * wallT, 3, 30, W / 2, 1.5, 15, wallMat);                           // back panel under the backglass
+    if (C.art) {
+      const g = new PlaneGeometry(W + 2 * wallT, 30);
+      g.rotateX(Math.PI / 2);
+      const m = new Mesh(g, new MeshStandardMaterial({ map: backPanelTexture(zones[0].primary), roughness: 0.4, metalness: 0.05, envMapIntensity: C.envGain }));
+      m.position.set(W / 2, -0.03, 15);
+      this.cabinet.add(m);
+    }
     box(W + 2 * wallT, 0.4, 0.4, W / 2, -0.05, 0.6, neon).layers.enable(BLOOM_LAYER); // neon where it meets the playfield
     this.table.add(this.parts.root);
     this.scene.add(this.cabinet, this.table);
@@ -388,6 +418,14 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.table.scale.setScalar(f.s);
     this.table.position.set(f.x, -(f.y - HEADER), 0);
     const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
+    if (s.zone !== this.bladeZone && this.blades.length) {
+      this.bladeZone = s.zone;
+      const t = this.blades[s.zone] ?? this.blades[0];
+      for (const m of this.bladeMats) m.map = t;
+    }
+    const tm = TONE[visualConfig.three.toneMap] ?? NeutralToneMapping;
+    if (r.toneMapping !== tm) r.toneMapping = tm; // (a program define: Three recompiles the materials once)
+    r.toneMappingExposure = visualConfig.three.exposure;
     this.updateLights(s);
     this.parts.update(s, pal, this.dt, this.lightIn.fl);
     const warping = s.warp.active && !s.warp.swapped;
@@ -407,6 +445,8 @@ export class ThreePinballRenderer implements PinballRenderer {
     if (this.rt && this.rtGlow && this.bloom && this.comp && bloomOn) {
       const B = visualConfig.three.bloom;
       this.bloom.strength = B.strength; this.bloom.radius = B.radius; this.bloom.threshold = B.threshold;
+      const bf = this.bloom.compositeMaterial.uniforms.bloomFactors.value as number[];
+      for (let i = 0; i < bf.length; i++) bf[i] = B.mips[i] ?? 0;
       r.setClearColor(0x000000, 0);
       r.setRenderTarget(this.rt);
       r.clear(true, true, true);
@@ -471,8 +511,9 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.pixi.destroy();
     this.parts.dispose();
     this.scene.traverse((o) => {
-      if (o instanceof Mesh) { o.geometry.dispose(); (o.material as MeshStandardMaterial).dispose(); }
+      if (o instanceof Mesh) { o.geometry.dispose(); (o.material as MeshStandardMaterial).map?.dispose(); (o.material as MeshStandardMaterial).dispose(); }
     });
+    for (const t of this.blades) t.dispose();
     this.key.shadow.map?.dispose();
     this.rt?.dispose();
     this.rtGlow?.dispose();
