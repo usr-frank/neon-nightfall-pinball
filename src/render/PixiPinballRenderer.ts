@@ -421,6 +421,9 @@ export class PixiPinballRenderer implements PinballRenderer {
   }
 
   /** Shared-context mode: the 3D renderer now draws the hardware itself. */
+  /** Bumper light-pool gain: the 3D renderer lowers it while its baked per-lamp light (lightmaps.webp) is on. */
+  bakedPools = 1;
+
   setParts3d(on: boolean): void { this.parts3d = on; }
   setShadows3d(on: boolean): void { this.shadows3d = on; }
 
@@ -2449,7 +2452,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       v.pool.visible = true;
       v.pool.position.set(b.x, b.y + 1);
       v.pool.tint = c;
-      v.pool.alpha = visualConfig.pixi.lightPools.bumper * (0.35 + 0.65 * lit);
+      v.pool.alpha = visualConfig.pixi.lightPools.bumper * (0.35 + 0.65 * lit) * this.bakedPools;
       v.pool.setSize(b.r * 5.5, b.r * 5.5);
     });
     for (let i = s.bumpers.length; i < this.bumpers.length; i++) {

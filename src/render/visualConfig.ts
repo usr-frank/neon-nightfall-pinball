@@ -77,6 +77,10 @@ export const visualConfig = {
     cabinet: { art: true, envGain: 0.3 },
     /** Clear-coat reflections: the 3D parts and balls mirrored in the playfield (a mirrored render at `res` x the
      *  canvas, blurred by `blur` texels, added at `strength`, more at grazing angles by `fresnel`). Off in low power. */
+    /** Baked per-lamp light (public/art/lightmaps.webp, build_lightmaps.py): gains per lamp type, the rail neon's
+     *  constant wash, `falloff` (> 1 tightens the path-traced 1/r^2 pools toward their lamp: at the flat gains they
+     *  washed the whole upper table in the bumper colour), and how much of Pixi's own bumper pools stays while on. */
+    baked: { enabled: true, bumper: 0.3, sling: 0.3, flasher: 0.1, core: 0.15, neon: 0.05, falloff: 1.8, pixiPools: 0.3 },
     reflect: { enabled: true, res: 0.5, strength: 0.4, fresnel: 0.5, blur: 1.5 },
     /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
     shadows: true, shadowMap: 2048, shadowOpacity: 0.6,

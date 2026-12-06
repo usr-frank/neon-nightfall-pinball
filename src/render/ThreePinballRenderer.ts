@@ -39,6 +39,8 @@ const MAX_BALLS = 6;
 const L_BUMPER = 0, L_FLASH = 4, L_SLING = 6, L_CORE = 8, N_LIGHTS = 9;
 
 const hexOf = (c: string): number => parseInt(c.slice(1), 16);
+/** lightmaps.webp: 5 tiles (3 lamps each in R, G, B; see build_lightmaps.py): channel of each lamp. */
+const LM_TILES = 5, LM_TILE_W = 180, LM_Z0 = 0, LM_Z1 = 3, LM_SLING = 7, LM_FLASH = 9, LM_CORE = 11, LM_NEON = 12, LM_N = 15;
 const TONE: Record<string, ToneMapping> = { neutral: NeutralToneMapping, agx: AgXToneMapping, aces: ACESFilmicToneMapping };
 
 export class ThreePinballRenderer implements PinballRenderer {
@@ -59,6 +61,7 @@ export class ThreePinballRenderer implements PinballRenderer {
   private lightIn = { fl: new Float64Array(8), cap: [0, 0, 0, 0], sling: [0, 0] };
   private day: Daylight = { dawn: 0, top: 0, hor: 0, sun: 0, sunI: 0 };
   private tmp = new Color();
+  private white = new Color(0xffffff);
   private env: ThreeTexture | null = null;
   private panorama = false;
   private envPending = false;
@@ -96,6 +99,10 @@ export class ThreePinballRenderer implements PinballRenderer {
   private reflRT: WebGLRenderTarget | null = null;
   private reflPlane: Mesh<PlaneGeometry, ShaderMaterial> | null = null;
   private catcher: Mesh | null = null;
+  /** Baked per-lamp light on the playfield (additive), fed with each lamp's live level x colour. */
+  private baked: Mesh<PlaneGeometry, ShaderMaterial> | null = null;
+  private bakedTex: Texture | null = null;
+  private lmC: Vector3[] = Array.from({ length: LM_N }, () => new Vector3());
   private clipBelow = [new Plane(new Vector3(0, 0, -1), 0)];
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
@@ -209,6 +216,31 @@ export class ThreePinballRenderer implements PinballRenderer {
       blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
     }));
     this.reflPlane.position.set(W / 2, -H / 2, 0.03);
+    this.baked = new Mesh(new PlaneGeometry(W, H), new ShaderMaterial({
+      uniforms: { tL: { value: null }, uC: { value: this.lmC }, uK: { value: 1.8 } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform sampler2D tL; uniform vec3 uC[${LM_N}]; uniform float uK; varying vec2 vUv;
+        vec3 tap(float t) {
+          float u = clamp(vUv.x, 0.5 / ${LM_TILE_W}.0, 1.0 - 0.5 / ${LM_TILE_W}.0);
+          vec3 m = texture2D(tL, vec2((u + t) / ${LM_TILES}.0, vUv.y)).rgb;
+          return pow(m * m, vec3(uK)); // stored as sqrt; uK > 1 pulls the pools in toward their lamp
+        }
+        void main() {
+          vec3 c = vec3(0.0);
+          for (int t = 0; t < ${LM_TILES}; t++) {
+            vec3 m = tap(float(t));
+            c += m.r * uC[t * 3] + m.g * uC[t * 3 + 1] + m.b * uC[t * 3 + 2];
+          }
+          gl_FragColor = vec4(c, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false,
+      blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+    }));
+    this.baked.position.set(W / 2, -H / 2, 0.025);
+    this.baked.visible = false;
+    this.table.add(this.baked);
     this.reflPlane.visible = false;
     this.table.add(this.reflPlane);
 
@@ -426,11 +458,58 @@ export class ThreePinballRenderer implements PinballRenderer {
     p.position.set(core.x, -core.y + 2, 6);
     p.color.setHex(core.flash > 0.3 || !breached ? 0xffffff : 0xff5a2a);
     p.intensity = T.core * (core.flash + (breached ? 0.5 * flicker : 0));
+    this.updateBaked(s);
     // morning: the key warms toward the sun, and the sun from beyond the backglass rises
     const d = daylight(s.sky.dawn, this.day);
     this.key.color.setHex(0xfff4e8).lerp(c.setHex(d.sun), d.sunI * 0.5);
     this.sun.color.setHex(d.sun);
     this.sun.intensity = visualConfig.three.sun * d.sunI;
+  }
+
+  /** The baked per-lamp light: each lamp's live level x colour (linear) into its channel; the same levels as the point
+   *  lights. Built when lightmaps.webp decodes (a Texture object only: the upload happens inside draw3d). */
+  private updateBaked(s: RenderSnapshot): void {
+    const B = visualConfig.three.baked, m = this.baked;
+    if (!m) return;
+    if (!this.bakedTex && B.enabled) {
+      const img = art('lightmaps');
+      if (img) {
+        const t = new Texture(img);
+        t.needsUpdate = true; // data: no colour space, no mipmaps needed (soft light)
+        t.generateMipmaps = false;
+        this.bakedTex = t;
+        m.material.uniforms.tL.value = t;
+      }
+    }
+    const on = B.enabled && !!this.bakedTex && !s.door.active;
+    m.visible = on;
+    this.pixi.bakedPools = on ? B.pixiPools : 1;
+    if (!on) return;
+    const C = this.lmC, li = this.lightIn, c = this.tmp;
+    m.material.uniforms.uK.value = B.falloff;
+    for (const v of C) v.set(0, 0, 0);
+    const put = (k: number, hex: number, gain: number): void => {
+      if (gain <= 0) return;
+      c.setHex(hex);
+      C[k].set(c.r * gain, c.g * gain, c.b * gain);
+    };
+    const z0 = s.zone === 0 ? LM_Z0 : LM_Z1;
+    for (let i = 0; i < s.bumpers.length && i < 4; i++) {
+      const b = s.bumpers[i], hot = li.cap[i] ?? 0, lit = Math.max(b.flash, hot);
+      c.setHex(hexOf(b.color)).lerp(this.white, hot * 0.6);
+      const g = B.bumper * (0.12 + lit);
+      C[z0 + i].set(c.r * g, c.g * g, c.b * g);
+    }
+    for (let i = 0; i < 2; i++) {
+      const sl = s.slings[i];
+      if (sl) put(LM_SLING + i, hexOf(sl.color), B.sling * Math.max(sl.flash, li.sling[i]));
+      put(LM_FLASH + i, li.fl[i * 4 + 3], B.flasher * li.fl[i * 4 + 2]);
+    }
+    const core = s.targets.core, breached = core.progress >= core.hitsPerLock;
+    const flicker = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
+    put(LM_CORE, core.flash > 0.3 || !breached ? 0xffffff : 0xff5a2a, B.core * (core.flash + (breached ? 0.5 * flicker : 0)));
+    const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
+    put(LM_NEON, hexOf(pal.primary), B.neon * (1 - 0.5 * s.feedback.giDip) * (1 - 0.18 * s.sky.dawn));
   }
 
   /** Three's pass: called by Pixi after the warped table, before the hud. */
@@ -597,6 +676,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.rt?.dispose();
     this.rtGlow?.dispose();
     this.reflRT?.dispose();
+    this.bakedTex?.dispose();
     this.bloom?.dispose();
     this.comp?.dispose();
     this.env?.dispose();
