@@ -2,6 +2,7 @@
 // It only stages states for screenshots (starts a game, injects visual FX events, spawns fast balls).
 // It never changes rules, constants or the physics step. Not reachable in production builds (gated by import.meta.env.DEV in main.ts).
 import { PHYS } from './constants';
+import { apcaContrast, parseColor } from './apca';
 import { visualConfig } from './render/visualConfig';
 import type { Table } from './table';
 
@@ -201,6 +202,44 @@ export function installVisualTest(ctx: VisualTestCtx): PinballDebug {
       }
       return { balls, ballLuma, ringLuma, bumperLuma: +bumperLuma.toFixed(1) };
     },
+  };
+  /**
+   * APCA readability of every visible DOM text (dialogs, the select screen): Lc of its colour on the first opaque
+   * background up the tree (translucent ones are blended on the way down). Lists the ones below the target for their
+   * size: |Lc| 60 under 16 px (bold 14 px), 45 above; text drawn on canvases is not covered.
+   */
+  (dbg as unknown as Anyish).apca = () => {
+    let image = false;
+    const bgOf = (el: Element | null): { r: number; g: number; b: number } => {
+      const stack: { r: number; g: number; b: number; a: number }[] = [];
+      image = false;
+      for (let e = el; e; e = e.parentElement) {
+        const cs = getComputedStyle(e);
+        const c = parseColor(cs.backgroundColor);
+        if (c && c.a > 0) { stack.push(c); if (c.a >= 0.99) break; }
+        if (cs.backgroundImage !== 'none') image = true; // a gradient / picture: the result is approximate
+      }
+      let r = 0, g = 0, b = 0; // the page under everything is near black
+      for (let i = stack.length - 1; i >= 0; i--) { const c = stack[i]; r = c.r * c.a + r * (1 - c.a); g = c.g * c.a + g * (1 - c.a); b = c.b * c.a + b * (1 - c.a); }
+      return { r, g, b };
+    };
+    const rows: { text: string; lc: number; px: number; need: number; approx: boolean }[] = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const text = (n.textContent ?? '').trim();
+      const el = n.parentElement;
+      if (!text || !el) continue;
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+      if (!r.width || !r.height || cs.visibility === 'hidden' || +cs.opacity === 0 || !el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const bg = bgOf(el);
+      const lc = apcaContrast(cs.color, `rgb(${bg.r}, ${bg.g}, ${bg.b})`);
+      const px = parseFloat(cs.fontSize), bold = +cs.fontWeight >= 700;
+      const need = px >= 24 || (bold && px >= 16) ? 45 : 60;
+      rows.push({ text: text.slice(0, 40), lc: Math.round(lc * 10) / 10, px: Math.round(px * 10) / 10, need, approx: image });
+    }
+    const low = rows.filter((x) => Math.abs(x.lc) < x.need && !x.approx);
+    const unsure = rows.filter((x) => Math.abs(x.lc) < x.need && x.approx);
+    return { checked: rows.length, low, unsure };
   };
   (window as unknown as Anyish).__pinballDebug = dbg;
   return dbg;

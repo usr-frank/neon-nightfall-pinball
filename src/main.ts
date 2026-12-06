@@ -16,6 +16,8 @@ import { SelectScreen } from './select';
 import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
 import { MotionNudge } from './motion';
 import { canvasCopy, flyRect, type Flight } from './faceFlight';
+import { applyTheme } from './theme';
+import { ZONES } from './constants';
 import { DemoBot, GhostPlayer, GhostRecorder, parseGhost, quantDt, seeded } from './ghost';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
@@ -108,11 +110,31 @@ async function boot(): Promise<void> {
   let reel: ReplayPlayer | null = null;
   let clips: Moment[] = [];
   let reelDelay = -1;
+  // iOS Safari has no Vibration API, but since iOS 18 toggling an <input type=checkbox switch> ticks the Taptic Engine:
+  // a hidden one is clicked for the events that matter most (rate limited; nothing happens on other browsers)
+  const iosTick = (() => {
+    const ua = navigator.userAgent;
+    const ios = /iP(hone|ad|od)/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    if (!ios || 'vibrate' in navigator) return null;
+    const label = document.createElement('label');
+    label.setAttribute('aria-hidden', 'true');
+    label.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.setAttribute('switch', '');
+    box.tabIndex = -1;
+    label.appendChild(box);
+    document.body.appendChild(label);
+    let at = 0;
+    return () => { const t = performance.now(); if (t - at > 60) { at = t; label.click(); } };
+  })();
+  const IOS_TICK = new Set<Sfx>(['flip', 'bumper', 'drain', 'tilt', 'jackpot', 'knock', 'lock', 'select', 'confirm', 'mbstart', 'skill', 'relay']);
   const sfx = (s: Sfx, n?: number): void => {
     audio.play(s, n);
     recorder.sfx(s, n);
     const h = s === 'plunger' ? 10 + (n ?? 0) * 5 : HAPTICS[s];
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
+    else if (vibe && iosTick && (IOS_TICK.has(s) || s === 'plunger')) iosTick();
   };
   const table = new Table(RAPIER, sfx);
   // every game is seeded and its inputs logged, so the best one can be replayed in the attract mode (src/ghost.ts)
@@ -138,7 +160,10 @@ async function boot(): Promise<void> {
     return { x: r.left + F.x * k, y: r.top + (F.y + HEADER) * (r.height / CANVAS_H), w: F.w * k, h: F.h * (r.height / CANVAS_H) };
   };
   // any tap or key finishes the hand-off at once (the game is already live under it)
-  const skipHandOff = (): void => { select.skipWipe(); flight?.skip(); flight = null; };
+  const skipHandOff = (): void => {
+    select.skipWipe(); flight?.skip(); flight = null;
+    for (const f of flights.splice(0)) f.skip();
+  };
   const startGame = (): void => {
     const seed = (Math.random() * 4294967296) >>> 0;
     table.rng = seeded(seed);
@@ -424,6 +449,57 @@ async function boot(): Promise<void> {
     return snap;
   };
 
+  /** Canvas units (backglass / table header coords) -> client px rect, flat mapping (the hud is never in 3D). */
+  const canvasRect = (x: number, y: number, w: number, h: number): DOMRect => {
+    const g = document.getElementById('game') as HTMLCanvasElement;
+    const r = g.getBoundingClientRect(), kx = r.width / W, ky = r.height / CANVAS_H;
+    return new DOMRect(r.left + x * kx, r.top + y * ky, w * kx, h * ky);
+  };
+  const elRect = (el: Element | null): (() => { x: number; y: number; w: number; h: number } | null) => () => {
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  };
+  /** A text chip for a shared-element flight, in the backglass score / DMD style. */
+  const chip = (text: string, color: string, size: number): HTMLElement => {
+    const d = document.createElement('div');
+    d.textContent = text;
+    d.style.cssText = `font:bold ${size}px "Courier New",monospace;color:${color};text-shadow:0 0 6px ${color};white-space:nowrap;display:flex;align-items:center;justify-content:center;`;
+    return d;
+  };
+  let overFlown = -1;
+  /**
+   * Shared-element flights onto the game-over board (once per game): the score leaves the backglass and lands in the
+   * dialog, a promotion's rank badge drops from the DMD onto the clearance panel, and after the highlight reel its
+   * last title folds into the WATCH REPLAY button. Skipped under reduced motion; any tap drops them (skipHandOff).
+   */
+  const overFlights = (): void => {
+    if (reducedMotion() || overFlown === table.score) return;
+    overFlown = table.score;
+    const pal = ZONES[table.zone].palette;
+    const score = document.getElementById('ov-score');
+    if (score) {
+      const from = canvasRect(4.4, 8.2, 26, 5.4);
+      score.style.visibility = 'hidden';
+      flights.push(flyRect(chip(String(table.score), pal.primary, Math.max(10, from.height * 0.8)), from, elRect(score), 700, -0.05, () => { score.style.visibility = ''; }));
+    }
+    const s = summary;
+    const rank = document.querySelector('#ov-sub .career .crow span');
+    if (s && s.rankAfter > s.rankBefore && rank) {
+      const from = canvasRect(18, 15.8, 54, 9.2);
+      (rank as HTMLElement).style.visibility = 'hidden';
+      flights.push(flyRect(chip(RANKS[s.rankAfter].name, visualConfig.palette.gold, Math.max(10, from.height * 0.6)), from, elRect(rank), 950, 0.08, () => { (rank as HTMLElement).style.visibility = ''; }));
+    }
+    const rb = document.getElementById('replay-btn');
+    if (rb && lastReelTitle) {
+      const from = canvasRect(20, 1.5, 50, 5);
+      flights.push(flyRect(chip(lastReelTitle, visualConfig.palette.gold, Math.max(9, from.height * 0.7)), from, elRect(rb), 800, -0.04));
+      lastReelTitle = '';
+    }
+  };
+  const flights: Flight[] = [];
+  let lastReelTitle = '';
+
   const show = (m: Mode): void => {
     if (m === 'menu' || m === 'over') attractLines = dmdLines();
     if (m === 'select') {
@@ -469,7 +545,7 @@ async function boot(): Promise<void> {
         slot = 0;
         bar.textContent = 'HIGH_SCORE.EXE';
         title.textContent = table.score > best ? 'NEW HIGH SCORE!' : 'TOP 5 SCORE!';
-        sub.innerHTML = `SCORE ${table.score}${summaryHtml()}<p class="tip">Enter your initials</p><div id="init"></div><p class="kbd">Tap ▲▼ or type letters · Enter to save</p>`;
+        sub.innerHTML = `SCORE <span id="ov-score">${table.score}</span>${summaryHtml()}<p class="tip">Enter your initials</p><div id="init"></div><p class="kbd">Tap ▲▼ or type letters · Enter to save</p>`;
         renderInitials();
         btn.textContent = 'SAVE';
       } else {
@@ -478,7 +554,7 @@ async function boot(): Promise<void> {
         title.innerHTML = table.busted ? '<img class="busted" src="./art/alley-heat.webp" alt="" onerror="this.remove()"><span>BUSTED</span>' : 'GAME OVER';
         const rows = scores.map((e, i) =>
           `<tr${saved && i === savedRank ? ' class="me"' : ''}><td>${i + 1}.</td><th>${e.n}</th><td>${e.s}</td></tr>`).join('');
-        sub.innerHTML = `SCORE ${table.score}` + summaryHtml() +
+        sub.innerHTML = `SCORE <span id="ov-score">${table.score}</span>` + summaryHtml() +
           (canReplay && clips.length ? `<button class="mini" id="replay-btn">▶ WATCH REPLAY (${clips.length})</button>` : '') +
           (rows ? `<table class="board">${rows}</table>` : '') + rankPanel() +
           '<button class="mini" id="chg-btn">CHANGE PLAYER</button>';
@@ -496,6 +572,7 @@ async function boot(): Promise<void> {
       btn.textContent = 'RESUME';
     }
     btn.focus({ preventScroll: true });
+    if (m === 'over') overFlights();
   };
 
   // the highlight reel: overlay hidden, game input off; a tap / key skips a clip, Esc stops it
@@ -510,6 +587,7 @@ async function boot(): Promise<void> {
     overlay.classList.add('hidden');
   };
   const endReel = (): void => {
+    lastReelTitle = clips.length ? clips[clips.length - 1].title : '';
     reel = null;
     reelDelay = -1;
     if (mode === 'replay') show('over');
@@ -646,6 +724,9 @@ async function boot(): Promise<void> {
 
   let last = performance.now();
   let hourAt = -1e9, localHour = 0;
+  let themeKey = '';
+  /** Idle screens render at a lower rate (`renderAcc` carries the skipped time into the next drawn frame). */
+  let renderAcc = 0;
   const frame = (now: number): void => {
     const frameMs = now - last;
     const dt = Math.min(0.05, frameMs / 1000);
@@ -691,12 +772,22 @@ async function boot(): Promise<void> {
       reelDelay -= dt;
       if (reelDelay < 0) { if (mode === 'replay') startReel(); else reelDelay = -1; }
     }
+    // the dialogs and the select screen share the table's palette (and the player's colour): CSS vars on :root
+    const tk = `${table.zone}|${table.player?.color ?? ''}`;
+    if (tk !== themeKey) { themeKey = tk; applyTheme(ZONES[table.zone].palette, visualConfig.palette.gold, table.player?.color); }
+    // render throttling: the opaque select screen hides the table (10 fps keeps the surround's rain alive), a
+    // menu / game-over dialog with no attract game runs at 30 fps; play, replays and the attract game run free
+    renderAcc += dt;
+    const cap = mode === 'select' && !select.burning ? 1 / 10 : (mode === 'menu' || mode === 'over' || mode === 'dex') && !attract && !paused ? 1 / 30 : 0;
+    if (cap && renderAcc < cap - 0.002 && !snapshot.feedback.recentHitEvents.length) { requestAnimationFrame(frame); return; }
+    const rdt = Math.min(0.1, renderAcc);
+    renderAcc = 0;
     const replayed = reel ? reel.step(dt) : null;
     if (reel && !replayed) endReel();
     if (replayed) {
       renderer.render(replayed.snap, dt);
       for (const c of replayed.sfx) audio.play(c.s as Sfx, c.n);
-    } else renderer.render(attractSnap ?? snapshot, paused || visualDebug?.hold ? 0 : dt);
+    } else renderer.render(attractSnap ?? snapshot, paused || visualDebug?.hold ? 0 : rdt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {

@@ -13,14 +13,14 @@ const ease = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 *
  * Fly `node` (fixed-positioned, appended to the body) from rect `from` to the rect `target()` returns (client px),
  * over `ms`, with an arc and a fade at the end. Removes the node when done.
  */
-export function flyRect(node: HTMLElement, from: DOMRect, target: () => { x: number; y: number; w: number; h: number } | null, ms = 850, arc = -0.12): Flight {
+export function flyRect(node: HTMLElement, from: DOMRect, target: () => { x: number; y: number; w: number; h: number } | null, ms = 850, arc = -0.12, onDone?: () => void): Flight {
   Object.assign(node.style, {
     position: 'fixed', left: '0px', top: '0px', width: `${from.width}px`, height: `${from.height}px`, zIndex: '9',
     pointerEvents: 'none', transformOrigin: '0 0', willChange: 'transform, opacity',
   });
   document.body.appendChild(node);
   let done = false;
-  const end = (): void => { if (!done) { done = true; node.remove(); } };
+  const end = (): void => { if (!done) { done = true; node.remove(); onDone?.(); } };
   const t0 = performance.now();
   const step = (now: number): void => {
     if (done) return;
@@ -32,7 +32,7 @@ export function flyRect(node: HTMLElement, from: DOMRect, target: () => { x: num
     const sx = (from.width + (to.w - from.width) * e) / from.width;
     const sy = (from.height + (to.h - from.height) * e) / from.height;
     node.style.transform = `translate(${x}px, ${y}px) scale(${sx}, ${sy}) rotate(${Math.sin(Math.PI * e) * -8}deg)`;
-    node.style.opacity = p < 0.85 ? '1' : String(1 - (p - 0.85) / 0.15);
+    node.style.opacity = onDone || p < 0.85 ? '1' : String(1 - (p - 0.85) / 0.15);
     if (p >= 1) { end(); return; }
     requestAnimationFrame(step);
   };

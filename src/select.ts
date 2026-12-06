@@ -12,6 +12,8 @@ import { FACE_H, FACE_W, faceKey, paintFace } from './faceArt';
 import type { FaceExpr, FaceLook, FaceSnapshot } from './face';
 import { dmdColumns } from './dmdfont';
 import { burnAway, type Wipe } from './burnWipe';
+import { neonCss } from './theme';
+import { readable } from './apca';
 
 export interface SelectHooks {
   sfx: (s: Sfx) => void;
@@ -86,7 +88,7 @@ export class SelectScreen {
     preload(['copper-relay-bg', 'logo', 'token', ...CHARACTERS.flatMap((c) => [`${c.id}`, `${c.id}-bust`, `${c.id}-face`])]);
     this.cur = characterById(hooks.get('nnp-char'));
     $('sel-cards').innerHTML = CHARACTERS.map((c) =>
-      `<button class="card" role="radio" data-id="${c.id}" style="--a:${c.color}"><span class="p1">P1</span>` +
+      `<button class="card" role="radio" data-id="${c.id}" style="--a:${neonCss(c.color)}"><span class="p1">P1</span>` +
       `<span class="av">${portraitHtml(c, `av-${c.id}-`, 'face', '14 8 72 72')}</span>` +
       `<span><b>${esc(c.card)}</b><small>[${esc(c.tag)}]</small></span>` +
       `<canvas class="px" width="${FACE_W}" height="${FACE_H}" aria-hidden="true"></canvas></button>`).join('');
@@ -178,6 +180,8 @@ export class SelectScreen {
   }
 
   skipWipe(): void { this.wipe?.skip(); }
+  /** True while the burn-through wipe runs (the game is live under it). */
+  get burning(): boolean { return this.wipe !== null; }
 
   /** The picked card's pixel face (the source of the face flight into the apron), with its on-screen rect. */
   faceSource(): { canvas: HTMLCanvasElement; rect: DOMRect } | null {
@@ -359,8 +363,11 @@ export class SelectScreen {
   private fill(animate: boolean): void {
     const c = this.cur;
     const idx = CHARACTERS.indexOf(c);
-    this.root.style.setProperty('--a', c.color);
-    this.root.style.setProperty('--b', c.color2);
+    this.root.style.setProperty('--a', neonCss(c.color));
+    this.root.style.setProperty('--b', neonCss(c.color2));
+    // readable versions of the accent for small text (APCA |Lc| 60): as text on the dark UI, and under black text
+    this.root.style.setProperty('--ink', neonCss(readable(c.color, '#06070e', 60, 'text')));
+    this.root.style.setProperty('--fill', neonCss(readable(c.color, '#000000', 60, 'fill')));
     const pic = $('sel-hero').querySelector('.pic > div') as HTMLElement;
     pic.innerHTML = portraitHtml(c, `hero-${c.id}-`, 'img');
     hydrate(pic);
