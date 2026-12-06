@@ -19,7 +19,7 @@
 import {
   ACESFilmicToneMapping, AmbientLight, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
   EquirectangularReflectionMapping, Group, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-  OneFactor, OneMinusSrcAlphaFactor, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
+  OneFactor, OneMinusSrcAlphaFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
   SRGBColorSpace, Scene, ShaderMaterial, ShadowMaterial, SphereGeometry, Texture, Vector2, Vector3, WebGLRenderTarget,
   WebGLRenderer, type Texture as ThreeTexture,
 } from 'three';
@@ -82,6 +82,9 @@ export class ThreePinballRenderer implements PinballRenderer {
   private yaw = 0;
   private pitch = 0;
   private reducedMotion = false;
+  /** Governor `lite` (level >= 2) or lowPowerMode: no bloom, a 1024 shadow map with plain PCF. Applied on change. */
+  private lite = false;
+  private lowApplied = false;
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -366,7 +369,9 @@ export class ThreePinballRenderer implements PinballRenderer {
   private draw3d(): void {
     const r = this.gl3, s = this.snap;
     if (!r || !s) return;
-    if (visualConfig.three.bloom.enabled) this.ensureBloom();
+    const low = visualConfig.lowPowerMode || this.lite;
+    const bloomOn = visualConfig.three.bloom.enabled && !low;
+    if (bloomOn) this.ensureBloom();
     const v = this.pixi.viewSize;
     if (v.w !== this.size.w || v.h !== this.size.h || v.res !== this.size.res) {
       this.size.w = v.w; this.size.h = v.h; this.size.res = v.res;
@@ -397,8 +402,9 @@ export class ThreePinballRenderer implements PinballRenderer {
       m.position.set(b.x, -b.y, b.radius * k - sink);
     }
     r.resetState();
+    if (low !== this.lowApplied) this.applyLow(r, low); // after resetState: it frees the old shadow map's GL objects
     if (this.envPending) { this.envPending = false; this.useBallEnv(); r.resetState(); }
-    if (this.rt && this.rtGlow && this.bloom && this.comp && visualConfig.three.bloom.enabled) {
+    if (this.rt && this.rtGlow && this.bloom && this.comp && bloomOn) {
       const B = visualConfig.three.bloom;
       this.bloom.strength = B.strength; this.bloom.radius = B.radius; this.bloom.threshold = B.threshold;
       r.setClearColor(0x000000, 0);
@@ -423,11 +429,25 @@ export class ThreePinballRenderer implements PinballRenderer {
     }
   }
 
+  /** Low power: smaller shadow map, plain PCF (one program recompile when it flips), bloom skipped in draw3d. */
+  private applyLow(r: WebGLRenderer, low: boolean): void {
+    this.lowApplied = low;
+    const T = visualConfig.three, size = low ? Math.min(1024, T.shadowMap) : T.shadowMap;
+    r.shadowMap.type = low ? PCFShadowMap : PCFSoftShadowMap;
+    this.key.shadow.radius = low ? 1 : 3;
+    if (this.key.shadow.mapSize.x !== size) {
+      this.key.shadow.mapSize.set(size, size);
+      this.key.shadow.map?.dispose();
+      this.key.shadow.map = null; // re-created at the new size on the next shadow pass
+    }
+  }
+
   resize(width: number, height: number): void {
     this.pixi.resize(width, height);
   }
 
   setQuality(scale: number, lite: boolean): void {
+    this.lite = lite;
     this.pixi.setQuality(scale, lite);
   }
 

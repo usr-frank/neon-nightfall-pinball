@@ -107,12 +107,27 @@ def finish(name, before, drop_mat=None):
     return o
 
 
+def decimate(o, ratio):
+    """Collapse-decimate a joined part (keeps sharp edges: split normals by angle first). The tower stages and the
+    scoop were modelled for 24 px/u atlas renders; on screen they are ~10 u wide, so half the triangles is invisible."""
+    bpy.context.view_layer.objects.active = o
+    m = o.modifiers.new('dec', 'DECIMATE')
+    m.decimate_type = 'COLLAPSE'
+    m.ratio = ratio
+    m.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier='dec')
+    return o
+
+
 def T(x, y):
     """Game table (y down) -> export frame (y up the table)."""
     return (x, -y)
 
 
 # ------------------------------------------------------------------ parts
+
+# triangle budget (T5): ratio of triangles kept per part
+DECIMATE = {'core': 0.4, 'scoop': 0.55, 'bumper': 0.6}
 
 def post(x, y, r=1.5, h=table.RAIL_H + 0.2):
     """Chrome post (lighter than the baked one: it is drawn every frame)."""
@@ -228,17 +243,17 @@ def build_bumper():
     bpy.context.scene.collection.objects.link(label)
     cu.materials.append(M['ink'])
     _ = step
-    finish('bumper', before)
+    decimate(finish('bumper', before), DECIMATE['bumper'])
 
 
 def build_hero_parts():
     for stage in range(4):
         before = snapshot()
         hero.build_core(stage)
-        finish(f'core{stage}', before, drop_mat='Scorch')
+        decimate(finish(f'core{stage}', before, drop_mat='Scorch'), DECIMATE['core'])
     before = snapshot()
     hero.build_scoop()
-    finish('scoop', before)
+    decimate(finish('scoop', before), DECIMATE['scoop'])
     before = snapshot()
     hero.build_turbine()
     finish('turbine', before)
