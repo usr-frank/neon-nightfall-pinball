@@ -12,13 +12,13 @@
  */
 import {
   Box3, BufferGeometry, CatmullRomCurve3, Color, CustomBlending, CylinderGeometry, DoubleSide, ExtrudeGeometry, OneFactor, SrcAlphaFactor, ZeroFactor,
-  Float32BufferAttribute, Group, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry,
+  Float32BufferAttribute, Sprite, SpriteMaterial, Group, LineCurve3, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry,
   SphereGeometry, TorusGeometry, TubeGeometry, Vector3, type Material,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Palette } from '../constants';
-import { slingPrint } from './print3d';
+import { rayTexture, slingPrint } from './print3d';
 import { visualConfig } from './visualConfig';
 import type { RenderSnapshot, TableStaticLayout } from './types';
 
@@ -61,7 +61,7 @@ export class TableParts3d {
   private plunger: Object3D | null = null;
   private slot: MeshStandardMaterial | null = null;
   private flippers: { root: Object3D; rubber: MeshStandardMaterial }[] = [];
-  private domes: { root: Object3D; glass: MeshStandardMaterial; core: MeshBasicMaterial }[] = [];
+  private domes: { root: Object3D; glass: MeshStandardMaterial; core: MeshBasicMaterial; shaft: Sprite }[] = [];
   private packets: Mesh[] = [];
   private packetMat: MeshBasicMaterial | null = null;
   private packetT = 0;
@@ -333,6 +333,7 @@ export class TableParts3d {
     const glassGeo = new SphereGeometry(3.0, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2);
     glassGeo.rotateX(Math.PI / 2); // pole on +z
     const coreGeo = new SphereGeometry(1.1, 16, 8);
+    const rays = rayTexture();
     const bezel = new MeshStandardMaterial({ color: 0xd8dfec, metalness: 1, roughness: 0.2 });
     for (let i = 0; i < 2; i++) {
       const root = new Group();
@@ -345,10 +346,18 @@ export class TableParts3d {
       const core = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, opacity: 0 });
       const bulb = new Mesh(coreGeo, core);
       bulb.position.z = 1.2;
-      root.add(ring, dome, bulb);
+      // light shaft: an additive ray sprite over the dome while it strobes (alpha left alone, like the other glows)
+      const sm = new SpriteMaterial({ map: rays, color: 0xffffff, transparent: true, depthWrite: false, toneMapped: false });
+      sm.blending = CustomBlending;
+      sm.blendSrc = SrcAlphaFactor; sm.blendDst = OneFactor;
+      sm.blendSrcAlpha = ZeroFactor; sm.blendDstAlpha = OneFactor;
+      const shaft = new Sprite(sm);
+      shaft.position.z = 5;
+      shaft.visible = false;
+      root.add(ring, dome, bulb, shaft);
       root.visible = false;
       this.root.add(root);
-      this.domes.push({ root, glass, core });
+      this.domes.push({ root, glass, core, shaft });
     }
   }
 
@@ -446,6 +455,14 @@ export class TableParts3d {
       d.glass.emissiveIntensity = 0.15 + 2.4 * v;
       d.core.color.setHex(fl[k + 3]).lerp(c.setHex(0xffffff), v * 0.7).multiplyScalar(1 + 2 * v);
       d.core.opacity = Math.min(1, v * 1.4);
+      const SH = visualConfig.three.shafts;
+      d.shaft.visible = v > 0.02 && !s.door.active;
+      if (d.shaft.visible) {
+        const sz = SH.size * (0.45 + 0.55 * v);
+        d.shaft.scale.set(sz, sz, 1);
+        d.shaft.material.color.setHex(fl[k + 3]).lerp(c.setHex(0xffffff), 0.35).multiplyScalar(SH.gain * v);
+        d.shaft.material.rotation = t * 0.15 + i * 1.7;
+      }
     });
 
     // data packets along the wireform's centre wire
@@ -468,6 +485,7 @@ export class TableParts3d {
 
   dispose(): void {
     this.root.traverse((o) => {
+      if (o instanceof Sprite) { o.material.map?.dispose(); o.material.dispose(); return; }
       if (!(o instanceof Mesh)) return;
       o.geometry.dispose();
       for (const m of Array.isArray(o.material) ? o.material : [o.material]) {

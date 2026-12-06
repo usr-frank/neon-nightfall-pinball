@@ -107,6 +107,11 @@ export const visualConfig = {
     wireform: { heightK: 1.6, wire: 0.2 },
     /** Attract mode (menu / game over): the camera sways slowly (amplitudes in degrees, rate in rad/s, ease in s). */
     sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2 },
+    /** Instant replays: a cinematic camera (they are not live play): extra tilt and a slow yaw (degrees, rad/s), a
+     *  zoom toward the lead ball (1 + zoom), eased in / out over `ease` s. Off with the 3D view off or reduced motion. */
+    cine: { tilt: 16, yaw: 9, rate: 0.35, zoom: 0.55, ease: 0.8 },
+    /** Light shafts from the flasher domes while they strobe (additive ray sprite: size and gain at full strobe). */
+    shafts: { size: 46, gain: 0.9 },
     /** A held ball sinks into the scoop's bore by this many ball radii. */
     scoopSink: 1.35,
   },

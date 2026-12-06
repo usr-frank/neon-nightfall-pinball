@@ -92,6 +92,11 @@ export class ThreePinballRenderer implements PinballRenderer {
   private yaw = 0;
   private pitch = 0;
   private reducedMotion = false;
+  /** Replay camera: eased 0..1, zoom and the eased focus (table units, game frame). */
+  private cineK = 0;
+  private zoom = 1;
+  private focus = { x: W / 2, y: H / 2 };
+  private zM = new Matrix4();
   /** Governor `lite` (level >= 2) or lowPowerMode: no bloom, a 1024 shadow map with plain PCF. Applied on change. */
   private lite = false;
   private lowApplied = false;
@@ -379,7 +384,8 @@ export class ThreePinballRenderer implements PinballRenderer {
     const T = visualConfig.three, cam = this.camera;
     const tilt = this.tilt ? T.tiltDeg : 0;
     const yawD = Math.round(this.yaw * 100) / 100, pitchD = Math.round(this.pitch * 100) / 100;
-    const key = `${tilt}:${T.fov}:${yawD}:${pitchD}`;
+    const zoomD = Math.round(this.zoom * 100) / 100, fxD = Math.round(this.focus.x * 2) / 2, fyD = Math.round(this.focus.y * 2) / 2;
+    const key = `${tilt}:${T.fov}:${yawD}:${pitchD}:${zoomD}:${zoomD > 1 ? `${fxD}:${fyD}` : ''}`;
     if (key === this.fitKey) return;
     this.fitKey = key;
     const th = ((tilt + pitchD) * Math.PI) / 180, ph = (yawD * Math.PI) / 180;
@@ -407,6 +413,13 @@ export class ThreePinballRenderer implements PinballRenderer {
     const b = -1 - a * yN;
     // (a reused matrix: during the attract sway this runs every frame)
     cam.projectionMatrix.premultiply(this.fitM.set(a, 0, 0, -a * xMid, 0, a, 0, b, 0, 0, 1, 0, 0, 0, 0, 1));
+    if (zoomD > 1.001) {
+      // replay zoom about the lead ball, drawing it halfway toward the middle of the table area
+      const f = ndc(fxD, -fyD);
+      const px = f.x, py = f.y, k = (zoomD - 1) / Math.max(0.01, T.cine.zoom);
+      const tx = px * (1 - 0.5 * k), ty = py + (-0.15 - py) * 0.5 * k;
+      cam.projectionMatrix.premultiply(this.zM.set(zoomD, 0, 0, tx - zoomD * px, 0, zoomD, 0, ty - zoomD * py, 0, 0, 1, 0, 0, 0, 0, 1));
+    }
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     const c = this.corners;
     const put = (i: number, x: number, y: number): void => {
@@ -431,6 +444,22 @@ export class ThreePinballRenderer implements PinballRenderer {
     const k = this.swayK * this.swayK * (3 - 2 * this.swayK);
     this.yaw = SW.yaw * k * Math.sin(this.time * SW.rate);
     this.pitch = SW.pitch * k * Math.sin(this.time * SW.rate * 1.37 + 1.1);
+    // replay camera: lower, slowly orbiting, pushed in on the lead ball
+    const C = visualConfig.three.cine;
+    const wantC = s.replay && this.tilt && !this.reducedMotion ? 1 : 0;
+    this.cineK = wantC ? Math.min(1, this.cineK + dt / C.ease) : Math.max(0, this.cineK - dt / C.ease);
+    const kc = this.cineK * this.cineK * (3 - 2 * this.cineK);
+    if (kc > 0) {
+      const b = s.balls[0];
+      if (b) {
+        const e = Math.min(1, dt * 2.5);
+        this.focus.x += (b.x - this.focus.x) * e;
+        this.focus.y += (b.y - this.focus.y) * e;
+      }
+      this.pitch += C.tilt * kc;
+      this.yaw += C.yaw * kc * Math.sin(this.time * C.rate);
+    }
+    this.zoom = 1 + C.zoom * kc;
     this.fit();
     if (!this.partsLoading && visualConfig.three.parts) {
       this.partsLoading = true;

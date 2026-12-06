@@ -171,3 +171,31 @@ export function slingPrint(face: [number, number, number, number], box: [number,
   }
   return { map, glow };
 }
+
+/** Soft light shafts for the flasher domes: a radial glow with uneven rays, white (tinted at runtime), additive. */
+export function rayTexture(): CanvasTexture {
+  const N = 256, c0 = N / 2;
+  const [c, g] = canvas(N, N);
+  const rnd = lcg(7781);
+  const glow = g.createRadialGradient(c0, c0, 0, c0, c0, c0);
+  glow.addColorStop(0, 'rgba(255,255,255,0.9)');
+  glow.addColorStop(0.12, 'rgba(255,255,255,0.35)');
+  glow.addColorStop(0.5, 'rgba(255,255,255,0.06)');
+  glow.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = glow;
+  g.fillRect(0, 0, N, N);
+  g.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 18; i++) {
+    const a = rnd() * Math.PI * 2, w = 0.03 + rnd() * 0.07, len = c0 * (0.55 + rnd() * 0.45);
+    const grad = g.createLinearGradient(c0, c0, c0 + Math.cos(a) * len, c0 + Math.sin(a) * len);
+    grad.addColorStop(0, `rgba(255,255,255,${0.12 + rnd() * 0.18})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(c0, c0);
+    g.arc(c0, c0, len, a - w, a + w);
+    g.closePath();
+    g.fill();
+  }
+  return tex(c, false);
+}
