@@ -1,7 +1,7 @@
 export type Sfx =
   | 'flip' | 'bumper' | 'sling' | 'plunger' | 'drain' | 'launch' | 'over'
   | 'warp' | 'warpback' | 'ready' | 'jackpot' | 'overclock' | 'nudge' | 'tilt' | 'warn'
-  | 'select' | 'confirm' | 'bio' | 'blip'
+  | 'select' | 'confirm' | 'bio' | 'blip' | 'relay'
   | 'core' | 'crack' | 'breach' | 'chain' | 'lane' | 'skill' | 'lockhold' | 'lock' | 'mbstart' | 'mbend' | 'release'
   | 'root' | 'rootend' | 'knock' | 'eos' | 'flipdown' | 'unlock';
 
@@ -261,6 +261,10 @@ export class AudioSynth {
         this.tone('sine', 2093, 2093, 0.34, 0.16, 0.07);
         this.tone('square', 95, 48, 0.2, 0.32, 0.16);
         [392, 523, 659, 784].forEach((f, i) => this.tone('square', f, f, 0.09, 0.14, 0.3 + i * 0.07));
+        break;
+      case 'relay': // a lamp bank's relay pulling in: a dry click over a low cabinet thunk
+        this.noise(0.018, 0.22, 'highpass', 4200);
+        this.tone('sine', 120, 70, 0.07, 0.18);
         break;
       case 'blip': // a terminal line arriving over the modem
         this.tone('square', 1900, 1500, 0.025, 0.06);

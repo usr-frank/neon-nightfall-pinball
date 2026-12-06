@@ -196,6 +196,10 @@ export class SnapshotBuilder {
   private sky = { dawn: 0, lost: 0, ballT: 0, phase: '' };
   /** Dev / screenshot override of the sky (visualTest `dawn(v)`); null = the cycle runs. */
   forceDawn: number | null = null;
+  /** Seconds since a game started (lamp banks power on) and since it ended (the lamps drain toward the face). */
+  private powerT = 99;
+  private overT = 99;
+  private lastPhase = '';
   /** The player's status face (presentation only; never calls Math.random). */
   readonly face = new FaceDirector();
 
@@ -242,6 +246,11 @@ export class SnapshotBuilder {
     const skyDt = now >= this.lastNow ? (now - this.lastNow) / 1000 : 0;
     this.stepSky(t.phase, skyDt, now < this.lastNow, opts.localHour);
     this.lastNow = now;
+    // power-on (a new game) and the game-over drain: game clock, so a paused game holds them
+    const started = (this.lastPhase === 'menu' || this.lastPhase === 'over' || this.lastPhase === '') && (t.phase === 'serve' || t.phase === 'play');
+    if (started) this.powerT = 0; else this.powerT += skyDt;
+    if (t.phase === 'over' && this.lastPhase !== 'over') this.overT = 0; else this.overT += skyDt;
+    this.lastPhase = t.phase;
     t.bumpers.forEach((b, i) => {
       if (b.flash > this.prevBumper[i] + 1e-6) this.bumperHit[i] = now;
       this.prevBumper[i] = b.flash;
@@ -315,7 +324,7 @@ export class SnapshotBuilder {
         plunger: { id: 'plunger', pull: t.plungerPull, charge: t.charge, skillBand: { lo: t.skillBand.lo, hi: t.skillBand.hi }, spring: t.spring, springName: t.springName },
         lanes: SKILL.laneX.map((_, i) => ({ id: `lane-${i}`, lit: t.lanes[i], flash: t.laneFlash[i] })),
       },
-      lamps: this.lamps(t, pal, shots, saveLeft),
+      lamps: this.gateLamps(this.lamps(t, pal, shots, saveLeft), t.phase),
       feedback: {
         score: t.score,
         multiplier: t.totalMult,
@@ -330,7 +339,7 @@ export class SnapshotBuilder {
         busted: t.busted,
         cameraShake: { dx: t.shakeDx, dy: t.shakeDy, amp: t.shakeAmp },
         zoom: { amount: t.zoom, x: t.zoomX, y: t.zoomY, active: t.holding },
-        giDip: t.giDip,
+        giDip: Math.max(t.giDip, this.powerT < visualConfig.power.dur ? 1 - this.powerT / visualConfig.power.dur : 0),
         dangerPulse: t.dangerPulse,
         recentHitEvents: fx,
         chain: { count: t.chain, timeLeft: t.chainT, litShot: t.litShot },
@@ -375,6 +384,32 @@ export class SnapshotBuilder {
       ballSave: saveLeft > 0, events: fx,
     });
     return snap;
+  }
+
+  /**
+   * Power-on: the lamps come up in three relay banks (by lamp order) with a short filament flicker while the GI dip
+   * lifts. Game over: a dark front closes in on the apron face, the lamps just inside it flare white as it passes.
+   */
+  private gateLamps(lamps: LampSnapshot[], phase: string): LampSnapshot[] {
+    const P = visualConfig.power;
+    if (this.powerT < P.dur) {
+      return lamps.map((l, i) => {
+        const on = this.powerT - (P.first + (i % 3) * P.bankGap);
+        if (on >= P.flicker) return l;
+        const lv = on < 0 ? 0 : (Math.floor(on * 40) % 2 === 0 ? 1 : 0.2);
+        return { ...l, state: lv ? 'on' : 'off', level: lv };
+      });
+    }
+    if (phase === 'over' && this.overT < P.drain + 0.2) {
+      const r = P.drainFrom * (1 - Math.min(1, this.overT / P.drain)); // front radius round the face window
+      return lamps.map((l) => {
+        const d = Math.hypot(l.x - P.face.x, l.y - P.face.y);
+        if (d > r + 6) return { ...l, state: 'off', level: 0 };
+        if (d > r) return { ...l, color: '#ffffff', state: 'on', level: 1 };
+        return l;
+      });
+    }
+    return lamps;
   }
 
   /** Playfield lamps: shot arrows, WWW lanes, target badges, ROOT keys, lock banks, mode callouts, ball save. */

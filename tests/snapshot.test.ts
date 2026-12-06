@@ -119,5 +119,26 @@ console.log('# never changes the game');
   Math.random = realRandom;
   ok(a === b, 'a snapshot every frame leaves the simulation bit-identical (40 s seeded game)'); }
 
+console.log('# power-on + game-over drain');
+{ const t = mk(); const sb = new SnapshotBuilder(t); sb.build(t, idle); // menu
+  t.start(); T(t).launch(0.6);
+  const s0 = sb.build(t, idle);
+  ok(s0.lamps.every((l) => l.level === 0) && s0.feedback.giDip > 0.95, 'a new game starts with every lamp dark and the GI dipped');
+  const P = visualConfig.power;
+  for (let i = 0; i < Math.round((P.first + P.flicker + 0.05) * 60); i++) { t.update(1 / 60, idle); sb.build(t, idle); }
+  const s1 = sb.build(t, idle);
+  const bank0 = s1.lamps.filter((_, i) => i % 3 === 0), bank2 = s1.lamps.filter((_, i) => i % 3 === 2);
+  ok(bank2.every((l) => l.level === 0) && bank0.some((l) => l.state !== 'off' || l.level === 0), 'the banks come up in order (bank 3 still dark)');
+  for (let i = 0; i < 90; i++) { t.update(1 / 60, idle); sb.build(t, idle); }
+  const s2 = sb.build(t, idle);
+  ok(s2.feedback.giDip === t.giDip, 'after the power-on the GI dip is the table\'s own again');
+  T(t).ballsLeft = 0; T(t).timer = 0.001; T(t).setPhase('drained'); t.update(1 / 60, idle);
+  const o0 = sb.build(t, idle);
+  ok(t.phase === 'over' && o0.lamps.length > 0, 'game over');
+  for (let i = 0; i < Math.round(P.drain * 0.8 * 60); i++) { t.update(1 / 60, idle); sb.build(t, idle); }
+  const o1 = sb.build(t, idle);
+  const far = o1.lamps.filter((l) => Math.hypot(l.x - P.face.x, l.y - P.face.y) > P.drainFrom * 0.25 + 6);
+  ok(far.length > 0 && far.every((l) => l.level === 0), `the lamps drain toward the apron face (${far.length} far lamps dark)`); }
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

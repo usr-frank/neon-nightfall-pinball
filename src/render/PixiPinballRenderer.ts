@@ -243,6 +243,8 @@ export class PixiPinballRenderer implements PinballRenderer {
   private patOn = false;
   private patT = 0;
   private patIdx = 0;
+  /** Seconds in 'over' (the attract show waits for the snapshot's lamp drain, visualConfig.power.drain). */
+  private overT = 0;
   private patCol = 0x19f0ff;
   private attractN = 0;
   private bloomPulse = 0;
@@ -2109,12 +2111,13 @@ export class PixiPinballRenderer implements PinballRenderer {
       if (e.kind === 'jackpot' || e.kind === 'knock') this.wave(e.x, e.y, hex(e.kind === 'knock' ? '#ffffff' : visualConfig.palette.gold), 1);
     }
     // attract mode: a script of light shows (corner waves, a sweep, a chase, a heartbeat, a sparkle), ~6 s each
-    this.patOn = (s.phase === 'menu' || s.phase === 'over') && !s.replay;
+    this.overT = s.phase === 'over' ? this.overT + this.dt : 0;
+    this.patOn = (s.phase === 'menu' || (s.phase === 'over' && this.overT > visualConfig.power.drain + 0.3)) && !s.replay;
     if (this.patOn) {
       this.patT += this.dt;
       if (this.patT > 6.2) { this.patT = 0; this.patIdx = (this.patIdx + 1) % 5; this.patCol = hex([pal.primary, pal.secondary, pal.accent, '#ffe95c'][this.patIdx % 4]); }
     }
-    if ((s.phase === 'menu' || s.phase === 'over') && this.patIdx === 0) {
+    if ((s.phase === 'menu' || (s.phase === 'over' && this.overT > visualConfig.power.drain + 0.3)) && this.patIdx === 0) {
       this.attractT -= this.dt;
       if (this.attractT <= 0) {
         this.attractT = L.attractEvery;

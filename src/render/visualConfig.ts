@@ -69,6 +69,9 @@ export const visualConfig = {
    * it creeps `creep` of the way to the next chapter over `creepS` seconds (all the way to morning on ball 3).
    * Changes ease in over ~`ease` s (time constant), so a chapter turns while the next ball is being served.
    */
+  /** Lamp power-on at a game start (three relay banks, GI dip lifting over `dur`) and the game-over drain toward the
+   *  apron face (`drain` s from `drainFrom` u). SnapshotBuilder.gateLamps; Pixi's attract show waits for the drain. */
+  power: { dur: 1.3, first: 0.2, bankGap: 0.3, flicker: 0.14, drain: 1.4, drainFrom: 175, face: { x: 40, y: 154 } },
   sky: { chapters: [0, 0.45, 0.8] as [number, number, number], creep: [0.3, 0.3, 1] as [number, number, number], creepS: 60, ease: 1.6 },
   /**
    * Three.js 3D renderer (ThreePinballRenderer): camera `fov` (deg) and `tiltDeg` (0 = straight down; the "3D view"
@@ -113,7 +116,7 @@ export const visualConfig = {
     /** Overhead wireform in 3D: height = visualConfig.wireform h (SHADOW multiples) x heightK, wire radius. */
     wireform: { heightK: 1.6, wire: 0.2 },
     /** Attract mode (menu / game over): the camera sways slowly (amplitudes in degrees, rate in rad/s, ease in s). */
-    sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2, menuPitch: 9, menuZoom: 0.14, menuFocus: { x: 42, y: 60 } },
+    sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2, menuPitch: 9, menuZoom: 0.14, menuFocus: { x: 42, y: 60 }, overPull: 0.08, overFocus: { x: 40, y: 120 } },
     /** Instant replays: a cinematic camera (they are not live play): extra tilt and a slow yaw (degrees, rad/s), a
      *  zoom toward the lead ball (1 + zoom), eased in / out over `ease` s. Off with the 3D view off or reduced motion. */
     cine: { tilt: 16, yaw: 9, rate: 0.35, zoom: 0.55, ease: 0.8 },

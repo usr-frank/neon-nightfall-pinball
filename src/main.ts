@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { AudioSynth, type Sfx } from './audio';
 import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './career';
-import { CANVAS_H, PAUSE_BTN, REAL, W } from './constants';
+import { CANVAS_H, HEADER, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
 import { Input } from './input';
 import { createRenderer, preferredRenderer } from './render/factory';
@@ -15,6 +15,7 @@ import { CHARACTERS, characterById, profile } from './characters';
 import { SelectScreen } from './select';
 import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
 import { MotionNudge } from './motion';
+import { canvasCopy, flyRect, type Flight } from './faceFlight';
 import { DemoBot, GhostPlayer, GhostRecorder, parseGhost, quantDt, seeded } from './ghost';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
@@ -116,6 +117,28 @@ async function boot(): Promise<void> {
   const table = new Table(RAPIER, sfx);
   // every game is seeded and its inputs logged, so the best one can be replayed in the attract mode (src/ghost.ts)
   const ghostRec = new GhostRecorder();
+  const reducedMotion = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let flight: Flight | null = null;
+  /** Relay clicks as the lamp banks power on (timings = visualConfig.power, which gates the lamps in the snapshot). */
+  const powerOn = (): void => {
+    const P = visualConfig.power;
+    for (let b = 0; b < 3; b++) window.setTimeout(() => { if (table.phase === 'serve' || table.phase === 'play') sfx('relay'); }, (P.first + b * P.bankGap) * 1000);
+  };
+  /** The apron face window in client px (through the 3D camera when there is one, else the flat table mapping). */
+  const apronFaceRect = (): { x: number; y: number; w: number; h: number } | null => {
+    const g = document.getElementById('game') as HTMLCanvasElement | null;
+    if (!g) return null;
+    const r = g.getBoundingClientRect(), F = visualConfig.apron.face;
+    const proj = (renderer as { toScreen?: (x: number, y: number, z?: number) => { x: number; y: number } }).toScreen;
+    if (proj && document.documentElement.dataset.renderer === 'three') {
+      const a = proj.call(renderer, F.x, F.y, 0), b = proj.call(renderer, F.x + F.w, F.y + F.h, 0);
+      return { x: r.left + a.x, y: r.top + a.y, w: b.x - a.x, h: b.y - a.y };
+    }
+    const k = r.width / W;
+    return { x: r.left + F.x * k, y: r.top + (F.y + HEADER) * (r.height / CANVAS_H), w: F.w * k, h: F.h * (r.height / CANVAS_H) };
+  };
+  // any tap or key finishes the hand-off at once (the game is already live under it)
+  const skipHandOff = (): void => { select.skipWipe(); flight?.skip(); flight = null; };
   const startGame = (): void => {
     const seed = (Math.random() * 4294967296) >>> 0;
     table.rng = seeded(seed);
@@ -311,14 +334,20 @@ async function boot(): Promise<void> {
     onConfirm: (c, tag) => {
       // the chosen player only changes DMD text and the HUD; rules and scoring are the same for everyone
       table.player = profile(c, tag);
-      select.hide();
+      const src = select.faceSource();
+      select.burnOut(); // the select burns away over the table, which starts right now under it
       saved = false;
       summary = null;
       career.beginGame();
       recorder.reset();
       startGame();
+      powerOn();
+      // the card's pixel face flies into the apron window (a tap or key drops it, like the burn)
+      if (src && !reducedMotion()) flight = flyRect(canvasCopy(src.canvas, c.color), src.rect, apronFaceRect, 900);
     },
   });
+  window.addEventListener('pointerdown', skipHandOff, true);
+  window.addEventListener('keydown', skipHandOff, true);
 
   // the menu / game-over DMD: start prompt, the top 5, rank, today's mission
   const dmdLines = (): string[] => {

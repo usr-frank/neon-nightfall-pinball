@@ -553,7 +553,7 @@ function wireAt(wf: TableStaticLayout['wireform'], t: number, out = { x: 0, y: 0
 
 /** Additive glow that leaves alpha alone: in the bloom target alpha is the parts' coverage (the composite over the
  *  flat table uses it), so a glow must add light without hiding the table under it. Opacity scales the colour. */
-function glowMaterial(): MeshBasicMaterial {
+export function glowMaterial(): MeshBasicMaterial {
   const m = new MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, toneMapped: false });
   m.blending = CustomBlending;
   m.blendSrc = SrcAlphaFactor; m.blendDst = OneFactor;

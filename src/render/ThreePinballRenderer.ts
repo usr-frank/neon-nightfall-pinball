@@ -31,6 +31,7 @@ import { daylight, type Daylight } from './daylight';
 import { PixiPinballRenderer } from './PixiPinballRenderer';
 import { backPanelTexture, bladeTexture } from './print3d';
 import { BLOOM_LAYER, TableParts3d } from './tableParts3d';
+import { WarpTunnel3d } from './warpTunnel3d';
 import { visualConfig } from './visualConfig';
 import type { PinballRenderer, RenderSnapshot } from './types';
 
@@ -71,6 +72,10 @@ export class ThreePinballRenderer implements PinballRenderer {
   private cabCur = new Color(0.175, 0.8, 1);
   private cabTgt = new Color(0.175, 0.8, 1);
   private cabKey = '';
+  /** The Net-Warp's 3D ring tunnel. */
+  private tunnel = new WarpTunnel3d();
+  /** Programs compiled ahead (once, in the menu after the parts load), so the first warp doesn't hitch. */
+  private warmed = false;
   /** Auto exposure multiplier, eased. */
   private expo = 1;
   private env: ThreeTexture | null = null;
@@ -324,7 +329,7 @@ export class ThreePinballRenderer implements PinballRenderer {
       this.cabinet.add(m);
     }
     box(W + 2 * wallT, 0.4, 0.4, W / 2, -0.05, 0.6, neon).layers.enable(BLOOM_LAYER); // neon where it meets the playfield
-    this.table.add(this.parts.root);
+    this.table.add(this.parts.root, this.tunnel.root);
     this.scene.add(this.cabinet, this.table);
 
   }
@@ -469,10 +474,12 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.zoom = 1 + C.zoom * kc;
     // the menu shot: lower and pushed in on the bumpers; starting a game dollies back to the play view (the sway ease)
     if (k > 0 && kc === 0) {
-      this.pitch += SW.menuPitch * k;
-      this.zoom = 1 + SW.menuZoom * k;
-      this.focus.x = SW.menuFocus.x;
-      this.focus.y = SW.menuFocus.y;
+      // game over: pulled back and lower, centred on the apron face the lamps just drained into
+      const over = s.phase === 'over';
+      this.pitch += SW.menuPitch * k * (over ? 0.6 : 1);
+      this.zoom = 1 + (over ? -SW.overPull : SW.menuZoom) * k;
+      this.focus.x = over ? SW.overFocus.x : SW.menuFocus.x;
+      this.focus.y = over ? SW.overFocus.y : SW.menuFocus.y;
     }
     this.fit();
     if (!this.partsLoading && visualConfig.three.parts) {
@@ -630,6 +637,15 @@ export class ThreePinballRenderer implements PinballRenderer {
     }
     this.updateLights(s);
     this.parts.update(s, pal, this.dt, this.lightIn.fl);
+    this.tunnel.update(s, pal.primary, pal.secondary, this.dt, this.reducedMotion);
+    if (!this.warmed && this.parts.ready && s.phase === 'menu') {
+      // shader warm-up: compile what the menu doesn't draw yet (the warp tunnel) while nobody is playing
+      this.warmed = true;
+      const vis = this.tunnel.root.visible;
+      this.tunnel.root.visible = true;
+      r.compile(this.scene, this.camera);
+      this.tunnel.root.visible = vis;
+    }
     const warping = s.warp.active && !s.warp.swapped;
     for (let i = 0; i < MAX_BALLS; i++) {
       const m = this.balls[i], b = s.balls[i];
@@ -753,6 +769,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.destroyed = true;
     this.pixi.destroy();
     this.parts.dispose();
+    this.tunnel.dispose();
     this.scene.traverse((o) => {
       if (o instanceof Mesh) { o.geometry.dispose(); (o.material as MeshStandardMaterial).map?.dispose(); (o.material as MeshStandardMaterial).dispose(); }
     });

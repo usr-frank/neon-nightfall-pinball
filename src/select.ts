@@ -11,6 +11,7 @@ import { SlamFx } from './slamFx';
 import { FACE_H, FACE_W, faceKey, paintFace } from './faceArt';
 import type { FaceExpr, FaceLook, FaceSnapshot } from './face';
 import { dmdColumns } from './dmdfont';
+import { burnAway, type Wipe } from './burnWipe';
 
 export interface SelectHooks {
   sfx: (s: Sfx) => void;
@@ -78,6 +79,8 @@ export class SelectScreen {
   private typing: TypeLine[] = [];
   private typeI = 0;
   private typeC = 0;
+  /** The burn-through wipe into the game; `hide()` waits for it. */
+  private wipe: Wipe | null = null;
 
   constructor(private hooks: SelectHooks) {
     preload(['copper-relay-bg', 'logo', 'token', ...CHARACTERS.flatMap((c) => [`${c.id}`, `${c.id}-bust`, `${c.id}-face`])]);
@@ -150,7 +153,7 @@ export class SelectScreen {
   }
 
   hide(): void {
-    if (!this.visible) return;
+    if (!this.visible || this.wipe) return;
     window.clearTimeout(this.timer);
     this.root.classList.add('hidden');
     this.tavern.stop();
@@ -158,6 +161,30 @@ export class SelectScreen {
     this.slamming = false;
     cancelAnimationFrame(this.raf);
     this.raf = 0;
+  }
+
+  /**
+   * Burn the screen away over the game (which is already running under it), from the token, then hide. Taps go
+   * through to the game meanwhile, and any tap or key finishes it at once (`skipWipe`).
+   */
+  burnOut(): void {
+    if (!this.visible || this.wipe) return;
+    this.root.style.pointerEvents = 'none';
+    this.wipe = burnAway(this.root, this.cur.color, { x: 0.5, y: 0.62 }, () => {
+      this.wipe = null;
+      this.root.style.removeProperty('pointer-events');
+      this.hide();
+    }, reducedMotion());
+  }
+
+  skipWipe(): void { this.wipe?.skip(); }
+
+  /** The picked card's pixel face (the source of the face flight into the apron), with its on-screen rect. */
+  faceSource(): { canvas: HTMLCanvasElement; rect: DOMRect } | null {
+    const b = $('sel-cards').querySelector(`.card[data-id="${this.cur.id}"] canvas.px`) as HTMLCanvasElement | null;
+    if (!b) return null;
+    const rect = b.getBoundingClientRect();
+    return rect.width > 0 ? { canvas: b, rect } : null;
   }
 
   /** The screen's own frame loop: portrait light (<= 30 fps), card faces, parallax, the DMD caret, typing, slam. */
