@@ -68,7 +68,19 @@ export const visualConfig = {
    * setting switches between the two), `farGap` = min. gap under the backglass (units) when the table is fitted;
    * ACES tone mapping `exposure`, environment-map strength `env`, key `key` + `ambient` light, chrome `ballRoughness`.
    */
-  three: { fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 2.4, ambient: 0.4, ballRoughness: 0.08, parts: true },
+  three: {
+    fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 2.4, ambient: 0.4, ballRoughness: 0.08, parts: true,
+    /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
+    shadows: true, shadowMap: 2048, shadowOpacity: 0.6,
+    /** Point-light intensities (candela-like, decay 2; distances in table units). */
+    lights: { bumper: 160, flasher: 2600, sling: 180, core: 220 },
+    /** The morning sun on the 3D parts (x daylight sunI). */
+    sun: 1.4,
+    /** HDR bloom of the 3D pass (neon, lit domes, LEDs, chrome glints). */
+    bloom: { enabled: true, strength: 0.2, radius: 0, threshold: 0.1, clamp: 4 },
+    /** Rail-crown neon brightness (HDR: above 1 it reads as light). */
+    neon: 1.6,
+  },
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },
 

@@ -140,6 +140,8 @@ export class PixiPinballRenderer implements PinballRenderer {
   /** ThreePinballRenderer draws the hardware in 3D: hide the flat rails, slings, bumper caps, tower, scoop,
    *  flippers, plunger tip and rail neon (their light pools, glows and shadows on the playfield stay). */
   private parts3d = false;
+  /** ThreePinballRenderer casts real shadows: hide the flat bumper / flipper / ball shadow sprites. */
+  private shadows3d = false;
   private railsMesh: Container | null = null;
   private view = { w: 0, h: 0, res: 1 };
   private glass = new Container();
@@ -381,6 +383,11 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateGlass(s);
     this.updateGrade();
     if (this.parts3d) this.hide3dParts();
+    if (this.shadows3d) {
+      for (const v of this.bumpers) v.shadow.visible = false;
+      for (const v of this.flippers) v.shadow.visible = false;
+      for (const v of this.balls) v.shadow.visible = false;
+    }
     if (this.v3on && this.v3rt) {
       // pass 1: the table into the texture (shifted up by the header); pass 2: the stage (mesh, walls, flat hud)
       this.v3neon.tint = hex(pal.primary);
@@ -411,6 +418,7 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   /** Shared-context mode: the 3D renderer now draws the hardware itself. */
   setParts3d(on: boolean): void { this.parts3d = on; }
+  setShadows3d(on: boolean): void { this.shadows3d = on; }
 
   /** Runs after every update step (they re-show some of these each frame). Property writes only. */
   private hide3dParts(): void {
@@ -1901,6 +1909,17 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   /** Canvas size (CSS px) and resolution, for the shared Three renderer. */
   get viewSize(): { readonly w: number; readonly h: number; readonly res: number } { return this.view; }
+
+  /** Renderer-side light state the 3D pass lights its parts with (flasher strobes, white-hot bumper / sling flashes).
+   *  Filled into `out` (no allocation): flashers [x, y, level, colour] x 2, hot levels per bumper / sling slot. */
+  partLights(out: { fl: Float64Array; cap: number[]; sling: number[] }): void {
+    this.flashers.forEach((fl, i) => {
+      const k = i * 4;
+      out.fl[k] = FLASHERS[i].x; out.fl[k + 1] = FLASHERS[i].y; out.fl[k + 2] = fl.v; out.fl[k + 3] = fl.lit.tint as number;
+    });
+    for (let i = 0; i < out.cap.length; i++) out.cap[i] = this.capHot[i] ?? 0;
+    for (let i = 0; i < out.sling.length; i++) out.sling[i] = this.slingHot[i] ?? 0;
+  }
 
   /** The table camera this frame (shake, lock zoom, door cut): world point (x, y) -> canvas units (x * s + x0, y * s + y0). */
   worldXf(out: { s: number; x: number; y: number }): void {

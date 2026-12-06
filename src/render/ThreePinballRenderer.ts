@@ -7,25 +7,37 @@
  *      which is what the PerspectiveMesh does).
  *   2. `between()`: Three draws the 3D parts on top (depth cleared, colour kept): the cabinet walls, the Blender
  *      hardware (TableParts3d: rails, posts, slings, bumpers, tower, scoop, flippers, plunger; Pixi hides its flat
- *      versions once the model is in) and the balls.
+ *      versions once the model is in) and the balls, lit by the game's live lights (bumpers, flasher domes, slings,
+ *      core) and the key light, which casts real shadows onto a shadow-catcher playfield. With bloom on, the pass
+ *      renders into an HDR target, gets an UnrealBloomPass and is composited over the table (premultiplied alpha).
  *   3. Pixi draws the flat backglass / hud / replay overlay over everything.
  *
- * Reads only the RenderSnapshot (plus Pixi's camera transform for shake / lock zoom / the door cut). The canvas
- * box is the same as the other backends, so Input's touch zones are unchanged.
+ * Reads only the RenderSnapshot (plus Pixi's camera transform for shake / lock zoom / the door cut, and its
+ * renderer-side light state: flasher strobes, white-hot flashes). The canvas box is the same as the other backends,
+ * so Input's touch zones are unchanged.
  */
 import {
-  ACESFilmicToneMapping, AmbientLight, BackSide, BoxGeometry, Color, DirectionalLight, EquirectangularReflectionMapping,
-  Group, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PMREMGenerator, PerspectiveCamera, PlaneGeometry,
-  SRGBColorSpace, Scene, SphereGeometry, Texture, Vector3, WebGLRenderer, type Texture as ThreeTexture,
+  ACESFilmicToneMapping, AmbientLight, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
+  EquirectangularReflectionMapping, Group, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  OneFactor, OneMinusSrcAlphaFactor, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
+  SRGBColorSpace, Scene, ShaderMaterial, ShadowMaterial, SphereGeometry, Texture, Vector2, Vector3, WebGLRenderTarget,
+  WebGLRenderer, type Texture as ThreeTexture,
 } from 'three';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { art, onArtLoad } from '../assets';
+import { daylight, type Daylight } from './daylight';
 import { PixiPinballRenderer } from './PixiPinballRenderer';
-import { TableParts3d } from './tableParts3d';
+import { BLOOM_LAYER, TableParts3d } from './tableParts3d';
 import { visualConfig } from './visualConfig';
 import type { PinballRenderer, RenderSnapshot } from './types';
 
 const W = 90, H = 160, HEADER = 27, CANVAS_H = 187;
 const MAX_BALLS = 6;
+/** Point-light pool (fixed: a changing light count recompiles every material): 4 bumpers, 2 flashers, 2 slings, core. */
+const L_BUMPER = 0, L_FLASH = 4, L_SLING = 6, L_CORE = 8, N_LIGHTS = 9;
+
+const hexOf = (c: string): number => parseInt(c.slice(1), 16);
 
 export class ThreePinballRenderer implements PinballRenderer {
   private gl3: WebGLRenderer | null = null;
@@ -39,8 +51,21 @@ export class ThreePinballRenderer implements PinballRenderer {
   /** The Blender hardware (rails, slings, bumpers, tower, scoop, flippers, plunger); loaded on the first frame. */
   private parts = new TableParts3d();
   private partsLoading = false;
+  private lights: PointLight[] = [];
+  private key = new DirectionalLight(0xfff4e8, 1);
+  private sun = new DirectionalLight(0xffffff, 0);
+  private lightIn = { fl: new Float64Array(8), cap: [0, 0, 0, 0], sling: [0, 0] };
+  private day: Daylight = { dawn: 0, top: 0, hor: 0, sun: 0, sunI: 0 };
+  private tmp = new Color();
   private env: ThreeTexture | null = null;
   private panorama = false;
+  private envPending = false;
+  // bloom: the 3D pass in an HDR target, UnrealBloomPass on it, composited over Pixi's table
+  private rt: WebGLRenderTarget | null = null;
+  /** The bloom source: only BLOOM_LAYER (glowing meshes), half resolution, unlit (lights stay on layer 0). */
+  private rtGlow: WebGLRenderTarget | null = null;
+  private bloom: UnrealBloomPass | null = null;
+  private comp: FullScreenQuad | null = null;
   private xf = { s: 1, x: 0, y: 0 };
   private size = { w: 0, h: 0, res: 0 };
   private tilt = true;
@@ -50,6 +75,7 @@ export class ThreePinballRenderer implements PinballRenderer {
   private v = new Vector3();
   private destroyed = false;
   private dt = 0;
+  private time = 0;
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -64,6 +90,8 @@ export class ThreePinballRenderer implements PinballRenderer {
     r.outputColorSpace = SRGBColorSpace;
     r.toneMapping = ACESFilmicToneMapping;
     r.toneMappingExposure = visualConfig.three.exposure;
+    r.shadowMap.enabled = visualConfig.three.shadows;
+    r.shadowMap.type = PCFSoftShadowMap;
     await this.pixi.init({ context: gl, between: () => this.draw3d() });
     this.pixi.setView3d(true);
     this.buildScene(r);
@@ -96,30 +124,39 @@ export class ThreePinballRenderer implements PinballRenderer {
     // Three's equirect has y as the pole and u from atan2(z, x): look up with d' = R d = (d.y, d.z, d.x). Three samples
     // with the TRANSPOSE of the Euler's matrix (WebGLMaterials), so the Euler is built from R^T.
     this.scene.environmentRotation.setFromRotationMatrix(new Matrix4().set(0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1));
-    const useBallEnv = (): void => {
-      const img = art('ball-env');
-      if (!img || !this.gl3 || this.destroyed || this.panorama) return;
-      const t = new Texture(img);
-      t.mapping = EquirectangularReflectionMapping;
-      t.colorSpace = SRGBColorSpace;
-      t.needsUpdate = true;
-      const g = new PMREMGenerator(this.gl3);
-      const env = g.fromEquirectangular(t).texture;
-      g.dispose();
-      t.dispose();
-      this.env?.dispose();
-      this.env = env;
-      this.panorama = true;
-      this.scene.environment = env;
-      this.scene.environmentIntensity = T.env * 2; // stored as sRGB(linear / 2)
-    };
-    useBallEnv();
-    onArtLoad((n) => { if (n === 'ball-env') useBallEnv(); });
+    // built inside draw3d (after resetState): an image-load callback runs between frames, when Three's GL state cache
+    // is stale (Pixi has drawn since), and the PMREM upload then went to the wrong texture binding: black chrome
+    this.envPending = !!art('ball-env');
+    onArtLoad((n) => { if (n === 'ball-env') this.envPending = true; });
 
-    const key = new DirectionalLight(0xfff4e8, T.key);
-    key.position.set(45 - 0.55 * 60, -80 + 0.95 * 60, 90); // light from up-left, like the baked SHADOW offset
+    // key light from up-left (the baked SHADOW offset), in table space so its shadows follow the shake / zoom
+    const key = this.key;
+    key.intensity = T.key;
+    key.position.set(45 - 0.55 * 60, -80 + 0.95 * 60, 90);
     key.target.position.set(45, -80, 0);
-    this.scene.add(key, key.target, new AmbientLight(0x8890b0, T.ambient));
+    key.castShadow = T.shadows;
+    key.shadow.mapSize.set(T.shadowMap, T.shadowMap);
+    const sc = key.shadow.camera;
+    sc.left = -95; sc.right = 95; sc.top = 110; sc.bottom = -110; sc.near = 20; sc.far = 260;
+    key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.04;
+    key.shadow.radius = 3;
+    // the morning sun beyond the backglass (Pixi's part light at (52, -70)): warm, from the far end
+    this.sun.position.set(52, 70, 70);
+    this.sun.target.position.set(45, -80, 0);
+    this.table.add(key, key.target, this.sun, this.sun.target);
+    this.scene.add(new AmbientLight(0x8890b0, T.ambient));
+    for (let i = 0; i < N_LIGHTS; i++) {
+      const p = new PointLight(0xffffff, 0, i >= L_FLASH && i < L_SLING ? 110 : 34, 2);
+      this.lights.push(p);
+      this.table.add(p);
+    }
+
+    // shadow catcher: the playfield is Pixi's texture, so a transparent plane takes the parts' and balls' shadows
+    const catcher = new Mesh(new PlaneGeometry(W + 8, H + 8), new ShadowMaterial({ opacity: T.shadowOpacity, depthWrite: false }));
+    catcher.position.set(W / 2, -H / 2, 0.02);
+    catcher.receiveShadow = true;
+    this.table.add(catcher);
 
     // balls: chrome spheres reflecting the room
     const ballGeo = new SphereGeometry(1, 48, 32);
@@ -127,6 +164,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     for (let i = 0; i < MAX_BALLS; i++) {
       const m = new Mesh(ballGeo, chrome);
       m.visible = false;
+      m.castShadow = true;
       this.balls.push(m);
       this.table.add(m);
     }
@@ -134,23 +172,82 @@ export class ThreePinballRenderer implements PinballRenderer {
     // the cabinet: side walls with a chrome lip and a neon strip, the back panel rising at the far end
     const wallMat = new MeshStandardMaterial({ color: 0x14161f, metalness: 0.7, roughness: 0.45 });
     const lipMat = new MeshStandardMaterial({ color: 0xdfe6f2, metalness: 1, roughness: 0.18 });
-    const neon = new MeshBasicMaterial({ color: new Color(0.35, 1.6, 2.0) });
-    const box = (w: number, d: number, h: number, x: number, y: number, z: number, mat: MeshStandardMaterial | MeshBasicMaterial): void => {
+    const neon = new MeshBasicMaterial({ color: new Color(0.35, 1.6, 2.0), toneMapped: false });
+    const box = (w: number, d: number, h: number, x: number, y: number, z: number, mat: MeshStandardMaterial | MeshBasicMaterial): Mesh => {
       const m = new Mesh(new BoxGeometry(w, d, h), mat);
       m.position.set(x, y, z);
       this.cabinet.add(m);
+      return m;
     };
     const wallH = 9, wallT = 3;
     for (const side of [0, 1]) {
       const x = side ? W + wallT / 2 : -wallT / 2;
       box(wallT, H + 4, wallH, x, -H / 2, wallH / 2, wallMat);                   // the wall
       box(wallT + 0.5, H + 4, 0.7, x, -H / 2, wallH + 0.2, lipMat);               // chrome lip on top
-      box(0.25, H, 0.35, side ? W + 0.15 : -0.15, -H / 2, wallH * 0.62, neon);   // neon strip on the inner face
+      box(0.25, H, 0.35, side ? W + 0.15 : -0.15, -H / 2, wallH * 0.62, neon).layers.enable(BLOOM_LAYER); // neon strip on the inner face
     }
     box(W + 2 * wallT, 3, 30, W / 2, 1.5, 15, wallMat);                           // back panel under the backglass
-    box(W + 2 * wallT, 0.4, 0.4, W / 2, -0.05, 0.6, neon);                        // neon where it meets the playfield
+    box(W + 2 * wallT, 0.4, 0.4, W / 2, -0.05, 0.6, neon).layers.enable(BLOOM_LAYER); // neon where it meets the playfield
     this.table.add(this.parts.root);
     this.scene.add(this.cabinet, this.table);
+
+  }
+
+  /** The Blender panorama as the PMREM environment (see envPending). */
+  private useBallEnv(): void {
+    const img = art('ball-env');
+    if (!img || !this.gl3 || this.destroyed || this.panorama) return;
+    const t = new Texture(img);
+    t.mapping = EquirectangularReflectionMapping;
+    t.colorSpace = SRGBColorSpace;
+    t.needsUpdate = true;
+    const g = new PMREMGenerator(this.gl3);
+    const env = g.fromEquirectangular(t).texture;
+    g.dispose();
+    t.dispose();
+    this.env?.dispose();
+    this.env = env;
+    this.panorama = true;
+    this.scene.environment = env;
+    this.scene.environmentIntensity = visualConfig.three.env * 2; // stored as sRGB(linear / 2)
+  }
+
+  /** Bloom: HDR target (MSAA) -> UnrealBloomPass (its final additive blend keeps the target's alpha, so alpha stays
+   *  the parts' coverage) -> composite over the framebuffer with premultiplied alpha, tone mapped + sRGB. Built on
+   *  the first frame that wants it (it can be switched at runtime). */
+  private ensureBloom(): void {
+    if (this.rt) return;
+    const T = visualConfig.three;
+    this.rt = new WebGLRenderTarget(1, 1, { type: HalfFloatType, samples: 4 });
+    this.rtGlow = new WebGLRenderTarget(1, 1, { type: HalfFloatType });
+    const b = new UnrealBloomPass(new Vector2(1, 1), T.bloom.strength, T.bloom.radius, T.bloom.threshold);
+    // HDR hot spots (the key light's glint on chrome is ~100x white) would bloom across the whole table: clamp the
+    // input, and ease in above the threshold over a wider band than the stock 0.01
+    const hp = b.materialHighPassFilter;
+    hp.fragmentShader = `uniform sampler2D tDiffuse; uniform float luminosityThreshold; uniform float smoothWidth; varying vec2 vUv;
+      void main() {
+        vec3 c = min(texture2D(tDiffuse, vUv).rgb, vec3(${T.bloom.clamp.toFixed(2)}));
+        float a = smoothstep(luminosityThreshold, luminosityThreshold + smoothWidth, dot(c, vec3(0.2126, 0.7152, 0.0722)));
+        gl_FragColor = vec4(c * a, 1.0);
+      }`;
+    hp.needsUpdate = true;
+    (b.highPassUniforms as Record<string, { value: number }>).smoothWidth.value = 0.3;
+    b.blendMaterial.blending = NoBlending; // the glow target ends up holding only the bloom
+    this.bloom = b;
+    this.comp = new FullScreenQuad(new ShaderMaterial({
+      uniforms: { tScene: { value: this.rt.texture }, tBloom: { value: this.rtGlow.texture } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `uniform sampler2D tScene; uniform sampler2D tBloom; varying vec2 vUv;
+        void main() {
+          vec4 c = texture2D(tScene, vUv);
+          gl_FragColor = vec4(max(c.rgb + texture2D(tBloom, vUv).rgb, 0.0), clamp(c.a, 0.0, 1.0));
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthTest: false, depthWrite: false,
+      blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+    }));
+    this.size.w = 0; // size the new targets on this frame
   }
 
   /** Fit the camera: gentle tilt toward the player (or straight down), near edge = the canvas width at its bottom. */
@@ -199,24 +296,69 @@ export class ThreePinballRenderer implements PinballRenderer {
     if (this.destroyed || !this.gl3) return;
     this.snap = s;
     this.dt = dt;
+    this.time += dt;
     this.fit();
     if (!this.partsLoading && visualConfig.three.parts) {
       this.partsLoading = true;
       // until the model is in (or if it fails) Pixi keeps drawing its flat parts
       this.parts.load(s.layout, () => { if (!this.destroyed) this.pixi.setParts3d(true); });
     }
+    this.pixi.setShadows3d(visualConfig.three.shadows && this.parts.ready);
     this.pixi.render(s, dt); // calls draw3d() between its table and hud passes
+  }
+
+  /** The game's live lights on the 3D parts and balls (the flat playfield keeps Pixi's own light pools). */
+  private updateLights(s: RenderSnapshot): void {
+    const T = visualConfig.three.lights, li = this.lightIn, Ls = this.lights, c = this.tmp;
+    this.pixi.partLights(li);
+    for (let i = 0; i < 4; i++) {
+      const p = Ls[L_BUMPER + i], b = s.bumpers[i];
+      if (!b) { p.intensity = 0; continue; }
+      const hot = li.cap[i], lit = Math.max(b.flash, hot);
+      p.position.set(b.x, -b.y, 4);
+      p.color.setHex(hexOf(b.color)).lerp(c.setHex(0xffffff), hot * 0.6);
+      p.intensity = T.bumper * (0.12 + lit);
+    }
+    for (let i = 0; i < 2; i++) {
+      const p = Ls[L_FLASH + i], k = i * 4;
+      p.position.set(li.fl[k], -li.fl[k + 1] - 6, 14);
+      p.color.setHex(li.fl[k + 3]);
+      p.intensity = T.flasher * li.fl[k + 2];
+    }
+    for (let i = 0; i < 2; i++) {
+      const p = Ls[L_SLING + i], sl = s.slings[i];
+      if (!sl) { p.intensity = 0; continue; }
+      p.position.set((sl.face[0].x + sl.face[1].x) / 2 + sl.normal.x * 3, -(sl.face[0].y + sl.face[1].y) / 2 - sl.normal.y * 3, 4);
+      p.color.setHex(hexOf(sl.color));
+      p.intensity = T.sling * Math.max(sl.flash, li.sling[i]);
+    }
+    const core = s.targets.core, p = Ls[L_CORE];
+    const breached = core.progress >= core.hitsPerLock;
+    const flicker = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
+    p.position.set(core.x, -core.y + 2, 6);
+    p.color.setHex(core.flash > 0.3 || !breached ? 0xffffff : 0xff5a2a);
+    p.intensity = T.core * (core.flash + (breached ? 0.5 * flicker : 0));
+    // morning: the key warms toward the sun, and the sun from beyond the backglass rises
+    const d = daylight(s.sky.dawn, this.day);
+    this.key.color.setHex(0xfff4e8).lerp(c.setHex(d.sun), d.sunI * 0.5);
+    this.sun.color.setHex(d.sun);
+    this.sun.intensity = visualConfig.three.sun * d.sunI;
   }
 
   /** Three's pass: called by Pixi after the warped table, before the hud. */
   private draw3d(): void {
     const r = this.gl3, s = this.snap;
     if (!r || !s) return;
+    if (visualConfig.three.bloom.enabled) this.ensureBloom();
     const v = this.pixi.viewSize;
     if (v.w !== this.size.w || v.h !== this.size.h || v.res !== this.size.res) {
       this.size.w = v.w; this.size.h = v.h; this.size.res = v.res;
       r.setPixelRatio(v.res);
       r.setSize(v.w, v.h, false);
+      const pw = Math.round(v.w * v.res), ph = Math.round(v.h * v.res);
+      this.rt?.setSize(pw, ph);
+      this.rtGlow?.setSize(Math.max(1, pw >> 1), Math.max(1, ph >> 1));
+      this.bloom?.setSize(Math.max(1, pw >> 1), Math.max(1, ph >> 1));
     }
     // the table follows Pixi's camera (world -> canvas units, then the header comes off: plane coords)
     this.pixi.worldXf(this.xf);
@@ -225,6 +367,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.table.position.set(f.x, -(f.y - HEADER), 0);
     const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
     this.parts.update(s, pal, this.dt);
+    this.updateLights(s);
     const warping = s.warp.active && !s.warp.swapped;
     for (let i = 0; i < MAX_BALLS; i++) {
       const m = this.balls[i], b = s.balls[i];
@@ -235,8 +378,30 @@ export class ThreePinballRenderer implements PinballRenderer {
       m.position.set(b.x, -b.y, b.radius * k);
     }
     r.resetState();
-    r.clearDepth();
-    r.render(this.scene, this.camera);
+    if (this.envPending) { this.envPending = false; this.useBallEnv(); r.resetState(); }
+    if (this.rt && this.rtGlow && this.bloom && this.comp && visualConfig.three.bloom.enabled) {
+      const B = visualConfig.three.bloom;
+      this.bloom.strength = B.strength; this.bloom.radius = B.radius; this.bloom.threshold = B.threshold;
+      r.setClearColor(0x000000, 0);
+      r.setRenderTarget(this.rt);
+      r.clear(true, true, true);
+      r.render(this.scene, this.camera);
+      // bloom source: only the glowing meshes (no shadow re-render; lights are on layer 0, so lit parts stay dark)
+      const auto = r.shadowMap.autoUpdate;
+      r.shadowMap.autoUpdate = false;
+      this.camera.layers.set(BLOOM_LAYER);
+      r.setRenderTarget(this.rtGlow);
+      r.clear(true, true, true);
+      r.render(this.scene, this.camera);
+      this.camera.layers.set(0);
+      r.shadowMap.autoUpdate = auto;
+      this.bloom.render(r, this.rtGlow, this.rtGlow, this.dt, false); // writeBuffer is unused when not to screen
+      r.setRenderTarget(null);
+      this.comp.render(r);
+    } else {
+      r.clearDepth();
+      r.render(this.scene, this.camera);
+    }
   }
 
   resize(width: number, height: number): void {
@@ -269,6 +434,11 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.scene.traverse((o) => {
       if (o instanceof Mesh) { o.geometry.dispose(); (o.material as MeshStandardMaterial).dispose(); }
     });
+    this.key.shadow.map?.dispose();
+    this.rt?.dispose();
+    this.rtGlow?.dispose();
+    this.bloom?.dispose();
+    this.comp?.dispose();
     this.env?.dispose();
     this.gl3?.dispose();
     this.gl3 = null;

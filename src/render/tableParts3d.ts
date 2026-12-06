@@ -10,20 +10,25 @@
  * `update()` (materials are cloned per instance once; colours are set in place).
  */
 import {
-  AdditiveBlending, BufferGeometry, CatmullRomCurve3, Color, DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial,
+  BufferGeometry, CatmullRomCurve3, Color, CustomBlending, DoubleSide, OneFactor, SrcAlphaFactor, ZeroFactor, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial,
   MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry, SphereGeometry, TorusGeometry, TubeGeometry, Vector3,
   type Material,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Palette } from '../constants';
+import { visualConfig } from './visualConfig';
 import type { RenderSnapshot, TableStaticLayout } from './types';
 
 export const TABLE_MODEL_URL = './models/table.glb';
+/** Meshes that glow (neon, lit domes, LEDs, emissive inserts) are also on this layer: the bloom pass renders only it. */
+export const BLOOM_LAYER = 1;
+const GLOWING = ['BumperDome', 'BumperLed', 'SlingCap', 'Slot', 'CrackEmber', 'CoreInside', 'FlipperRubber'];
 const BUMPER_R = 5.5;
 const MAX_BUMPERS = 4;
 const TOP = 1.7; // the tower's top face (build_hero.py)
 
 const hexOf = (c: string): number => parseInt(c.slice(1), 16);
+export { hexOf };
 /** Is `m` (or a mesh using it) the glTF material called `name`? */
 const named = (m: Material | Material[], name: string): boolean => !Array.isArray(m) && m.name === name;
 
@@ -144,14 +149,14 @@ export class TableParts3d {
       this.leds.push(mat);
     }
     const hull = L.core.hull.map((p) => new Vector3(p.x, -p.y, 0.18));
-    this.outline = new MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+    this.outline = glowMaterial();
     R.add(new Mesh(new TubeGeometry(new CatmullRomCurve3(hull, true, 'catmullrom', 0), hull.length * 8, 0.16, 6, true), this.outline));
 
     this.scoop = node('scoop').clone(true);
     this.scoop.position.set(L.lock.x, -L.lock.y, 0);
     this.turbine = node('turbine').clone(true);
     this.turbine.position.set(L.lock.x, -L.lock.y, -1.1);
-    this.lockRing = new MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+    this.lockRing = glowMaterial();
     const ring = new Mesh(new TorusGeometry(4.3, 0.14, 8, 64), this.lockRing);
     ring.position.set(L.lock.x, -L.lock.y, 0.38);
     R.add(this.scoop, this.turbine, ring);
@@ -167,6 +172,13 @@ export class TableParts3d {
       R.add(o);
       this.flippers.push({ root: o, rubber: mats.get('FlipperRubber')! });
     }
+    // lit (PBR) parts cast and take the key light's shadows; the code-built glows and LEDs don't
+    R.traverse((m) => {
+      if (!(m instanceof Mesh)) return;
+      if (m.material instanceof MeshStandardMaterial) m.castShadow = m.receiveShadow = true;
+      // glows + the depth-only playfield (it still hides what lies under z = 0 in the bloom pass)
+      if (!(m.material instanceof MeshStandardMaterial) || GLOWING.includes(m.material.name)) m.layers.enable(BLOOM_LAYER);
+    });
   }
 
   update(s: RenderSnapshot, pal: Palette, dt: number): void {
@@ -176,7 +188,7 @@ export class TableParts3d {
     const pulse = 0.5 + 0.5 * Math.sin(t * 7);
 
     // neon on the rail crowns (the Pixi tube's flicker, giDip and the morning dim)
-    const neonK = (0.9 + 0.1 * Math.sin(t * 1.7)) * (1 - 0.5 * f.giDip) * (1 - 0.18 * s.sky.dawn) * 1.6;
+    const neonK = (0.9 + 0.1 * Math.sin(t * 1.7)) * (1 - 0.5 * f.giDip) * (1 - 0.18 * s.sky.dawn) * visualConfig.three.neon;
     this.neonMat.color.setHex(hexOf(pal.primary)).multiplyScalar(neonK);
 
     s.slings.forEach((sl, i) => {
@@ -258,6 +270,16 @@ export class TableParts3d {
       (o.material as Material).dispose();
     });
   }
+}
+
+/** Additive glow that leaves alpha alone: in the bloom target alpha is the parts' coverage (the composite over the
+ *  flat table uses it), so a glow must add light without hiding the table under it. Opacity scales the colour. */
+function glowMaterial(): MeshBasicMaterial {
+  const m = new MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, toneMapped: false });
+  m.blending = CustomBlending;
+  m.blendSrc = SrcAlphaFactor; m.blendDst = OneFactor;
+  m.blendSrcAlpha = ZeroFactor; m.blendDstAlpha = OneFactor;
+  return m;
 }
 
 /** A flat ribbon (width w, height z) along every wall polyline, mitred at the joints. */
