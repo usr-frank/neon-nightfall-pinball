@@ -2,6 +2,14 @@
 
 A mobile-first cyberpunk arcade pinball game: Vite + TypeScript + HTML5 Canvas 2D + Rapier2D physics, with Web Audio sound: a recorded SFX pack (13 clips, 160 KB) layered over a full synthesizer that covers every other sound and any clip that fails to load, and a synthwave soundtrack of three seamless loops.
 
+## ▶ Play it now
+
+**<https://usr-frank.github.io/neon-nightfall-pinball/>**: no install, runs in any modern browser (best on a phone held upright, with sound on; on a phone you can also *Add to Home Screen* to install it and play offline). The site is rebuilt from `main` by GitHub Actions on every push.
+
+## Project status
+
+The game is **finished and handed over**: the author has stopped working on it, and anything further is up to the community (forks and pull requests are welcome; the licence is MIT). Known issue: about 4 % of plunges inside the skill-shot band (and low-power plunges on the SOFT spring) clip the tip of the right WWW lane guide and fall back without crossing a lane, so the skill shot can't score; see *Skill shot* in the rules below and [`docs/REUSE.md`](docs/REUSE.md) for what in this repo is reusable elsewhere. `CLAUDE.md` is the full technical spec of the code (architecture, constants, rules, rendering, tests).
+
 ## Play
 
 - **Pick your player:** it's autumn 1998 at the back wall of *The Copper Relay*, a dive bar, and you call "next" with a quarter on the glass. Press the start button to reach the **player select** screen and choose **Marco "Dialtone" Reyes** (ISP night-shift tech, cyan) or **Claire "Static" Moreau** (late-night radio engineer, magenta and amber). Tap a card (or `←` `→` / `A` `D`) to switch; the backdrop, colours and portrait change with the highlighted player. **READ BIO** (or `B`) opens their dossier. Under the cards, the **TAG** box (three letters, `T` to edit) is your arcade tag. It is remembered per player and pre-filled when you enter high-score initials. **DROP QUARTER** (or `Enter`) plays the `P1 · READY?` slam and starts the game. On Game Over, **RESTART** keeps the same player and **CHANGE PLAYER** returns to the select screen. The players are cosmetic: they get their own DMD lines (game start, combo, tilt warning), a `P1` chip on the backglass and a DMD text colour, but the rules, physics and scoring are identical, so every score on the leaderboard is comparable.
