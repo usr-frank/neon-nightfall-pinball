@@ -137,6 +137,10 @@ export class PixiPinballRenderer implements PinballRenderer {
    */
   private ext: { between: () => void } | null = null;
   private extCorners: number[] | null = null;
+  /** ThreePinballRenderer draws the hardware in 3D: hide the flat rails, slings, bumper caps, tower, scoop,
+   *  flippers, plunger tip and rail neon (their light pools, glows and shadows on the playfield stay). */
+  private parts3d = false;
+  private railsMesh: Container | null = null;
   private view = { w: 0, h: 0, res: 1 };
   private glass = new Container();
   private bloom: AdvancedBloomFilter | null = null;
@@ -376,6 +380,7 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.updateSurface(s, pal);
     this.updateGlass(s);
     this.updateGrade();
+    if (this.parts3d) this.hide3dParts();
     if (this.v3on && this.v3rt) {
       // pass 1: the table into the texture (shifted up by the header); pass 2: the stage (mesh, walls, flat hud)
       this.v3neon.tint = hex(pal.primary);
@@ -402,6 +407,29 @@ export class PixiPinballRenderer implements PinballRenderer {
     a.overclock = s.feedback.overclock;
     a.giDip = s.feedback.giDip;
     this.ambient?.draw(a, dt, s.sky.dawn);
+  }
+
+  /** Shared-context mode: the 3D renderer now draws the hardware itself. */
+  setParts3d(on: boolean): void { this.parts3d = on; }
+
+  /** Runs after every update step (they re-show some of these each frame). Property writes only. */
+  private hide3dParts(): void {
+    if (!this.built) return;
+    this.railsGfx!.visible = false;
+    if (this.railsMesh) this.railsMesh.visible = false;
+    this.tubes.visible = this.tubeCore.visible = false;
+    for (const v of this.slings) v.face.visible = v.band.visible = v.flash.visible = v.stripes.visible = false;
+    for (const v of this.bumpers) v.capOff.visible = v.capOn.visible = v.label.visible = v.ring.visible = v.hot.visible = v.glow.visible = false;
+    for (const v of this.flippers) v.body.visible = v.ring.visible = v.bodyArt.visible = v.ringArt.visible = false;
+    const c = this.core;
+    c.body.visible = c.outline.visible = false;
+    for (const g of c.cracks) g.visible = false;
+    for (const g of c.leds) g.visible = false;
+    this.lock.body.visible = this.lock.turbine.visible = this.lock.ring.visible = false;
+    this.plunger.rod.visible = false;
+    const hp = this.heroParts, hg = this.heroGlow;
+    if (hp) hp.core.mesh.visible = hp.scoop.mesh.visible = hp.turbine.mesh.visible = hp.plunger.mesh.visible = false;
+    if (hg) hg.core.visible = hg.plunger.visible = false;
   }
 
   resize(width: number, height: number): void {
@@ -1150,6 +1178,7 @@ export class PixiPinballRenderer implements PinballRenderer {
       const st = this.layers.structure;
       st.addChildAt(part.mesh, st.getChildIndex(this.railsGfx) + 1);
       this.railsGfx.visible = false;
+      this.railsMesh = part.mesh;
       this.tableParts = lp;
     } catch (e) {
       console.warn('[nnp] baked rails unavailable, keeping the drawn rails', e);

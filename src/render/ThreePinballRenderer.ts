@@ -5,8 +5,9 @@
  *      draws it as a PerspectiveMesh whose corners are the projection of the table rectangle by Three's camera, so
  *      the flat art lies exactly on the z = 0 plane Three sees (a plane under a perspective camera is a homography,
  *      which is what the PerspectiveMesh does).
- *   2. `between()`: Three draws the 3D parts on top (depth cleared, colour kept): the cabinet walls and the balls
- *      (later phases: rails, posts, bumpers, slings, tower, scoop, flippers, plunger).
+ *   2. `between()`: Three draws the 3D parts on top (depth cleared, colour kept): the cabinet walls, the Blender
+ *      hardware (TableParts3d: rails, posts, slings, bumpers, tower, scoop, flippers, plunger; Pixi hides its flat
+ *      versions once the model is in) and the balls.
  *   3. Pixi draws the flat backglass / hud / replay overlay over everything.
  *
  * Reads only the RenderSnapshot (plus Pixi's camera transform for shake / lock zoom / the door cut). The canvas
@@ -19,6 +20,7 @@ import {
 } from 'three';
 import { art, onArtLoad } from '../assets';
 import { PixiPinballRenderer } from './PixiPinballRenderer';
+import { TableParts3d } from './tableParts3d';
 import { visualConfig } from './visualConfig';
 import type { PinballRenderer, RenderSnapshot } from './types';
 
@@ -34,6 +36,9 @@ export class ThreePinballRenderer implements PinballRenderer {
   private table = new Group();
   private cabinet = new Group();
   private balls: Mesh[] = [];
+  /** The Blender hardware (rails, slings, bumpers, tower, scoop, flippers, plunger); loaded on the first frame. */
+  private parts = new TableParts3d();
+  private partsLoading = false;
   private env: ThreeTexture | null = null;
   private panorama = false;
   private xf = { s: 1, x: 0, y: 0 };
@@ -44,6 +49,7 @@ export class ThreePinballRenderer implements PinballRenderer {
   private corners = [0, 0, 0, 0, 0, 0, 0, 0];
   private v = new Vector3();
   private destroyed = false;
+  private dt = 0;
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -143,6 +149,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     }
     box(W + 2 * wallT, 3, 30, W / 2, 1.5, 15, wallMat);                           // back panel under the backglass
     box(W + 2 * wallT, 0.4, 0.4, W / 2, -0.05, 0.6, neon);                        // neon where it meets the playfield
+    this.table.add(this.parts.root);
     this.scene.add(this.cabinet, this.table);
   }
 
@@ -191,7 +198,13 @@ export class ThreePinballRenderer implements PinballRenderer {
   render(s: RenderSnapshot, dt: number): void {
     if (this.destroyed || !this.gl3) return;
     this.snap = s;
+    this.dt = dt;
     this.fit();
+    if (!this.partsLoading && visualConfig.three.parts) {
+      this.partsLoading = true;
+      // until the model is in (or if it fails) Pixi keeps drawing its flat parts
+      this.parts.load(s.layout, () => { if (!this.destroyed) this.pixi.setParts3d(true); });
+    }
     this.pixi.render(s, dt); // calls draw3d() between its table and hud passes
   }
 
@@ -210,6 +223,8 @@ export class ThreePinballRenderer implements PinballRenderer {
     const f = this.xf;
     this.table.scale.setScalar(f.s);
     this.table.position.set(f.x, -(f.y - HEADER), 0);
+    const pal = visualConfig.palette.zones[s.zone] ?? visualConfig.palette.zones[0];
+    this.parts.update(s, pal, this.dt);
     const warping = s.warp.active && !s.warp.swapped;
     for (let i = 0; i < MAX_BALLS; i++) {
       const m = this.balls[i], b = s.balls[i];
@@ -250,6 +265,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.pixi.destroy();
+    this.parts.dispose();
     this.scene.traverse((o) => {
       if (o instanceof Mesh) { o.geometry.dispose(); (o.material as MeshStandardMaterial).dispose(); }
     });

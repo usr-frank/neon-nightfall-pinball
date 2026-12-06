@@ -1,0 +1,287 @@
+/**
+ * The table hardware as real 3D models for ThreePinballRenderer: rails + posts, slings, pop bumpers, the core tower
+ * (4 damage stages), the memory scoop + turbine, the flippers and the plunger tip, all from `public/models/table.glb`
+ * (assets/blender/build_glb.py), plus the parts drawn in code here: the neon strip on every rail crown, the core's
+ * LEDs and shot outline, the scoop's LED ring, and an invisible depth-only playfield with a hole over the scoop (so the
+ * bore and anything below z = 0 is hidden by the table, except inside the hole).
+ *
+ * Frame: the renderer's table group (x right, y = -game y, z out of the playfield, 1 unit = 1 world unit), which is
+ * also the glTF's frame (exported without the y-up conversion). Reads only the RenderSnapshot; no allocation in
+ * `update()` (materials are cloned per instance once; colours are set in place).
+ */
+import {
+  AdditiveBlending, BufferGeometry, CatmullRomCurve3, Color, DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial,
+  MeshStandardMaterial, Object3D, Path, Shape, ShapeGeometry, SphereGeometry, TorusGeometry, TubeGeometry, Vector3,
+  type Material,
+} from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { Palette } from '../constants';
+import type { RenderSnapshot, TableStaticLayout } from './types';
+
+export const TABLE_MODEL_URL = './models/table.glb';
+const BUMPER_R = 5.5;
+const MAX_BUMPERS = 4;
+const TOP = 1.7; // the tower's top face (build_hero.py)
+
+const hexOf = (c: string): number => parseInt(c.slice(1), 16);
+/** Is `m` (or a mesh using it) the glTF material called `name`? */
+const named = (m: Material | Material[], name: string): boolean => !Array.isArray(m) && m.name === name;
+
+interface Bumper3d { root: Object3D; dome: MeshStandardMaterial; led: MeshStandardMaterial }
+
+export class TableParts3d {
+  readonly root = new Group();
+  ready = false;
+  private failed = false;
+  private rails: Object3D | null = null;
+  private neon: Mesh | null = null;
+  private neonMat = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false, side: DoubleSide });
+  private slings: { body: Object3D; band: Object3D; cap: MeshStandardMaterial }[] = [];
+  private bumpers: Bumper3d[] = [];
+  private cores: Object3D[] = [];
+  private coreStage = -1;
+  private ember: MeshStandardMaterial[] = [];
+  private coreInside: MeshStandardMaterial[] = [];
+  private leds: MeshBasicMaterial[] = [];
+  private outline: MeshBasicMaterial | null = null;
+  private scoop: Object3D | null = null;
+  private turbine: Object3D | null = null;
+  private lockRing: MeshBasicMaterial | null = null;
+  private plunger: Object3D | null = null;
+  private slot: MeshStandardMaterial | null = null;
+  private flippers: { root: Object3D; rubber: MeshStandardMaterial }[] = [];
+  private spin = 0;
+  private t = 0;
+  private c = new Color();
+
+  /** Load the model and build the parts for this layout (call once; `ready` flips when it is in). */
+  load(L: TableStaticLayout, onReady: () => void): void {
+    new GLTFLoader().load(TABLE_MODEL_URL, (gltf) => {
+      try {
+        this.build(L, gltf.scene);
+        this.ready = true;
+        onReady();
+      } catch (e) {
+        this.failed = true;
+        console.warn('[nnp] 3D table parts unavailable, keeping the flat ones', e);
+      }
+    }, undefined, (e) => {
+      this.failed = true;
+      console.warn('[nnp] table model failed to load, keeping the flat parts', e);
+    });
+  }
+
+  get unavailable(): boolean { return this.failed; }
+
+  private build(L: TableStaticLayout, scene: Object3D): void {
+    const node = (name: string): Object3D => {
+      const o = scene.getObjectByName(name);
+      if (!o) throw new Error(`table.glb: missing node ${name}`);
+      return o;
+    };
+    /** Clone a node with its own copies of the named materials (so instances can be tinted apart). */
+    const instance = (name: string, own: string[]): { o: Object3D; mats: Map<string, MeshStandardMaterial> } => {
+      const o = node(name).clone(true);
+      const mats = new Map<string, MeshStandardMaterial>();
+      o.traverse((m) => {
+        if (!(m instanceof Mesh)) return;
+        const mm = m.material as MeshStandardMaterial;
+        if (own.includes(mm.name)) {
+          const c = mats.get(mm.name) ?? (mm.clone() as MeshStandardMaterial);
+          mats.set(mm.name, c);
+          m.material = c;
+        }
+      });
+      return { o, mats };
+    };
+    const R = this.root;
+
+    // depth-only playfield: hides everything under z = 0 except through the scoop's bore
+    const field = new Shape().moveTo(-4, 4).lineTo(L.width + 4, 4).lineTo(L.width + 4, -L.height - 4).lineTo(-4, -L.height - 4).closePath();
+    field.holes.push(new Path().absarc(L.lock.x, -L.lock.y, 4.45, 0, Math.PI * 2, true));
+    const depth = new Mesh(new ShapeGeometry(field, 48), new MeshBasicMaterial({ colorWrite: false }));
+    depth.renderOrder = -1;
+    R.add(depth);
+
+    this.rails = node('rails').clone(true);
+    R.add(this.rails);
+    this.neon = new Mesh(neonStrip(L, 0.42, 1.42), this.neonMat);
+    R.add(this.neon);
+
+    L.slings.forEach((_, i) => {
+      const { o, mats } = instance(`sling${i}`, ['SlingCap']);
+      const band = node(`slingband${i}`).clone(true);
+      R.add(o, band);
+      this.slings.push({ body: o, band, cap: mats.get('SlingCap')! });
+    });
+
+    for (let i = 0; i < MAX_BUMPERS; i++) {
+      const { o, mats } = instance('bumper', ['BumperDome', 'BumperLed']);
+      o.visible = false;
+      R.add(o);
+      this.bumpers.push({ root: o, dome: mats.get('BumperDome')!, led: mats.get('BumperLed')! });
+    }
+
+    for (let k = 0; k < 4; k++) {
+      const o = node(`core${k}`).clone(true);
+      o.position.set(L.core.x, -L.core.y, 0);
+      o.visible = false;
+      o.traverse((m) => {
+        if (!(m instanceof Mesh)) return;
+        if (named(m.material, 'CrackEmber') && !this.ember.includes(m.material)) this.ember.push(m.material);
+        if (named(m.material, 'CoreInside') && !this.coreInside.includes(m.material)) this.coreInside.push(m.material);
+      });
+      R.add(o);
+      this.cores.push(o);
+    }
+    const ledGeo = new SphereGeometry(0.4, 16, 8);
+    for (let i = 0; i < 3; i++) {
+      const mat = new MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+      const m = new Mesh(ledGeo, mat);
+      m.scale.z = 0.5;
+      m.position.set(L.core.x - 3.9, -(L.core.y + 0.6 + 1.3 * i), TOP + 0.05);
+      R.add(m);
+      this.leds.push(mat);
+    }
+    const hull = L.core.hull.map((p) => new Vector3(p.x, -p.y, 0.18));
+    this.outline = new MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+    R.add(new Mesh(new TubeGeometry(new CatmullRomCurve3(hull, true, 'catmullrom', 0), hull.length * 8, 0.16, 6, true), this.outline));
+
+    this.scoop = node('scoop').clone(true);
+    this.scoop.position.set(L.lock.x, -L.lock.y, 0);
+    this.turbine = node('turbine').clone(true);
+    this.turbine.position.set(L.lock.x, -L.lock.y, -1.1);
+    this.lockRing = new MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: AdditiveBlending, depthWrite: false, toneMapped: false });
+    const ring = new Mesh(new TorusGeometry(4.3, 0.14, 8, 64), this.lockRing);
+    ring.position.set(L.lock.x, -L.lock.y, 0.38);
+    R.add(this.scoop, this.turbine, ring);
+
+    const pl = instance('plunger', ['Slot']);
+    this.plunger = pl.o;
+    this.slot = pl.mats.get('Slot')!;
+    R.add(this.plunger);
+
+    for (const f of L.flippers) {
+      const { o, mats } = instance('flipper', ['FlipperRubber']);
+      o.scale.set(f.length / 18, f.radius / 1.4, 1);
+      R.add(o);
+      this.flippers.push({ root: o, rubber: mats.get('FlipperRubber')! });
+    }
+  }
+
+  update(s: RenderSnapshot, pal: Palette, dt: number): void {
+    if (!this.ready) return;
+    this.t += dt;
+    const t = this.t, c = this.c, f = s.feedback;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 7);
+
+    // neon on the rail crowns (the Pixi tube's flicker, giDip and the morning dim)
+    const neonK = (0.9 + 0.1 * Math.sin(t * 1.7)) * (1 - 0.5 * f.giDip) * (1 - 0.18 * s.sky.dawn) * 1.6;
+    this.neonMat.color.setHex(hexOf(pal.primary)).multiplyScalar(neonK);
+
+    s.slings.forEach((sl, i) => {
+      const v = this.slings[i];
+      if (!v) return;
+      v.band.position.set(-sl.normal.x * sl.flash * 0.7, sl.normal.y * sl.flash * 0.7, 0);
+      v.cap.emissive.setHex(hexOf(sl.color)).lerp(c.setHex(0xffffff), sl.flash * 0.5);
+      v.cap.emissiveIntensity = 0.12 + 1.6 * sl.flash;
+    });
+
+    for (let i = 0; i < MAX_BUMPERS; i++) {
+      const v = this.bumpers[i], b = s.bumpers[i];
+      v.root.visible = !!b;
+      if (!b) continue;
+      const k = b.r / BUMPER_R;
+      v.root.position.set(b.x, -b.y, -0.3 * b.coil);
+      v.root.scale.set(k, k, k);
+      v.dome.emissive.setHex(hexOf(b.color)).lerp(c.setHex(0xffffff), Math.max(0, b.flash - 0.5));
+      v.dome.emissiveIntensity = 0.42 + 1.8 * b.flash;
+      v.led.emissive.setHex(hexOf(b.color)).lerp(c.setHex(0xffffff), b.flash * 0.7);
+      v.led.emissiveIntensity = 1.4 + 2.5 * b.flash;
+    }
+
+    const core = s.targets.core;
+    const stage = Math.max(0, Math.min(3, core.progress >= core.hitsPerLock ? 3 : core.progress));
+    if (stage !== this.coreStage) {
+      this.coreStage = stage;
+      this.cores.forEach((o, i) => { o.visible = i === stage; });
+    }
+    const flicker = 0.75 + 0.25 * Math.sin(t * 23) * Math.sin(t * 7.3);
+    for (const m of this.ember) m.emissiveIntensity = 2.2 * flicker + 2 * core.flash;
+    for (const m of this.coreInside) m.emissiveIntensity = 1.6 * flicker * (0.8 + 0.2 * Math.sin(t * 6));
+    const ledCol = hexOf(core.progress >= 2 ? '#ff3b5c' : core.progress >= 1 ? '#ffb000' : pal.accent);
+    this.leds.forEach((m, i) => {
+      const on = i < core.progress || Math.sin(t * 4 + i) > 0.6;
+      m.color.setHex(ledCol).multiplyScalar(on ? 2 : 0.35);
+    });
+    let shotCol = pal.primary;
+    if (f.shots.CORE !== 'none') for (const l of s.lamps) if (l.id === 'shot-CORE') { shotCol = l.color; break; }
+    if (this.outline) {
+      this.outline.color.setHex(hexOf(core.progress >= 2 ? '#ff3b5c' : shotCol));
+      this.outline.opacity = Math.min(1, 0.3 + 0.7 * core.flash + (f.shots.CORE !== 'none' ? 0.35 * pulse : 0));
+    }
+
+    const lk = s.targets.lock;
+    this.spin -= dt * (lk.holding ? 22 : lk.lit ? 6 : 1.2);
+    if (this.turbine) this.turbine.rotation.z = this.spin;
+    if (this.lockRing) {
+      let col = pal.primary;
+      if (lk.lit) col = pal.accent;
+      else if (f.shots.RO !== 'none') for (const l of s.lamps) if (l.id === 'shot-RO') { col = l.color; break; }
+      this.lockRing.color.setHex(hexOf(col)).multiplyScalar(1.5);
+      this.lockRing.opacity = lk.lit || f.shots.RO !== 'none' ? 0.55 + 0.45 * pulse : 0.25;
+    }
+
+    const L = s.layout, pg = s.targets.plunger;
+    if (this.plunger) this.plunger.position.set(L.plunger.x, -(L.plunger.restTop + pg.pull + L.plunger.halfH), 0.7);
+    if (this.slot) {
+      this.slot.emissive.setHex(hexOf(pal.secondary));
+      this.slot.emissiveIntensity = 0.3 + 2.2 * pg.charge;
+    }
+
+    s.flippers.forEach((fl, i) => {
+      const v = this.flippers[i];
+      if (!v) return;
+      v.root.position.set(fl.x, -fl.y, 0);
+      v.root.rotation.z = -fl.angle;
+      const col = fl.isPressed ? 0xffffff : hexOf(pal.primary);
+      v.rubber.color.setHex(col);
+      v.rubber.emissive.setHex(col);
+      v.rubber.emissiveIntensity = fl.isPressed ? 0.9 : 0.45;
+    });
+  }
+
+  dispose(): void {
+    this.root.traverse((o) => {
+      if (!(o instanceof Mesh)) return;
+      o.geometry.dispose();
+      (o.material as Material).dispose();
+    });
+  }
+}
+
+/** A flat ribbon (width w, height z) along every wall polyline, mitred at the joints. */
+function neonStrip(L: TableStaticLayout, w: number, z: number): BufferGeometry {
+  const pos: number[] = [], idx: number[] = [];
+  for (const line of L.walls) {
+    const pts = line.filter((p, i) => i === 0 || Math.hypot(p.x - line[i - 1].x, p.y - line[i - 1].y) > 1e-3);
+    const base = pos.length / 3;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[i], d = pts[Math.min(pts.length - 1, i + 1)];
+      // averaged segment direction (table y down -> plane y up)
+      let tx = d.x - a.x, ty = -(d.y - a.y);
+      const ln = Math.hypot(tx, ty) || 1;
+      tx /= ln; ty /= ln;
+      const nx = -ty * (w / 2), ny = tx * (w / 2);
+      pos.push(b.x + nx, -b.y + ny, z, b.x - nx, -b.y - ny, z);
+      if (i > 0) {
+        const k = base + (i - 1) * 2;
+        idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+      }
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}

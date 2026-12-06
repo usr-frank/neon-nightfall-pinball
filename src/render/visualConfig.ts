@@ -68,7 +68,7 @@ export const visualConfig = {
    * setting switches between the two), `farGap` = min. gap under the backglass (units) when the table is fitted;
    * ACES tone mapping `exposure`, environment-map strength `env`, key `key` + `ambient` light, chrome `ballRoughness`.
    */
-  three: { fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 1.6, ambient: 0.25, ballRoughness: 0.08 },
+  three: { fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 2.4, ambient: 0.4, ballRoughness: 0.08, parts: true },
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },
 

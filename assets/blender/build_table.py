@@ -197,4 +197,5 @@ def main():
     shutil.rmtree(TMP, ignore_errors=True)
 
 
-main()
+if __name__ == '__main__':  # build_glb.py imports the rail / post helpers
+    main()
