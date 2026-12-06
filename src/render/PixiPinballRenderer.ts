@@ -240,6 +240,10 @@ export class PixiPinballRenderer implements PinballRenderer {
   private reducedMotion = false;
   private waves: Wave[] = [];
   private attractT = 0;
+  private patOn = false;
+  private patT = 0;
+  private patIdx = 0;
+  private patCol = 0x19f0ff;
   private attractN = 0;
   private bloomPulse = 0;
   private lastMult = -1;
@@ -279,7 +283,7 @@ export class PixiPinballRenderer implements PinballRenderer {
   // instant replay overlay (hud, unshaken)
   private rp!: {
     root: Container; fade: Graphics; band: Graphics; bar: Graphics; dot: Graphics; track: Graphics;
-    count: Text; countVal: string; slow: Text; title: Text; titleVal: string; skip: Text;
+    count: Text; countVal: string; slow: Text; title: Text; titleVal: string; skip: Text; label: Text; labelVal: string;
   };
   // table-space layers: the status bar (under flippers and balls) and score popups (world space)
   private apronLayer = new Container();
@@ -1827,14 +1831,15 @@ export class PixiPinballRenderer implements PinballRenderer {
     const bar = new Graphics().rect(0, 0, 1, 0.3).fill({ color: 0xff3b30 });
     bar.position.set(0, HDR + 8.3);
     const dot = new Graphics().circle(3.2, HDR + 2.4, 0.95).fill({ color: 0xff2a2a });
-    const label = text('INSTANT REPLAY', 1.7, '#ff6a6a', 0); label.position.set(5, HDR + 2.45);
+    const label = text('INSTANT REPLAY', 1.7, '#ffffff', 0); label.position.set(5, HDR + 2.45);
+    label.tint = 0xff6a6a;
     const count = text('', 1.7, '#ffffff', 1); count.position.set(88, HDR + 2.45);
     const slow = text('SLOW-MO', 1.7, '#5ff8ff', 1); slow.position.set(80, HDR + 2.45);
     const title = text('', 2.7, '#ffe95c'); title.position.set(L.width / 2, HDR + 5.9);
     const skip = text('TAP TO SKIP', 1.15, '#8f9ac4', 1); skip.position.set(88, HDR + 6.3);
     root.addChild(fade, track, band, bar, dot, label, count, slow, title, skip);
     this.hud.addChild(root);
-    this.rp = { root, fade, band, bar, dot, track, count, countVal: '', slow, title, titleVal: '', skip };
+    this.rp = { root, fade, band, bar, dot, track, count, countVal: '', slow, title, titleVal: '', skip, label, labelVal: 'INSTANT REPLAY' };
   }
 
   private updateReplay(s: RenderSnapshot): void {
@@ -1844,10 +1849,19 @@ export class PixiPinballRenderer implements PinballRenderer {
     const HDR = s.layout.header;
     v.fade.alpha = r.fade;
     v.bar.scale.x = s.layout.width * r.progress;
-    v.dot.visible = Math.floor(this.time * 2.4) % 2 === 0;
-    const slowMo = r.speed < 0.9;
+    const attract = r.kind === 'attract';
+    const lv = attract ? (r.label ?? 'HALL OF FAME') : 'INSTANT REPLAY';
+    if (lv !== v.labelVal) {
+      v.labelVal = lv;
+      v.label.text = lv;
+      v.label.tint = attract ? 0x5ff8ff : 0xff6a6a;
+      v.skip.text = attract ? 'TAP TO PLAY' : 'TAP TO SKIP';
+    }
+    v.dot.visible = !attract && Math.floor(this.time * 2.4) % 2 === 0;
+    v.skip.alpha = attract ? 0.6 + 0.4 * Math.sin(this.time * 4) : 1;
+    const slowMo = !attract && r.speed < 0.9;
     v.slow.visible = slowMo && Math.floor(this.time * 3) % 2 === 0;
-    const cv = `${r.index + 1}/${r.count}`;
+    const cv = attract ? '' : `${r.index + 1}/${r.count}`;
     if (cv !== v.countVal) { v.countVal = cv; v.count.text = cv; }
     const tv = r.points > 0 ? `${r.title}  +${r.points.toLocaleString('en-US')}` : r.title;
     if (tv !== v.titleVal) { v.titleVal = tv; v.title.text = tv; }
@@ -2058,6 +2072,20 @@ export class PixiPinballRenderer implements PinballRenderer {
       const k = Math.exp(-(((d - r) / L.width) ** 2)) * (1 - w.t / L.life);
       if (k > lv) { lv = k; color = w.color; }
     }
+    if (this.patOn) { // scripted attract show (menu / game over), on top of the waves
+      const t = this.patT, P = this.patIdx;
+      let k = 0;
+      if (P === 1) { const yb = 172 - ((t * 70) % 200); k = Math.exp(-(((y - yb) / 7) ** 2)); } // sweep up the table
+      else if (P === 2) { const a = Math.atan2(y - 80, x - 40); k = Math.pow(0.5 + 0.5 * Math.cos(a * 3 - t * 5), 6); } // chase round the centre
+      else if (P === 3) { // heartbeat: lub-dub from the centre out
+        const ph = t % 1.1, d = Math.hypot(x - 40, y - 80) / 90;
+        k = (Math.exp(-(((ph - 0.08 - d * 0.25) / 0.07) ** 2)) + 0.7 * Math.exp(-(((ph - 0.34 - d * 0.25) / 0.07) ** 2)));
+      } else if (P === 4) { // sparkle: every lamp twinkles on its own hash
+        const h = Math.sin(Math.floor(t * 7) * 12.9898 + x * 78.233 + y * 37.719) * 43758.5453;
+        k = h - Math.floor(h) > 0.82 ? 1 : 0;
+      }
+      if (k > lv) { lv = Math.min(1, k); color = this.patCol; }
+    }
     WAVE_OUT.lv = lv; WAVE_OUT.color = color;
     return WAVE_OUT;
   }
@@ -2080,8 +2108,13 @@ export class PixiPinballRenderer implements PinballRenderer {
       if (peak && !(e.kind === 'tilt' && !e.nx)) this.kickGrade(peak, e.kind === 'tilt' ? 0xff1e3c : e.kind === 'knock' ? 0xffffff : hex(e.color ?? '#ffffff'));
       if (e.kind === 'jackpot' || e.kind === 'knock') this.wave(e.x, e.y, hex(e.kind === 'knock' ? '#ffffff' : visualConfig.palette.gold), 1);
     }
-    // attract mode: waves from alternating corners in the zone colours
-    if (s.phase === 'menu' || s.phase === 'over') {
+    // attract mode: a script of light shows (corner waves, a sweep, a chase, a heartbeat, a sparkle), ~6 s each
+    this.patOn = (s.phase === 'menu' || s.phase === 'over') && !s.replay;
+    if (this.patOn) {
+      this.patT += this.dt;
+      if (this.patT > 6.2) { this.patT = 0; this.patIdx = (this.patIdx + 1) % 5; this.patCol = hex([pal.primary, pal.secondary, pal.accent, '#ffe95c'][this.patIdx % 4]); }
+    }
+    if ((s.phase === 'menu' || s.phase === 'over') && this.patIdx === 0) {
       this.attractT -= this.dt;
       if (this.attractT <= 0) {
         this.attractT = L.attractEvery;

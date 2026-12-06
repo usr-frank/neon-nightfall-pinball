@@ -29,6 +29,18 @@
   #overlay { position:absolute; z-index:2; display:flex; align-items:center; justify-content:center; text-align:center;
     background:rgba(3,4,10,.75); font-family:"Courier New",monospace; }
   #overlay.hidden { display:none; }
+  /* attract mode: the dialog folds down to its title bar + button at the bottom, the saved game plays behind it */
+  #overlay { transition:background .6s; }
+  #overlay.attract { background:transparent; align-items:flex-end; padding-bottom:3%; box-sizing:border-box; }
+  #overlay.attract #ov-title, #overlay.attract #ov-sub, #overlay.attract #opts { display:none; }
+  #overlay.attract #win { width:70%; animation:fold .45s cubic-bezier(.2,.8,.2,1); }
+  #overlay.attract #body { padding:.6em .6em .7em; }
+  #overlay.attract #ov-btn { white-space:nowrap; padding:.5em 1em; }
+  #overlay.attract #body::before { content:"TAP ANYWHERE FOR THE MENU"; display:block; font-size:.62em; letter-spacing:.1em;
+    color:#000080; margin-bottom:.5em; animation:blink 1.1s steps(2) infinite; }
+  @keyframes fold { from { transform:translateY(-30%) scaleY(1.6); opacity:.4; } to { transform:none; opacity:1; } }
+  @keyframes blink { 50% { opacity:.35; } }
+  @media (prefers-reduced-motion: reduce) { #overlay.attract #win, #overlay.attract #body::before { animation:none; } }
   #win { width:84%; background:#c0c0c0; color:#000; border:2px solid; border-color:#fff #404040 #404040 #fff;
     box-shadow:0 0 1.2em #ff2bd6, 0 0 2.4em rgba(25,240,255,.4); }
   #bar { background:linear-gradient(90deg,#000080,#1084d0); color:#fff; font-weight:bold; font-size:.8em;

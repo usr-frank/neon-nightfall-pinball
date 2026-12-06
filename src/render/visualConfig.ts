@@ -113,7 +113,7 @@ export const visualConfig = {
     /** Overhead wireform in 3D: height = visualConfig.wireform h (SHADOW multiples) x heightK, wire radius. */
     wireform: { heightK: 1.6, wire: 0.2 },
     /** Attract mode (menu / game over): the camera sways slowly (amplitudes in degrees, rate in rad/s, ease in s). */
-    sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2 },
+    sway: { yaw: 3.5, pitch: 2.2, rate: 0.23, ease: 1.2, menuPitch: 9, menuZoom: 0.14, menuFocus: { x: 42, y: 60 } },
     /** Instant replays: a cinematic camera (they are not live play): extra tilt and a slow yaw (degrees, rad/s), a
      *  zoom toward the lead ball (1 + zoom), eased in / out over `ease` s. Off with the 3D view off or reduced motion. */
     cine: { tilt: 16, yaw: 9, rate: 0.35, zoom: 0.55, ease: 0.8 },

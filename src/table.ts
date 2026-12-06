@@ -80,6 +80,11 @@ export class Table {
   bumperHits = 0;
   charge = 0;
   plungerPull = 0;
+  /**
+   * The rules' only source of randomness (feed jitter, skill band, nudge wobble, ball search, quip chances). main.ts
+   * seeds it per game so a whole game can be replayed from its seed + input log (src/ghost.ts).
+   */
+  rng: () => number = Math.random;
   /** Spring tension index into PLUNGER.springs (0 SOFT, 1 STD, 2 STIFF); main.ts restores the saved one. */
   spring = 1;
   /** DUAL LINK: s of single-ball play on this ball, s needed for the next one, ball save end, rounds this game. */
@@ -426,7 +431,7 @@ export class Table {
   /** Add a ball to a running game from the scoop feed (multiball release, saves, root re-fires). */
   private addFeedBall(): void {
     const b = this.createBall({ x: LOCK.feed.x, y: LOCK.feed.y });
-    b.body.setLinvel({ x: -(34 + Math.random() * 26), y: 6 + Math.random() * 10 }, true);
+    b.body.setLinvel({ x: -(34 + this.rng() * 26), y: 6 + this.rng() * 10 }, true);
     this.setGate(true);
     this.pushFx({ kind: 'release', x: LOCK.feed.x, y: LOCK.feed.y, nx: -1, ny: 0, color: '#ffffff' });
     this.sfx('release');
@@ -440,7 +445,7 @@ export class Table {
   }
 
   private newSkillBand(): void {
-    const c = 0.38 + Math.random() * 0.52;
+    const c = 0.38 + this.rng() * 0.52;
     this.skillBand = { lo: c - SKILL.bandW / 2, hi: c + SKILL.bandW / 2 };
     this.skillArmed = false;
   }
@@ -646,7 +651,7 @@ export class Table {
       this.skillUntil = this.clock + SKILL.window;
     } else {
       this.skillArmed = false;
-      if (Math.random() < 0.5) this.say('skillMiss', 1);
+      if (this.rng() < 0.5) this.say('skillMiss', 1);
     }
   }
 
@@ -657,7 +662,7 @@ export class Table {
     for (const b of this.balls) {
       if (b.held > 0 || this.inLane(b)) continue;
       const v = b.body.linvel();
-      b.body.setLinvel({ x: v.x + dir * NUDGE.vx + (Math.random() - 0.5) * 4, y: v.y - NUDGE.vy }, true);
+      b.body.setLinvel({ x: v.x + dir * NUDGE.vx + (this.rng() - 0.5) * 4, y: v.y - NUDGE.vy }, true);
     }
     this.shake(dir, -1, 1.1);
     this.sfx('nudge');
@@ -674,7 +679,7 @@ export class Table {
       if (!this.callout('tilt', 'warn', 3, 1.6)) this.showAlert('TILT WARNING', 'warn', 1.6, 3);
       this.sfx('warn');
       this.pushFx({ kind: 'tilt', x: 45, y: 9, nx: 0, ny: 0, color: '#ff2a2a' });
-    } else if (Math.random() < 0.35) this.say('nudge', 1);
+    } else if (this.rng() < 0.35) this.say('nudge', 1);
   }
 
   /** Next spring tension (SOFT -> STD -> STIFF -> SOFT). Only while a ball waits in the lane and nobody is pulling. */
@@ -849,7 +854,7 @@ export class Table {
       if (this.warpTarget === 2) {
         // the door: the ball drops in at the top of the mini table
       } else if (this.warpTarget === 1) {
-        const dir = Math.random() < 0.5 ? -1 : 1;
+        const dir = this.rng() < 0.5 ? -1 : 1;
         this.spawnBall(WARP.entry);
         this.ball.setLinvel({ x: dir * 14, y: 22 }, true);
         this.showAlert('GEOCITIES VOID 2X', 'warp', 2.2, 2);
@@ -1040,7 +1045,7 @@ export class Table {
       if (b.still > GAME.ballSearchAfter) {
         b.still = 0;
         this.ballSearches++;
-        b.body.setLinvel({ x: (Math.random() - 0.5) * 40, y: -60 }, true);
+        b.body.setLinvel({ x: (this.rng() - 0.5) * 40, y: -60 }, true);
         this.showAlert('BALL SEARCH', 'info', 1.4, 1);
         this.sfx('nudge');
       }
@@ -1609,7 +1614,7 @@ export class Table {
     this.zoneMult = DOOR.mult;
     this.spawnBall({ x: DOOR.x0 + DOOR.entry.x, y: DOOR.y0 + DOOR.entry.y });
     this.ball.setGravityScale(DOOR.gravityScale, true);
-    this.ball.setLinvel({ x: (Math.random() < 0.5 ? -1 : 1) * 8, y: 10 }, true);
+    this.ball.setLinvel({ x: (this.rng() < 0.5 ? -1 : 1) * 8, y: 10 }, true);
     this.showAlert(`DOOR GAME ${DOOR.mult}X  ${DOOR.time}S`, 'warp', 2.2, 2);
   }
 

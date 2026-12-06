@@ -460,6 +460,13 @@ export class ThreePinballRenderer implements PinballRenderer {
       this.yaw += C.yaw * kc * Math.sin(this.time * C.rate);
     }
     this.zoom = 1 + C.zoom * kc;
+    // the menu shot: lower and pushed in on the bumpers; starting a game dollies back to the play view (the sway ease)
+    if (k > 0 && kc === 0) {
+      this.pitch += SW.menuPitch * k;
+      this.zoom = 1 + SW.menuZoom * k;
+      this.focus.x = SW.menuFocus.x;
+      this.focus.y = SW.menuFocus.y;
+    }
     this.fit();
     if (!this.partsLoading && visualConfig.three.parts) {
       this.partsLoading = true;

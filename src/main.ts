@@ -11,10 +11,11 @@ import type { PinballRenderer } from './render/types';
 import { visualConfig } from './render/visualConfig';
 import { quipDuration } from './sysop';
 import { Table, type Phase } from './table';
-import { CHARACTERS, profile } from './characters';
+import { CHARACTERS, characterById, profile } from './characters';
 import { SelectScreen } from './select';
 import { ReplayPlayer, ReplayRecorder, type Moment } from './replay';
 import { MotionNudge } from './motion';
+import { DemoBot, GhostPlayer, GhostRecorder, parseGhost, quantDt, seeded } from './ghost';
 
 /** localStorage can throw (Safari private mode, storage disabled): never let that break the game. */
 const store = {
@@ -113,6 +114,14 @@ async function boot(): Promise<void> {
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
   };
   const table = new Table(RAPIER, sfx);
+  // every game is seeded and its inputs logged, so the best one can be replayed in the attract mode (src/ghost.ts)
+  const ghostRec = new GhostRecorder();
+  const startGame = (): void => {
+    const seed = (Math.random() * 4294967296) >>> 0;
+    table.rng = seeded(seed);
+    ghostRec.begin(seed, table.spring);
+    table.start();
+  };
   // Rendering goes through the PinballRenderer contract: the game builds a read-only RenderSnapshot every frame
   // and the backend (Canvas 2D today) draws it. The simulation never sees the renderer.
   const params = new URLSearchParams(location.search);
@@ -164,11 +173,15 @@ async function boot(): Promise<void> {
     (opt3d.parentElement as HTMLElement).style.display = 'none';
   }
   if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion }); // debug hooks (dev server only)
-  input.onNudge = (dir) => { if (!paused) table.nudge(dir); };
+  input.onNudge = (dir) => { if (!paused) { ghostRec.event(dir + 2); table.nudge(dir); } };
   // spring tension: tap the lane (or T / ArrowDown) while a ball waits there; remembered between games
   const savedSpring = store.get('nnp-spring');
   if (savedSpring === '0' || savedSpring === '1' || savedSpring === '2') table.spring = Number(savedSpring);
-  input.onSpring = () => { if (!paused && mode === 'none' && table.cycleSpring()) store.set('nnp-spring', String(table.spring)); };
+  input.onSpring = () => {
+    if (paused || mode !== 'none') return;
+    ghostRec.event(4);
+    if (table.cycleSpring()) store.set('nnp-spring', String(table.spring));
+  };
   if (motionSupported) {
     (optMotion.parentElement as HTMLElement).style.display = '';
     motionWanted = optMotion.checked = store.get('nnp-motion') !== '0';
@@ -189,7 +202,7 @@ async function boot(): Promise<void> {
       const dir = motion.handle(e.acceleration, e.accelerationIncludingGravity, lastMotion, angle);
       // only a ball in play gets nudged; a shake in a menu, while serving, paused or in the replay changes nothing
       if (mode !== 'none' || paused || table.phase !== 'play') { motion.reset(); return; }
-      if (dir !== null) table.nudge(dir);
+      if (dir !== null) { ghostRec.event(dir + 2); table.nudge(dir); }
     });
     if (import.meta.env.DEV) Object.assign(window as any, { __nnpMotionState: () => ({ wanted: motionWanted, on: motionOn, pending: motionPending, last: lastMotion }) });
   }
@@ -270,6 +283,10 @@ async function boot(): Promise<void> {
     store.set('nnp-best', String(best));
     saved = true;
     entering = false;
+    attractLines = dmdLines();
+    // the new entry lands on the backglass with the knocker
+    table.fx.push({ kind: 'knock', x: 45, y: 9, nx: 0, ny: 0, color: '#ffe95c' });
+    sfx('knock');
     show('over');
   };
   sub.addEventListener('click', (e) => {
@@ -299,11 +316,87 @@ async function boot(): Promise<void> {
       summary = null;
       career.beginGame();
       recorder.reset();
-      table.start();
+      startGame();
     },
   });
 
+  // the menu / game-over DMD: start prompt, the top 5, rank, today's mission
+  const dmdLines = (): string[] => {
+    const L = ['PRESS START'];
+    scores.forEach((e, i) => L.push(`${i + 1} ${e.n} ${e.s}`));
+    L.push(`RANK ${career.rank.name}`, `DAILY: ${career.mission.text.toUpperCase()}`, 'DUAL LINK EVERY 60S');
+    return L;
+  };
+  let attractLines = dmdLines();
+
+  // attract mode: after a while on the menu, the dialog folds down and the best saved game (or a demo bot) plays
+  // behind it with the replay camera. Any tap or key brings the menu back.
+  const ATTRACT_AFTER = 8;
+  let idleT = 0;
+  let attractTable: Table | null = null;
+  let attractSnaps: SnapshotBuilder | null = null;
+  let attractN = 0;
+  let attract: {
+    ghost: GhostPlayer | null; bot: DemoBot | null; overlay: { kind: 'attract'; label: string; title: string; points: number; index: number; count: number; progress: number; speed: number; fade: number };
+    acc: number; t: number; endT: number;
+  } | null = null;
+  const startAttract = (): void => {
+    attractTable ??= new Table(RAPIER, () => {});
+    attractSnaps ??= new SnapshotBuilder(attractTable, snapshots.layout);
+    const T = attractTable;
+    const g = parseGhost(store.get('nnp-ghost'));
+    let ghost: GhostPlayer | null = null, bot: DemoBot | null = null;
+    if (g && attractN % 3 !== 2) { try { ghost = new GhostPlayer(g, T); } catch { ghost = null; } } // every third loop: the demo
+    if (!ghost) {
+      const seed = (Math.random() * 4294967296) >>> 0;
+      T.rng = seeded(seed);
+      T.spring = 1;
+      T.start();
+      bot = new DemoBot(seed);
+    }
+    T.player = ghost && g?.player ? profile(characterById(g.player.id), g.player.tag) : profile(CHARACTERS[attractN % CHARACTERS.length], 'CPU');
+    attractN++;
+    attract = {
+      ghost, bot, acc: 0, t: 0, endT: -1,
+      overlay: {
+        kind: 'attract', label: ghost ? 'HALL OF FAME' : 'DEMO GAME', title: ghost ? `${g!.player?.tag ?? '???'}  ${g!.score.toLocaleString('en-US')}` : 'INSERT COIN',
+        points: 0, index: 0, count: 1, progress: 0, speed: 1, fade: 1,
+      },
+    };
+    overlay.classList.add('attract');
+  };
+  const stopAttract = (): void => {
+    idleT = 0;
+    if (!attract) return;
+    attract = null;
+    overlay.classList.remove('attract');
+  };
+  window.addEventListener('pointerdown', stopAttract, true);
+  window.addEventListener('keydown', stopAttract, true);
+  /** One attract frame: step the ghost / bot in real time, fade in and out, loop. Returns the snapshot to draw. */
+  const attractFrame = (dt: number) => {
+    const A = attract!, T = attractTable!;
+    A.t += dt;
+    A.acc += dt;
+    let steps = 0;
+    if (A.ghost) {
+      while (!A.ghost.done && steps < 4 && A.acc >= A.ghost.nextDt) { A.acc -= A.ghost.step(); steps++; }
+    } else {
+      while (A.acc >= 1 / 60 && steps < 4 && T.phase !== 'over') { T.update(1 / 60, A.bot!.next(T, 1 / 60)); A.acc -= 1 / 60; steps++; }
+    }
+    A.acc = Math.min(A.acc, 0.1);
+    const ended = A.ghost ? A.ghost.done : T.phase === 'over';
+    if (ended && A.endT < 0) A.endT = A.t;
+    const o = A.overlay;
+    o.fade = A.endT >= 0 ? Math.min(1, (A.t - A.endT) / 0.6) : Math.max(0, 1 - A.t / 0.6);
+    o.progress = A.ghost ? A.ghost.progress : 0;
+    const snap = attractSnaps!.build(T, A.ghost?.input ?? A.bot!.input, { replay: o, dmdLines: attractLines, dmdForce: true });
+    if (A.endT >= 0 && A.t - A.endT > 0.8) startAttract(); // loop (the next one may be the demo)
+    return snap;
+  };
+
   const show = (m: Mode): void => {
+    if (m === 'menu' || m === 'over') attractLines = dmdLines();
     if (m === 'select') {
       if (mode === 'menu' || mode === 'over') selectFrom = mode;
       mode = m;
@@ -403,6 +496,13 @@ async function boot(): Promise<void> {
 
   table.onPhase = (p: Phase) => {
     if (p === 'over') {
+      // keep the best game as the attract mode's HALL OF FAME replay (seed + inputs, a few tens of KB)
+      const g = ghostRec.finish(table.score, table.player ? { id: table.player.id, tag: table.player.tag } : null);
+      const cur = parseGhost(store.get('nnp-ghost'));
+      if (g && g.score > 0 && (!cur || g.score >= cur.score)) {
+        const j = JSON.stringify(g);
+        if (j.length < 600_000) store.set('nnp-ghost', j);
+      }
       summary = career.endGame(careerStats(true));
       announce.length = 0;
       recorder.finish();
@@ -432,7 +532,7 @@ async function boot(): Promise<void> {
     summary = null;
     career.beginGame();
     recorder.reset();
-    table.start();
+    startGame();
   };
   btn.addEventListener('click', activate);
   window.addEventListener('keydown', (e) => {
@@ -509,19 +609,24 @@ async function boot(): Promise<void> {
           saved = false;
           summary = null;
           recorder.reset();
-          table.start();
+          startGame();
         },
       });
     });
   }
 
   let last = performance.now();
+  let hourAt = -1e9, localHour = 0;
   const frame = (now: number): void => {
     const frameMs = now - last;
     const dt = Math.min(0.05, frameMs / 1000);
     last = now;
     const t0 = performance.now();
-    if (!paused && !visualDebug?.frozen) table.update(dt, input);
+    const dtq = quantDt(dt); // on the saved-replay grid (src/ghost.ts)
+    if (!paused && !visualDebug?.frozen) {
+      table.update(dtq, input);
+      ghostRec.frame(dtq, input, table.score);
+    }
     const live = !paused && (table.phase === 'play' || table.phase === 'serve');
     audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
     audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
@@ -542,7 +647,13 @@ async function boot(): Promise<void> {
     }
     // launch hint in the player's own controls (no "SPACE" on a phone)
     const hint = table.phase === 'serve' && !paused ? (input.touchUI ? 'PULL THE LANE DOWN, LET GO\nTAP IT: SPRING ' : 'HOLD SPACE, RELEASE IN GREEN\nT: SPRING ') + table.springName : '';
-    const snapshot = snapshots.build(table, input, { hint, paused });
+    if (now - hourAt > 1000) { hourAt = now; const d = new Date(); localHour = d.getHours() + d.getMinutes() / 60; }
+    const snapshot = snapshots.build(table, input, { hint, paused, dmdLines: attractLines, localHour });
+    if (mode === 'menu' && !paused && canReplay && !document.hidden) {
+      idleT += dt;
+      if (!attract && idleT > ATTRACT_AFTER) startAttract();
+    } else if (attract) stopAttract();
+    const attractSnap = attract ? attractFrame(dt) : null;
     if (import.meta.env.DEV) (window as any).__nnpLast = snapshot;
     if (!paused && ['serve', 'play', 'drained', 'warp'].includes(table.phase)) {
       recorder.record(snapshot, dt, table.stats as unknown as Record<string, number>);
@@ -556,7 +667,7 @@ async function boot(): Promise<void> {
     if (replayed) {
       renderer.render(replayed.snap, dt);
       for (const c of replayed.sfx) audio.play(c.s as Sfx, c.n);
-    } else renderer.render(snapshot, paused || visualDebug?.hold ? 0 : dt);
+    } else renderer.render(attractSnap ?? snapshot, paused || visualDebug?.hold ? 0 : dt);
     // frame pacing: only frames of real play say anything about the rendering cost
     if (!paused && !document.hidden && table.phase !== 'menu' && table.phase !== 'over') {
       if (governor.sample(performance.now() - t0, dt)) {

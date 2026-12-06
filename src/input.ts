@@ -1,4 +1,5 @@
 import { CANVAS_H, H, HEADER, NUDGE, PLUNGER } from './constants';
+import { quantPull } from './ghost';
 
 type Zone = 'L' | 'R' | 'P' | 'N';
 
@@ -157,7 +158,7 @@ export class Input {
     this.plunger = this.keys.has('Space');
     let pull = -1;
     for (const p of this.pulls.values()) pull = Math.max(pull, p);
-    this.pull = pull;
+    this.pull = quantPull(pull); // on the saved-replay grid (src/ghost.ts)
   }
 
   /** True while the lane zone is touched (touch glow / hint), whether it is pulling or not. */

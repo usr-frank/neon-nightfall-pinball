@@ -361,6 +361,10 @@ export interface ReplayOverlay {
   readonly speed: number;
   /** 0..1 fade to black between clips. */
   readonly fade: number;
+  /** 'attract': the menu's saved best game (or the demo): HALL OF FAME band, TAP TO PLAY, no slow-motion tag. */
+  readonly kind?: 'replay' | 'attract';
+  /** Attract only: the band's label (HALL OF FAME / DEMO GAME). */
+  readonly label?: string;
 }
 
 /** A renderer backend (Canvas 2D now, PixiJS later). The host owns the loop and calls these. */

@@ -12,6 +12,7 @@ import {
 import type { FxEvent, ShotState, Table, TableInput } from '../table';
 import { visualConfig } from './visualConfig';
 import { FaceDirector } from '../face';
+import { quipDuration } from '../sysop';
 import type {
   BallSnapshot, BumperSnapshot, HitEvent, HitKind, LampSnapshot, LampState, RenderSnapshot, SlingSnapshot,
   TableStaticLayout, Vec2,
@@ -140,6 +141,42 @@ function dmdLine(t: Table): RenderSnapshot['dmd']['line'] {
   return o(items[Math.floor(t.clock / 2.4) % items.length], 'idle');
 }
 
+export interface SnapshotOptions {
+  hint?: string;
+  paused?: boolean;
+  /** Overlay to show (the attract mode's HALL OF FAME band; instant replays carry their own). */
+  replay?: RenderSnapshot['replay'];
+  /** Lines the DMD cycles through in the menu / game over when nothing else is on it (top scores, daily mission...). */
+  dmdLines?: readonly string[];
+  /** Show `dmdLines` in any phase, over alerts too (the attract mode's own game must not talk on the DMD). */
+  dmdForce?: boolean;
+  /** The player's local time of day in hours (0..24): the menu's sky follows it. Passed in, so this stays DOM-free. */
+  localHour?: number;
+}
+
+/** Sky (0 night .. 1 morning) for a local hour: night, a dawn 4:30-9, day, a dusk 17-20:30 back through pre-dawn. */
+export function skyAtHour(h: number): number {
+  const ramp = (a: number, b: number) => Math.min(1, Math.max(0, (h - a) / (b - a)));
+  if (h < 12) return h < 6 ? 0.45 * ramp(4.5, 6) : h < 7.5 ? 0.45 + 0.35 * ramp(6, 7.5) : 0.8 + 0.2 * ramp(7.5, 9);
+  return h < 19 ? 1 - 0.55 * ramp(17, 19) : 0.45 * (1 - ramp(19, 20.5));
+}
+
+/** The menu / game-over DMD: the host's attract lines, one every 2.4 s of game clock (alerts still win). */
+function attractLine(t: Table, lines?: readonly string[], force = false): RenderSnapshot['dmd']['line'] | null {
+  if (!lines?.length || (!force && (t.alert || (t.phase !== 'menu' && t.phase !== 'over')))) return null;
+  // each line stays 2.4 s, or as long as its marquee takes to scroll through
+  const dur = (s: string) => Math.max(2.4, s.length * 6 > 106 ? quipDuration(s) : 0);
+  let total = 0;
+  for (const l of lines) total += dur(l);
+  let at = t.clock % total;
+  for (const text of lines) {
+    const d = dur(text);
+    if (at < d) return { text, kind: 'idle', flash: false, scrollT: text.length * 6 > 106 ? at : -1 };
+    at -= d;
+  }
+  return null;
+}
+
 /**
  * Per-frame snapshot factory. Keeps a little history of its own (previous flash levels) to derive `lastHitMs`
  * from the rising edge of each part's flash, so no collision handler had to change.
@@ -162,14 +199,21 @@ export class SnapshotBuilder {
   /** The player's status face (presentation only; never calls Math.random). */
   readonly face = new FaceDirector();
 
-  constructor(table: Table) {
-    this.layout = buildStaticLayout(table);
+  /** `layout`: share another builder's layout (the attract mode's second Table has the same geometry). */
+  constructor(table: Table, layout?: TableStaticLayout) {
+    this.layout = layout ?? buildStaticLayout(table);
   }
 
   /** Advance the night -> morning cycle: chapters per lost ball, a creep during play, eased (game clock only). */
-  private stepSky(phase: string, dt: number, rewound: boolean): void {
+  private stepSky(phase: string, dt: number, rewound: boolean, localHour?: number): void {
     const k = this.sky, S = visualConfig.sky;
-    if (phase === 'menu' || rewound || (k.phase === 'over' && phase !== 'over')) { k.dawn = 0; k.lost = 0; k.ballT = 0; }
+    if (phase === 'menu' && localHour !== undefined) { // the menu's sky follows the player's own clock
+      k.phase = phase; k.lost = 0; k.ballT = 0;
+      k.dawn += (skyAtHour(localHour) - k.dawn) * (1 - Math.exp(-dt / S.ease));
+      if (this.forceDawn !== null) k.dawn = this.forceDawn;
+      return;
+    }
+    if (phase === 'menu' || rewound || (k.phase === 'over' && phase !== 'over') || (k.phase === 'menu' && phase !== 'menu')) { k.dawn = 0; k.lost = 0; k.ballT = 0; }
     if (phase === 'drained' && k.phase !== 'drained') { k.lost++; k.ballT = 0; }
     k.phase = phase;
     if (phase === 'play') k.ballT += dt;
@@ -180,7 +224,7 @@ export class SnapshotBuilder {
     if (this.forceDawn !== null) k.dawn = this.forceDawn;
   }
 
-  build(t: Table, controls: TableInput, opts: { hint?: string; paused?: boolean } = {}): RenderSnapshot {
+  build(t: Table, controls: TableInput, opts: SnapshotOptions = {}): RenderSnapshot {
     const now = t.clock * 1000;
     const pal = ZONES[t.zone].palette;
 
@@ -196,7 +240,7 @@ export class SnapshotBuilder {
       this.bumperHit = this.bumperHit.map(() => -Infinity);
     }
     const skyDt = now >= this.lastNow ? (now - this.lastNow) / 1000 : 0;
-    this.stepSky(t.phase, skyDt, now < this.lastNow);
+    this.stepSky(t.phase, skyDt, now < this.lastNow, opts.localHour);
     this.lastNow = now;
     t.bumpers.forEach((b, i) => {
       if (b.flash > this.prevBumper[i] + 1e-6) this.bumperHit[i] = now;
@@ -300,10 +344,10 @@ export class SnapshotBuilder {
         bank: t.bank,
       },
       dmd: {
-        alert: t.alert ? { text: t.alert.text, kind: t.alert.kind, t: t.alert.t, dur: t.alert.dur, scroll: t.alert.scroll, color: t.alert.color } : null,
+        alert: t.alert && !opts.dmdForce ? { text: t.alert.text, kind: t.alert.kind, t: t.alert.t, dur: t.alert.dur, scroll: t.alert.scroll, color: t.alert.color } : null,
         anim: t.anim ? { kind: t.anim.kind, t: t.anim.t, dur: t.anim.dur, n: t.anim.n } : null,
         player: t.player ? { handle: t.player.handle, tag: t.player.tag, color: t.player.color } : null,
-        line: dmdLine(t),
+        line: attractLine(t, opts.dmdLines, opts.dmdForce) ?? dmdLine(t),
       },
       warp: {
         active: t.phase === 'warp', progress: t.warpProgress, target: t.warpTarget, swapped: t.warpSwapped, message: t.warpMsg,
@@ -324,6 +368,7 @@ export class SnapshotBuilder {
     const faceBalls = t.inDoor
       ? balls.map((b) => ({ ...b, x: (b.x - DOOR.x0) * DOOR.view, y: (b.y - DOOR.y0) * DOOR.view, vy: b.vy * DOOR.view }))
       : balls;
+    if (opts.replay) (snap as { replay?: RenderSnapshot['replay'] }).replay = opts.replay;
     (snap as { face: RenderSnapshot['face'] }).face = this.face.update({
       timeMs: now, phase: t.phase, player: t.player, balls: faceBalls, ballsLeft: t.ballsLeft, tilted: t.tilted,
       tiltWarning: snap.feedback.tiltWarning, tiltLevel: t.tilt, overclock: t.overclock, mode: t.multi,
