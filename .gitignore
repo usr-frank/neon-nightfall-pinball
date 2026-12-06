@@ -159,3 +159,10 @@ vite.config.ts.timestamp-*
 # Blender build scripts
 __pycache__/
 assets/blender/_*_tmp/
+
+# Music projects: renders, reviews and caches are rebuilt by the music skill (only the sources are kept)
+assets/music/*/cache/
+assets/music/*/r[0-9]*/
+assets/music/*/review_*/
+assets/music/*/final/
+assets/music/*/*.mp3
