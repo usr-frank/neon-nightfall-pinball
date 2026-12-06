@@ -81,6 +81,11 @@ export const visualConfig = {
      *  constant wash, `falloff` (> 1 tightens the path-traced 1/r^2 pools toward their lamp: at the flat gains they
      *  washed the whole upper table in the bumper colour), and how much of Pixi's own bumper pools stays while on. */
     baked: { enabled: true, bumper: 0.3, sling: 0.3, flasher: 0.1, core: 0.15, neon: 0.05, falloff: 1.8, pixiPools: 0.3 },
+    /** The cabinet walls' neon strips as long area lights (LTC): streak highlights along the ball and the rails. */
+    areaNeon: 3,
+    /** Auto exposure: the 3D pass darkens by up to `depth` while flashers / big flashes fill the table, easing down in
+     *  `down` s and back up in `up` s, so a strobe still punches instead of flattening everything. */
+    autoExposure: { enabled: true, depth: 0.22, down: 0.25, up: 1.2 },
     reflect: { enabled: true, res: 0.5, strength: 0.4, fresnel: 0.5, blur: 1.5 },
     /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
     shadows: true, shadowMap: 2048, shadowOpacity: 0.6,

@@ -19,10 +19,11 @@
 import {
   ACESFilmicToneMapping, AgXToneMapping, AmbientLight, NeutralToneMapping, type CanvasTexture, type ToneMapping, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
   EquirectangularReflectionMapping, Group, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-  OneFactor, OneMinusSrcAlphaFactor, Plane, SrcAlphaFactor, ZeroFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
+  OneFactor, OneMinusSrcAlphaFactor, Plane, SrcAlphaFactor, ZeroFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight, RectAreaLight,
   SRGBColorSpace, Scene, ShaderMaterial, ShadowMaterial, SphereGeometry, Texture, Vector2, Vector3, WebGLRenderTarget,
   WebGLRenderer, type Texture as ThreeTexture,
 } from 'three';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { art, onArtLoad } from '../assets';
@@ -62,6 +63,10 @@ export class ThreePinballRenderer implements PinballRenderer {
   private day: Daylight = { dawn: 0, top: 0, hor: 0, sun: 0, sunI: 0 };
   private tmp = new Color();
   private white = new Color(0xffffff);
+  /** The two cabinet neon strips as area lights (in the scene root: never hidden, so the light count stays fixed). */
+  private areas: RectAreaLight[] = [];
+  /** Auto exposure multiplier, eased. */
+  private expo = 1;
   private env: ThreeTexture | null = null;
   private panorama = false;
   private envPending = false;
@@ -175,6 +180,15 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.sun.target.position.set(45, -80, 0);
     this.table.add(key, key.target, this.sun, this.sun.target);
     this.scene.add(new AmbientLight(0x8890b0, T.ambient));
+    RectAreaLightUniformsLib.init();
+    for (const side of [0, 1]) {
+      const a = new RectAreaLight(0x3ad8ff, T.areaNeon, H, 0.35);
+      a.position.set(side ? W - 0.1 : 0.1, -H / 2, 9 * 0.62);
+      a.up.set(0, 0, 1);
+      a.lookAt(side ? 0 : W, -H / 2, 9 * 0.62);
+      this.areas.push(a);
+      this.scene.add(a);
+    }
     for (let i = 0; i < N_LIGHTS; i++) {
       const p = new PointLight(0xffffff, 0, i >= L_FLASH && i < L_SLING ? 110 : 34, 2);
       this.lights.push(p);
@@ -542,7 +556,16 @@ export class ThreePinballRenderer implements PinballRenderer {
     }
     const tm = TONE[visualConfig.three.toneMap] ?? NeutralToneMapping;
     if (r.toneMapping !== tm) r.toneMapping = tm; // (a program define: Three recompiles the materials once)
-    r.toneMappingExposure = visualConfig.three.exposure;
+    // auto exposure: how full of light the table is right now (flasher strobes, flashing bumpers, the core, multiball)
+    const AE = visualConfig.three.autoExposure, li = this.lightIn;
+    let act = Math.max(li.fl[2], li.fl[6]) * 0.8 + s.targets.core.flash * 0.4;
+    for (const b of s.bumpers) act += b.flash * 0.12;
+    if (s.balls.length > 1) act += 0.15;
+    const target = AE.enabled ? 1 - AE.depth * Math.min(1, act) : 1;
+    const tau = target < this.expo ? AE.down : AE.up;
+    this.expo += (target - this.expo) * Math.min(1, this.dt / Math.max(0.01, tau));
+    r.toneMappingExposure = visualConfig.three.exposure * this.expo;
+    for (const a of this.areas) a.intensity = low ? 0 : visualConfig.three.areaNeon * (1 - 0.5 * s.feedback.giDip);
     this.updateLights(s);
     this.parts.update(s, pal, this.dt, this.lightIn.fl);
     const warping = s.warp.active && !s.warp.swapped;
