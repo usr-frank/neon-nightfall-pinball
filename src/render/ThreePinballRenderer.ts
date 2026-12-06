@@ -19,7 +19,7 @@
 import {
   ACESFilmicToneMapping, AgXToneMapping, AmbientLight, NeutralToneMapping, type CanvasTexture, type ToneMapping, BackSide, BoxGeometry, Color, CustomBlending, DirectionalLight, NoBlending,
   EquirectangularReflectionMapping, Group, HalfFloatType, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-  OneFactor, OneMinusSrcAlphaFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
+  OneFactor, OneMinusSrcAlphaFactor, Plane, SrcAlphaFactor, ZeroFactor, PCFShadowMap, PCFSoftShadowMap, PMREMGenerator, PerspectiveCamera, PlaneGeometry, PointLight,
   SRGBColorSpace, Scene, ShaderMaterial, ShadowMaterial, SphereGeometry, Texture, Vector2, Vector3, WebGLRenderTarget,
   WebGLRenderer, type Texture as ThreeTexture,
 } from 'three';
@@ -91,6 +91,12 @@ export class ThreePinballRenderer implements PinballRenderer {
   private blades: CanvasTexture[] = [];
   private bladeMats: MeshStandardMaterial[] = [];
   private bladeZone = -1;
+  /** Clear-coat reflection: the table group mirrored (scale z -1) rendered into reflRT, read back in screen space by
+   *  a plane on the playfield. */
+  private reflRT: WebGLRenderTarget | null = null;
+  private reflPlane: Mesh<PlaneGeometry, ShaderMaterial> | null = null;
+  private catcher: Mesh | null = null;
+  private clipBelow = [new Plane(new Vector3(0, 0, -1), 0)];
 
   constructor(private canvas: HTMLCanvasElement, surround: HTMLCanvasElement) {
     this.pixi = new PixiPinballRenderer(canvas, surround);
@@ -173,6 +179,38 @@ export class ThreePinballRenderer implements PinballRenderer {
     catcher.position.set(W / 2, -H / 2, 0.02);
     catcher.receiveShadow = true;
     this.table.add(catcher);
+    this.catcher = catcher;
+
+    // clear-coat reflection plane (see reflect()): additive, keeps the composite's alpha like the other glows
+    const R = T.reflect;
+    this.reflPlane = new Mesh(new PlaneGeometry(W, H), new ShaderMaterial({
+      uniforms: { tRefl: { value: null }, uRes: { value: new Vector2(1, 1) }, uK: { value: R.strength }, uF: { value: R.fresnel }, uBlur: { value: R.blur } },
+      vertexShader: `varying vec3 vN; varying vec3 vV;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * vec3(0.0, 0.0, 1.0));
+          vV = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `uniform sampler2D tRefl; uniform vec2 uRes; uniform float uK; uniform float uF; uniform float uBlur;
+        varying vec3 vN; varying vec3 vV;
+        void main() {
+          vec2 uv = gl_FragCoord.xy / uRes;
+          vec2 d = uBlur / uRes * 2.0;
+          vec3 c = texture2D(tRefl, uv).rgb * 0.36
+            + (texture2D(tRefl, uv + vec2(d.x, 0.0)).rgb + texture2D(tRefl, uv - vec2(d.x, 0.0)).rgb
+             + texture2D(tRefl, uv + vec2(0.0, d.y)).rgb + texture2D(tRefl, uv - vec2(0.0, d.y)).rgb) * 0.16;
+          float f = pow(1.0 - clamp(dot(vN, vV), 0.0, 1.0), 5.0);
+          gl_FragColor = vec4(c * uK * (1.0 + uF * 20.0 * f), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false,
+      blending: CustomBlending, blendSrc: SrcAlphaFactor, blendDst: OneFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+    }));
+    this.reflPlane.position.set(W / 2, -H / 2, 0.03);
+    this.reflPlane.visible = false;
+    this.table.add(this.reflPlane);
 
     // balls: chrome spheres reflecting the room
     const ballGeo = new SphereGeometry(1, 48, 32);
@@ -442,6 +480,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     r.resetState();
     if (low !== this.lowApplied) this.applyLow(r, low); // after resetState: it frees the old shadow map's GL objects
     if (this.envPending) { this.envPending = false; this.useBallEnv(); r.resetState(); }
+    this.reflect(r, low);
     if (this.rt && this.rtGlow && this.bloom && this.comp && bloomOn) {
       const B = visualConfig.three.bloom;
       this.bloom.strength = B.strength; this.bloom.radius = B.radius; this.bloom.threshold = B.threshold;
@@ -467,6 +506,46 @@ export class ThreePinballRenderer implements PinballRenderer {
       r.clearDepth();
       r.render(this.scene, this.camera);
     }
+  }
+
+  /** Clear-coat reflection pass: the table group mirrored in its playfield plane (scale z -> -s: Three flips the
+   *  winding for a negative determinant), clipped to what now lies below the plane (the bore, part undersides and
+   *  anything under z = 0 would otherwise poke up), without the depth-only playfield, the shadow catcher and the
+   *  cabinet, and without shadows (the shadow map is for the real pose). The plane then reads it in screen space. */
+  private reflect(r: WebGLRenderer, low: boolean): void {
+    const R = visualConfig.three.reflect, plane = this.reflPlane;
+    if (!plane) return;
+    const on = R.enabled && !low && this.parts.ready && !(this.snap?.door.active);
+    plane.visible = on;
+    if (!on) return;
+    const pw = Math.max(1, Math.round(this.size.w * this.size.res * R.res)), ph = Math.max(1, Math.round(this.size.h * this.size.res * R.res));
+    if (!this.reflRT) this.reflRT = new WebGLRenderTarget(pw, ph, { type: HalfFloatType });
+    else if (this.reflRT.width !== pw || this.reflRT.height !== ph) this.reflRT.setSize(pw, ph);
+    const u = plane.material.uniforms;
+    u.tRefl.value = this.reflRT.texture;
+    (u.uRes.value as Vector2).set(this.size.w * this.size.res, this.size.h * this.size.res);
+    u.uK.value = R.strength; u.uF.value = R.fresnel; u.uBlur.value = R.blur;
+    const t = this.table, s = t.scale.x;
+    t.scale.z = -s;
+    plane.visible = false;
+    this.cabinet.visible = false;
+    if (this.catcher) this.catcher.visible = false;
+    if (this.parts.depthPlane) this.parts.depthPlane.visible = false;
+    const shadows = r.shadowMap.enabled;
+    r.shadowMap.enabled = false;
+    r.clippingPlanes = this.clipBelow;
+    r.setClearColor(0x000000, 0);
+    r.setRenderTarget(this.reflRT);
+    r.clear(true, true, true);
+    r.render(this.scene, this.camera);
+    r.setRenderTarget(null);
+    r.clippingPlanes = [];
+    r.shadowMap.enabled = shadows;
+    t.scale.z = s;
+    plane.visible = true;
+    this.cabinet.visible = true;
+    if (this.catcher) this.catcher.visible = true;
+    if (this.parts.depthPlane) this.parts.depthPlane.visible = true;
   }
 
   /** Low power: smaller shadow map, plain PCF (one program recompile when it flips), bloom skipped in draw3d. */
@@ -517,6 +596,7 @@ export class ThreePinballRenderer implements PinballRenderer {
     this.key.shadow.map?.dispose();
     this.rt?.dispose();
     this.rtGlow?.dispose();
+    this.reflRT?.dispose();
     this.bloom?.dispose();
     this.comp?.dispose();
     this.env?.dispose();

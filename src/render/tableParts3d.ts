@@ -40,6 +40,8 @@ interface Bumper3d { root: Object3D; dome: MeshStandardMaterial; led: MeshStanda
 
 export class TableParts3d {
   readonly root = new Group();
+  /** The depth-only playfield (hidden for the mirrored reflection pass, where everything lies below z = 0). */
+  depthPlane: Mesh | null = null;
   ready = false;
   private failed = false;
   private rails: Object3D | null = null;
@@ -116,6 +118,7 @@ export class TableParts3d {
     const depth = new Mesh(new ShapeGeometry(field, 48), new MeshBasicMaterial({ colorWrite: false }));
     depth.renderOrder = -1;
     R.add(depth);
+    this.depthPlane = depth;
 
     this.rails = node('rails').clone(true);
     R.add(this.rails);

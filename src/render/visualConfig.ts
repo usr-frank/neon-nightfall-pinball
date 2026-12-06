@@ -75,6 +75,9 @@ export const visualConfig = {
     toneMap: 'neutral' as 'neutral' | 'agx' | 'aces',
     /** Cabinet: printed art blades inside the side walls, a lacquered back panel (env reflection gain). */
     cabinet: { art: true, envGain: 0.3 },
+    /** Clear-coat reflections: the 3D parts and balls mirrored in the playfield (a mirrored render at `res` x the
+     *  canvas, blurred by `blur` texels, added at `strength`, more at grazing angles by `fresnel`). Off in low power. */
+    reflect: { enabled: true, res: 0.5, strength: 0.4, fresnel: 0.5, blur: 1.5 },
     /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
     shadows: true, shadowMap: 2048, shadowOpacity: 0.6,
     /** Point-light intensities (candela-like, decay 2; distances in table units). */
