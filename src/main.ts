@@ -129,7 +129,7 @@ async function boot(): Promise<void> {
   });
   const renderer: PinballRenderer = choice.renderer;
   document.documentElement.dataset.renderer = choice.kind;
-  if (choice.fallback) console.info(`[renderer] Canvas 2D (${choice.fallback})`);
+  if (choice.fallback) console.info(`[renderer] ${choice.kind} (${choice.fallback})`);
   if (import.meta.hot) import.meta.hot.dispose(() => renderer.destroy()); // free the GL context on HMR
   const snapshots = new SnapshotBuilder(table);
   const fit = (): void => renderer.resize(stage.clientWidth, stage.clientHeight);
@@ -150,13 +150,14 @@ async function boot(): Promise<void> {
     renderer.setQuality(governor.scale, governor.lite);
   });
   // replays need the snapshot-only renderer (the Canvas fallback draws the live Table)
-  const canReplay = choice.kind === 'pixi';
+  const canReplay = choice.kind !== 'canvas';
   optReplay.checked = store.get('nnp-replay') !== '0';
   if (!canReplay) (optReplay.parentElement as HTMLElement).style.display = 'none';
   optReplay.addEventListener('change', () => store.set('nnp-replay', optReplay.checked ? '1' : '0'));
   // the tilted 3D view (off by default; Pixi only: the Canvas fallback hides the setting)
   if (renderer.setView3d) {
-    opt3d.checked = store.get('nnp-3d') === '1';
+    const saved3d = store.get('nnp-3d');
+    opt3d.checked = saved3d === null ? choice.kind === 'three' : saved3d === '1'; // the 3D renderer starts tilted
     renderer.setView3d(opt3d.checked);
     opt3d.addEventListener('change', () => { store.set('nnp-3d', opt3d.checked ? '1' : '0'); renderer.setView3d?.(opt3d.checked); });
   } else {
@@ -484,6 +485,12 @@ async function boot(): Promise<void> {
           renderer.render(snap, 0); // draw now so the WebGL buffer is readable in this task
           const res = R.app.renderer.resolution as number;
           const w = R.layers.world;
+          const proj = (renderer as { toScreen?: (x: number, y: number, z?: number) => { x: number; y: number } }).toScreen;
+          if (proj) { // the 3D renderer: project through its camera (balls at their centre height)
+            const to = (x: number, y: number) => { const p = proj.call(renderer, x, y, 2.2); return { x: p.x * res, y: p.y * res }; };
+            const p0 = to(40, 80), p1 = to(50, 80);
+            return { canvas: R.app.canvas as HTMLCanvasElement, pxPerUnit: Math.hypot(p1.x - p0.x, p1.y - p0.y) / 10, toPx: to };
+          }
           const a = w.toGlobal({ x: 0, y: 0 }), b = w.toGlobal({ x: 10, y: 0 });
           return {
             canvas: R.app.canvas as HTMLCanvasElement,

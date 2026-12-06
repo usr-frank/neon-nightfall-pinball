@@ -130,6 +130,14 @@ export class PixiPinballRenderer implements PinballRenderer {
   private v3rt: RenderTexture | null = null;
   private v3xf = new Matrix();
   private hudIndex = -1;
+  /**
+   * Shared-context mode (ThreePinballRenderer): Pixi runs on Three's WebGL2 context, the table is always the warped
+   * 3D view with corners from Three's camera (`setCamera3d`), and each frame goes: table texture -> warped table
+   * (pass 1) -> `between()` (Three draws the 3D parts on top) -> the flat hud (pass 2). Pixi's chrome ball steps aside.
+   */
+  private ext: { between: () => void } | null = null;
+  private extCorners: number[] | null = null;
+  private view = { w: 0, h: 0, res: 1 };
   private glass = new Container();
   private bloom: AdvancedBloomFilter | null = null;
   private screenRect = new Rectangle();
@@ -284,9 +292,11 @@ export class PixiPinballRenderer implements PinballRenderer {
 
   constructor(private gameCanvas: HTMLCanvasElement, private surround: HTMLCanvasElement) {}
 
-  async init(): Promise<void> {
+  async init(shared?: { context: WebGL2RenderingContext; between: () => void }): Promise<void> {
     const res = Math.min(window.devicePixelRatio || 1, visualConfig.bloom.maxDpr);
+    if (shared) this.ext = { between: shared.between };
     await this.app.init({
+      ...(shared ? { context: shared.context } : {}),
       canvas: this.gameCanvas,
       preference: 'webgl',
       antialias: true,
@@ -301,9 +311,10 @@ export class PixiPinballRenderer implements PinballRenderer {
     });
     this.app.ticker?.stop(); // the game loop drives rendering (render(snapshot, dt))
     this.tex = bakeTextures();
-    this.app.stage.addChild(this.cabinet, this.v3root);
+    this.app.stage.addChild(this.cabinet, this.v3root, this.v3hud);
     this.v3root.visible = false;
-    this.v3root.addChild(this.v3walls, this.v3neon, this.v3hud);
+    this.v3hud.visible = false;
+    this.v3root.addChild(this.v3walls, this.v3neon);
     const L = (): Container => new Container();
     this.layers = { world: L(), bg: L(), insert: L(), structure: L(), emissive: L(), ball: L(), overlay: L() };
     const { world } = this.layers;
@@ -371,7 +382,16 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.cabinet.visible = true;
       this.app.renderer.render({ container: this.cabinet, target: this.v3rt, clear: true, clearColor: 0x05060a, transform: this.v3xf });
       this.cabinet.visible = false;
-      this.app.render();
+      if (this.ext) {
+        this.v3hud.visible = false;
+        this.app.render();
+        this.ext.between();
+        this.app.renderer.resetState();
+        this.v3hud.visible = true;
+        this.app.renderer.render({ container: this.v3hud, clear: false });
+      } else {
+        this.app.render();
+      }
     } else {
       this.app.render();
     }
@@ -404,7 +424,9 @@ export class PixiPinballRenderer implements PinballRenderer {
     this.app.stage.filterArea = this.screenRect;
     this.layers.emissive.filterArea = this.screenRect;
     sizeDomOverlays(s);
+    this.view.w = cw; this.view.h = ch; this.view.res = res;
     this.v3root.scale.set(s);
+    this.v3hud.scale.set(s);
     if (this.v3on) this.sizeView3d();
     // the playfield was baked for the stage size at startup: after a big resize / rotation repaint it at the new
     // density (debounced, so dragging a window edge doesn't rebake every frame)
@@ -1831,11 +1853,30 @@ export class PixiPinballRenderer implements PinballRenderer {
       this.v3hud.addChild(this.hud);
       this.sizeView3d();
       this.v3root.visible = true;
+      this.v3hud.visible = true;
     } else {
+      if (this.ext) { this.v3on = true; return; } // shared mode is always the warped view (Three picks the camera)
       overlay.addChildAt(this.hud, Math.min(this.hudIndex < 0 ? overlay.children.length : this.hudIndex, overlay.children.length));
       this.v3root.visible = false;
+      this.v3hud.visible = false;
       this.cabinet.visible = true;
     }
+  }
+
+  /** Shared mode: the table quad's corners (canvas world units: TL, TR, BR, BL) from Three's camera. */
+  setCamera3d(corners: number[]): void {
+    this.extCorners = corners;
+    if (this.v3mesh) this.v3mesh.setCorners(corners[0], corners[1], corners[2], corners[3], corners[4], corners[5], corners[6], corners[7]);
+    this.v3walls.visible = this.v3neon.visible = false;
+  }
+
+  /** Canvas size (CSS px) and resolution, for the shared Three renderer. */
+  get viewSize(): { readonly w: number; readonly h: number; readonly res: number } { return this.view; }
+
+  /** The table camera this frame (shake, lock zoom, door cut): world point (x, y) -> canvas units (x * s + x0, y * s + y0). */
+  worldXf(out: { s: number; x: number; y: number }): void {
+    const w = this.layers.world;
+    out.s = w.scale.x; out.x = w.position.x; out.y = w.position.y;
   }
 
   /** (Re)build the render texture at the stage size and place the perspective quad + side walls. */
@@ -1857,7 +1898,10 @@ export class PixiPinballRenderer implements PinballRenderer {
     } else {
       this.v3mesh.texture = this.v3rt;
     }
-    this.v3mesh.setCorners(inset, y0, W - inset, y0, W, top + H, 0, top + H);
+    const k = this.extCorners;
+    if (k) this.v3mesh.setCorners(k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7]);
+    else this.v3mesh.setCorners(inset, y0, W - inset, y0, W, top + H, 0, top + H);
+    this.v3walls.visible = this.v3neon.visible = !k; // Three draws real cabinet walls
     old?.destroy(true); // after the mesh let go of it
     // the cabinet's inner side walls in the wedges beside the tilted playfield: dark panels, a lit chrome lip
     const g = this.v3walls.clear(), n = this.v3neon.clear();
@@ -2482,6 +2526,10 @@ export class PixiPinballRenderer implements PinballRenderer {
         else shade.hide(bi);
         v.ball.visible = false;
         v.spec.visible = false;
+      }
+      if (this.ext) { // Three draws the ball (halo, shadow, light pool and trail stay here, on the playfield)
+        shade?.hide(bi);
+        v.ball.visible = v.spec.visible = v.rim.visible = v.glow.visible = false;
       }
 
       // ---- renderer-side trail history (one sample per drawn frame; reset on a new ball or a teleport)

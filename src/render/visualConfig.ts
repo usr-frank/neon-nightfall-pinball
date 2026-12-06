@@ -63,6 +63,12 @@ export const visualConfig = {
    * Changes ease in over ~`ease` s (time constant), so a chapter turns while the next ball is being served.
    */
   sky: { chapters: [0, 0.45, 0.8] as [number, number, number], creep: [0.3, 0.3, 1] as [number, number, number], creepS: 60, ease: 1.6 },
+  /**
+   * Three.js 3D renderer (ThreePinballRenderer): camera `fov` (deg) and `tiltDeg` (0 = straight down; the "3D view"
+   * setting switches between the two), `farGap` = min. gap under the backglass (units) when the table is fitted;
+   * ACES tone mapping `exposure`, environment-map strength `env`, key `key` + `ambient` light, chrome `ballRoughness`.
+   */
+  three: { fov: 32, tiltDeg: 22, farGap: 2, exposure: 1.0, env: 1.0, key: 1.6, ambient: 0.25, ballRoughness: 0.08 },
   /** Ball trail: samples kept per ball (newest last). The table records up to 18. */
   trail: { length: 18 },
 
