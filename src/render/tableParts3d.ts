@@ -67,6 +67,8 @@ export class TableParts3d {
   private packetT = 0;
   private wf: TableStaticLayout['wireform'] | null = null;
   private spin = 0;
+  /** Wear amount (uniform shared by every patched material; visualConfig.three.wear.amount, live). */
+  private wearK = { value: 1 };
   private t = 0;
   private c = new Color();
 
@@ -197,6 +199,8 @@ export class TableParts3d {
     }
     this.buildWireform(L);
     this.buildDomes();
+    this.buildRubbers(L);
+    if (visualConfig.three.wear.enabled) this.applyWear();
 
     // lit (PBR) parts cast and take the key light's shadows; the code-built glows and LEDs don't
     R.traverse((m) => {
@@ -254,6 +258,74 @@ export class TableParts3d {
     }
   }
 
+  /** Black rubber rings round every rail post (the posts sit at polyline ends and bends > 25 deg, as in
+   *  build_table.py), one merged mesh, slightly rough and scuffed. Visual only (the colliders are the walls). */
+  private buildRubbers(L: TableStaticLayout): void {
+    const geos: BufferGeometry[] = [];
+    const cos25 = Math.cos((25 * Math.PI) / 180);
+    for (const line of L.walls) {
+      const pts = [line[0], line[line.length - 1]];
+      for (let i = 1; i < line.length - 1; i++) {
+        const a = line[i - 1], b = line[i], c = line[i + 1];
+        const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        if ((ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) + 1e-9) < cos25) pts.push(b);
+      }
+      for (const p of pts) {
+        const g = new TorusGeometry(1.62, 0.36, 8, 28);
+        g.translate(p.x, -p.y, 1.45);
+        geos.push(g);
+      }
+    }
+    if (!geos.length) return;
+    const rubber = new MeshStandardMaterial({ name: 'PostRubber', color: 0x101114, roughness: 0.62, metalness: 0 });
+    this.root.add(new Mesh(mergeGeometries(geos), rubber));
+    for (const g of geos) g.dispose();
+  }
+
+  /** Wear on the metal and rubber (the train-cab idea: nothing on a machine that has been played is clean): smudged
+   *  roughness from 3D value noise, fine scratches, a polished band where the ball rides along the rails (object
+   *  z 1.2..3), and grime darkening the base of every part where it meets the playfield. Patched into the glTF's
+   *  metal / rubber materials with onBeforeCompile (object-space position, so the pattern stays put under the shake). */
+  private applyWear(): void {
+    const names = new Set(['BrushedSteel', 'Chrome', 'Gunmetal', 'Rubber', 'Anodised', 'Pearl', 'PostRubber']);
+    const done = new Set<Material>();
+    const k = this.wearK;
+    this.root.traverse((o) => {
+      if (!(o instanceof Mesh)) return;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+        if (done.has(m) || !(m instanceof MeshStandardMaterial) || !names.has(m.name)) continue;
+        done.add(m);
+        m.customProgramCacheKey = () => 'nnp-wear';
+        m.onBeforeCompile = (sh) => {
+          sh.uniforms.uWear = k;
+          sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', '#include <common>\nvarying vec3 vWearP;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWearP = position;');
+          sh.fragmentShader = sh.fragmentShader
+            .replace('#include <common>', `#include <common>
+              varying vec3 vWearP; uniform float uWear;
+              float wHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+              float wNoise(vec3 x) {
+                vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+                return mix(mix(mix(wHash(i), wHash(i + vec3(1, 0, 0)), f.x), mix(wHash(i + vec3(0, 1, 0)), wHash(i + vec3(1, 1, 0)), f.x), f.y),
+                           mix(mix(wHash(i + vec3(0, 0, 1)), wHash(i + vec3(1, 0, 1)), f.x), mix(wHash(i + vec3(0, 1, 1)), wHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+              }`)
+            .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+              {
+                float n = wNoise(vWearP * 0.85) * 0.65 + wNoise(vWearP * 3.1) * 0.35;
+                float smudge = smoothstep(0.5, 0.82, n);
+                float scratch = smoothstep(0.985, 1.0, abs(sin(dot(vWearP.xy, vec2(9.1, 4.3)) + n * 7.0)));
+                float ride = smoothstep(1.2, 1.7, vWearP.z) * (1.0 - smoothstep(2.6, 3.0, vWearP.z));
+                roughnessFactor = clamp(roughnessFactor + uWear * (0.22 * smudge + 0.18 * scratch - 0.45 * ride * roughnessFactor), 0.04, 1.0);
+              }`)
+            .replace('#include <color_fragment>', `#include <color_fragment>
+              diffuseColor.rgb *= mix(1.0, mix(0.55, 1.0, smoothstep(0.0, 0.7, vWearP.z)), uWear);`);
+        };
+        m.needsUpdate = true;
+      }
+    });
+  }
+
   /** The two flasher domes at the top corners: a chrome bezel and a tinted glass dome that strobes (fed by Pixi's
    *  flasher state through `update(..., fl)`). Positions come with the light state, so they are placed there. */
   private buildDomes(): void {
@@ -283,6 +355,7 @@ export class TableParts3d {
   update(s: RenderSnapshot, pal: Palette, dt: number, fl?: Float64Array): void {
     if (!this.ready) return;
     this.t += dt;
+    this.wearK.value = visualConfig.three.wear.amount;
     const t = this.t, c = this.c, f = s.feedback;
     const pulse = 0.5 + 0.5 * Math.sin(t * 7);
 

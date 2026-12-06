@@ -86,6 +86,9 @@ export const visualConfig = {
     /** Auto exposure: the 3D pass darkens by up to `depth` while flashers / big flashes fill the table, easing down in
      *  `down` s and back up in `up` s, so a strobe still punches instead of flattening everything. */
     autoExposure: { enabled: true, depth: 0.22, down: 0.25, up: 1.2 },
+    /** Wear on the 3D metal and rubber (smudges, scratches, a polished ball track on the rails, grime at the base):
+     *  `enabled` is read when the model loads, `amount` live. */
+    wear: { enabled: true, amount: 1 },
     reflect: { enabled: true, res: 0.5, strength: 0.4, fresnel: 0.5, blur: 1.5 },
     /** Key-light shadow map (px) and how dark the shadows on the playfield get. */
     shadows: true, shadowMap: 2048, shadowOpacity: 0.6,
