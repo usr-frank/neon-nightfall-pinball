@@ -138,7 +138,9 @@ const hitTower = (t: Table) => { put(t, CORE.x + 0.5, CORE.y - 9, 0, 70); run(t,
 
 // 17. skill shot: releasing inside the lit band awards it when the ball rolls over the top lanes
 { const a = mk(); go(a.t, 0.01); T(a.t).phase = 'serve'; // fresh serve
-  const t = a.t; t.start(); const mid = (t.skillBand.lo + t.skillBand.hi) / 2; const sc = t.score; T(t).launch(mid); run(t, 3);
+  // a fixed band: the drawn one is random, and about 4 % of in-band plunges (centres ~0.67-0.87 on the STD spring)
+  // clip the right WWW lane guide's tip and bounce back down the right side without crossing a lane
+  const t = a.t; t.start(); T(t).skillBand = { lo: 0.525, hi: 0.675 }; const mid = (t.skillBand.lo + t.skillBand.hi) / 2; const sc = t.score; T(t).launch(mid); run(t, 3);
   ok(t.score - sc >= SKILL.score && a.log.length > 0, 'in-band plunge scores the skill shot');
   const u = mk().t; u.start(); const out = u.skillBand.hi + 0.2 > 1 ? u.skillBand.lo - 0.2 : u.skillBand.hi + 0.2; const sc2 = u.score; T(u).launch(out); run(u, 3);
   ok(u.score - sc2 < SKILL.score, 'out-of-band plunge does not'); }

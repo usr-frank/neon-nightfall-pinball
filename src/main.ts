@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { AudioSynth, type Sfx } from './audio';
+import { MusicPlayer, type MusicState } from './music';
 import { Career, EXPLOITS, RANKS, type CareerEvent, type GameSummary } from './career';
 import { CANVAS_H, HEADER, PAUSE_BTN, REAL, W } from './constants';
 import { FrameGovernor } from './governor';
@@ -62,6 +63,7 @@ async function boot(): Promise<void> {
   const sub = document.getElementById('ov-sub') as HTMLElement;
   const btn = document.getElementById('ov-btn') as HTMLButtonElement;
   const optSound = document.getElementById('opt-sound') as HTMLInputElement;
+  const optMusic = document.getElementById('opt-music') as HTMLInputElement;
   const optVibe = document.getElementById('opt-vibe') as HTMLInputElement;
   const optLow = document.getElementById('opt-lowpower') as HTMLInputElement;
   const optReplay = document.getElementById('opt-replay') as HTMLInputElement;
@@ -105,6 +107,18 @@ async function boot(): Promise<void> {
   if (!('vibrate' in navigator)) (optVibe.parentElement as HTMLElement).style.display = 'none';
   optSound.addEventListener('change', () => { audio.setMuted(!optSound.checked); store.set('nnp-sound', optSound.checked ? '1' : '0'); });
   optVibe.addEventListener('change', () => { vibe = optVibe.checked; store.set('nnp-vibe', vibe ? '1' : '0'); });
+  // background music (src/music.ts): its own setting, and Sound off silences it too
+  const music = new MusicPlayer();
+  let musicOn = store.get('nnp-music') !== '0';
+  let musicLinked = false;
+  optMusic.checked = musicOn;
+  optMusic.addEventListener('change', () => { musicOn = optMusic.checked; store.set('nnp-music', musicOn ? '1' : '0'); });
+  const musicState: MusicState = { track: null, layer: false, muffled: false, paused: false, prefetch: null };
+  /** Big events lower the music for a moment (gain floor; 0.3 is about -10 dB). */
+  const MUSIC_DUCK: Partial<Record<Sfx, number>> = {
+    jackpot: 0.35, knock: 0.3, mbstart: 0.3, root: 0.3, rootend: 0.4, lock: 0.45, lockhold: 0.45, skill: 0.45,
+    breach: 0.4, drain: 0.5, over: 0.4, unlock: 0.6, dropbank: 0.6, combo: 0.7, kickback: 0.7,
+  };
 
   // instant replay: the best moments of each game, recorded from the render snapshots (see src/replay.ts)
   const recorder = new ReplayRecorder();
@@ -132,6 +146,8 @@ async function boot(): Promise<void> {
   const IOS_TICK = new Set<Sfx>(['flip', 'bumper', 'drain', 'tilt', 'jackpot', 'knock', 'lock', 'select', 'confirm', 'mbstart', 'skill', 'relay', 'kickback', 'combo', 'dropbank']);
   const sfx = (s: Sfx, n?: number): void => {
     audio.play(s, n);
+    const dk = MUSIC_DUCK[s];
+    if (dk !== undefined) music.duck(dk);
     recorder.sfx(s, n);
     const h = s === 'plunger' ? 10 + (n ?? 0) * 5 : HAPTICS[s];
     if (vibe && h !== undefined && 'vibrate' in navigator) navigator.vibrate(h);
@@ -221,7 +237,7 @@ async function boot(): Promise<void> {
   } else {
     (opt3d.parentElement as HTMLElement).style.display = 'none';
   }
-  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion }); // debug hooks (dev server only)
+  if (import.meta.env.DEV) Object.assign(window as any, { __nnp: table, __nnpR: choice.debug, __nnpRenderer: renderer, __nnpSnap: snapshots, __nnpReplay: recorder, __nnpMotion: motion, __nnpMusic: music, __nnpAudio: audio }); // debug hooks (dev server only)
   input.onNudge = (dir) => { if (!paused) { ghostRec.event(dir + 2); table.nudge(dir); } };
   // spring tension: tap the lane (or T / ArrowDown) while a ball waits there; remembered between games
   const savedSpring = store.get('nnp-spring');
@@ -741,6 +757,23 @@ async function boot(): Promise<void> {
     const live = !paused && (table.phase === 'play' || table.phase === 'serve');
     audio.hum(0, live && table.leftHeld, REAL.holdPwmHz);
     audio.hum(1, live && table.rightHeld, REAL.holdPwmHz);
+    // music: the attract theme off the table, the zone's loop in a game (silent while TILTED, like a real machine)
+    if (!musicLinked) { const o = audio.output(); if (o) { music.attach(o.ctx, o.node); musicLinked = true; } }
+    {
+      const ph = table.phase;
+      const inGame = (mode === 'none' || mode === 'paused') && (ph === 'serve' || ph === 'play' || ph === 'drained' || ph === 'warp');
+      const M = musicState;
+      const zoneTrack = table.zone === 1 ? 'zone' : 'table';
+      M.track = document.hidden ? null : inGame ? (table.tilted ? null : zoneTrack) : 'attract';
+      M.layer = table.multi !== 'none';
+      M.muffled = inGame && table.inDoor;
+      M.paused = paused;
+      // decode ahead: the table while a player is picked, the zone loop while WARP is lit, the table again in the zone
+      M.prefetch = mode === 'select' ? 'table' : !inGame ? null : table.tilted ? zoneTrack : table.zone === 1 ? 'table' : table.warpLit ? 'zone' : null;
+      if (ph === 'warp') music.duck(0.25); // the dial-up handshake takes over; the zone loop comes in at the midpoint
+      music.enabled = musicOn && !audio.muted;
+      music.update(M, dt);
+    }
     // career: look for new exploits / the daily mission / promotions a few times a second, announce them one by one
     if (!paused && ['serve', 'play', 'drained', 'warp'].includes(table.phase)) {
       careerT -= dt;

@@ -22,7 +22,13 @@ export class AudioSynth {
   private hums: (null | { o: OscillatorNode; g: GainNode })[] = [null, null];
   private lastEos = 0;
   private bufs = new Map<string, AudioBuffer>();
+  private comp: DynamicsCompressorNode | null = null;
   muted = false;
+
+  /** The context and the node every source feeds (the output compressor), once unlocked: the music player plays into it. */
+  output(): { ctx: AudioContext; node: AudioNode } | null {
+    return this.ctx && this.comp ? { ctx: this.ctx, node: this.comp } : null;
+  }
 
   /** Call from a user gesture (pointerdown/up, touchend, keydown). */
   unlock(): void {
@@ -40,6 +46,7 @@ export class AudioSynth {
       comp.attack.value = 0.002;
       comp.release.value = 0.15;
       this.master.connect(comp).connect(this.ctx.destination);
+      this.comp = comp;
       // one second of white noise, reused by every click / crack / riser
       const n = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate);
       const d = n.getChannelData(0);
